@@ -11,9 +11,12 @@ return new class extends Migration
     public function up(): void
     {
         Schema::table('tenants', function (Blueprint $table) {
-            // The Slack webhook the daily overview of the security advisories goes to,
-            // and the language it is written in.
-            $table->text('slack_webhook_url')->nullable();
+            // Whether the daily overview of the security advisories goes to Slack: the
+            // bot token of the team's own Slack app, the channel it posts in, and the
+            // language it is written in.
+            $table->boolean('slack_enabled')->default(false);
+            $table->text('slack_bot_token')->nullable();
+            $table->string('slack_channel', 100)->nullable();
             $table->string('slack_language', 8)->nullable();
             // When the last overview went, and the advisories it found: the next one
             // tells what is new and what was resolved since.
@@ -25,7 +28,7 @@ return new class extends Migration
     public function down(): void
     {
         Schema::table('tenants', function (Blueprint $table) {
-            $table->dropColumn(['slack_webhook_url', 'slack_language', 'security_digest_at', 'security_digest_known']);
+            $table->dropColumn(['slack_enabled', 'slack_bot_token', 'slack_channel', 'slack_language', 'security_digest_at', 'security_digest_known']);
         });
     }
 };

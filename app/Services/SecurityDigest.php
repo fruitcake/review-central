@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use App\Exceptions\ConnectionFailed;
 use App\Filament\App\Resources\Repositories\Pages\ViewRepository;
 use App\Filament\App\Resources\Repositories\RepositoryResource;
 use App\Filament\LocalTime;
@@ -11,6 +12,7 @@ use App\Models\Repository;
 use App\Models\RepositoryVulnerability;
 use App\Models\Tenant;
 use App\Runners\Security\SecurityUpdate;
+use App\Support\SetupGuide;
 use Carbon\CarbonInterface;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\RequestException;
@@ -19,8 +21,8 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 
 /**
- * The daily overview of a team's security advisories, posted to its Slack channel
- * in the morning rather than a message for every advisory the night's audit finds:
+ * The daily overview of a team's security advisories, posted to the Slack channel
+ * the team chose, by its own Slack app, in the morning rather than a message for every advisory the night's audit finds:
  * what is new and what was resolved since the last overview, what stands open per
  * repository, and what needs someone, such as a pull request with the updates that
  * could not be made or a repository that has not been audited for days.
@@ -38,17 +40,28 @@ class SecurityDigest
     /** Lines a list holds before the rest is only counted. */
     public const MOST_LINES = 20;
 
+    /** Slack's method that posts a message, as the app's bot. */
+    public const POST_MESSAGE = 'https://slack.com/api/chat.postMessage';
+
     /** The languages the overview can be written in. */
     public const LANGUAGES = ['en' => 'English', 'nl' => 'Nederlands'];
 
     /**
-     * Whether the team's overview is due: it has a webhook, it is past the hour in
-     * its time zone, and none went out today. An hour that was missed is made up
-     * for by the next run.
+     * Whether the team has Slack on, with a token and a channel to post in.
+     */
+    public static function enabled(Tenant $tenant): bool
+    {
+        return $tenant->slack_enabled && filled($tenant->slack_bot_token) && filled($tenant->slack_channel);
+    }
+
+    /**
+     * Whether the team's overview is due: Slack is on, it is past the hour in its
+     * time zone, and none went out today. An hour that was missed is made up for
+     * by the next run.
      */
     public static function due(Tenant $tenant): bool
     {
-        if (blank($tenant->slack_webhook_url)) {
+        if (! self::enabled($tenant)) {
             return false;
         }
 
@@ -68,7 +81,8 @@ class SecurityDigest
      *
      * @return bool whether a message was posted
      *
-     * @throws RequestException|ConnectionException when Slack does not take it: nothing is remembered, and the next run tries again
+     * @throws ConnectionFailed when Slack does not take it, with what to do about it: nothing is remembered, and the next run tries again
+     * @throws RequestException|ConnectionException when Slack does not answer
      */
     public function send(Tenant $tenant, bool $always = false): bool
     {
@@ -76,10 +90,7 @@ class SecurityDigest
         $posted = false;
 
         if ($always || $digest['worth_sending']) {
-            Http::timeout(15)->post((string) $tenant->slack_webhook_url, [
-                'text' => $digest['text'],
-                'blocks' => $digest['blocks'],
-            ])->throw();
+            $this->post($tenant, $digest['text'], $digest['blocks']);
 
             $posted = true;
         }
@@ -90,6 +101,74 @@ class SecurityDigest
         ])->save();
 
         return $posted;
+    }
+
+    /**
+     * Posts a message in the team's channel as its app's bot. Slack answers 200
+     * also when it refuses, with ok false and why.
+     *
+     * @param  list<array<string, mixed>>  $blocks
+     *
+     * @throws ConnectionFailed|RequestException|ConnectionException
+     */
+    protected function post(Tenant $tenant, string $text, array $blocks): void
+    {
+        $response = Http::timeout(15)
+            ->withToken((string) $tenant->slack_bot_token)
+            ->post(self::POST_MESSAGE, [
+                'channel' => ltrim(trim((string) $tenant->slack_channel), '#'),
+                'text' => $text,
+                'blocks' => $blocks,
+                'unfurl_links' => false,
+                'unfurl_media' => false,
+            ])
+            ->throw();
+
+        if ($response->json('ok') !== true) {
+            throw new ConnectionFailed(self::explain((string) $response->json('error', 'unknown_error')));
+        }
+    }
+
+    /**
+     * What Slack's refusal means, and what to do about it.
+     */
+    public static function explain(string $error): string
+    {
+        return match ($error) {
+            'not_in_channel' => __('The app is not in the channel. In Slack, open the channel and type /invite @ followed by the app\'s name.'),
+            'channel_not_found' => __('Slack knows no such channel. Use the channel\'s ID, found under the channel\'s name → About, or invite the app to it first when it is private.'),
+            'is_archived' => __('The channel is archived. Choose another one.'),
+            'invalid_auth', 'not_authed', 'token_revoked', 'account_inactive' => __('Slack does not take the bot token. Copy it again from the app\'s OAuth & Permissions page; it starts with xoxb-.'),
+            'missing_scope' => __('The app may not post. Add the chat:write scope under OAuth & Permissions, reinstall the app, and paste the new token.'),
+            default => __('Slack refused the message: :error.', ['error' => $error]),
+        };
+    }
+
+    /**
+     * How to make the Slack app whose bot posts the overview.
+     */
+    public static function setupGuide(): SetupGuide
+    {
+        return new SetupGuide(
+            title: __('A Slack app for the security overview'),
+            url: 'https://api.slack.com/apps?new_app=1',
+            linkLabel: __('Slack\'s app page'),
+            steps: [
+                __('Open Slack\'s app page, choose **Create New App** → **From scratch**, name it (for instance *Security overview*) and pick your workspace.'),
+                __('Under **OAuth & Permissions** → **Scopes** → **Bot Token Scopes**, add `chat:write`.'),
+                __('At the top of that page, choose **Install to Workspace** and allow it.'),
+                __('Copy the **Bot User OAuth Token**, which starts with `xoxb-`, and paste it here.'),
+                __('In Slack, open the channel the overview should go to and type `/invite @` followed by the app\'s name. A private channel needs this; for a public one it is the surest way too.'),
+                __('Fill in the channel: its ID is under the channel\'s name → **About**, at the bottom, and starts with `C`. A public channel\'s name, such as `#security`, works too, but breaks when it is renamed.'),
+                __('Turn the overview on, save, and use **Post the security overview now** to see it arrive.'),
+            ],
+            permissions: [
+                '`chat:write`' => __('to post the overview in the channels the app was invited to. It reads nothing.'),
+            ],
+            notes: [
+                __('The token is kept encrypted, and only used to post this overview.'),
+            ],
+        );
     }
 
     /**

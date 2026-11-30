@@ -8,15 +8,16 @@ use App\Models\User;
 use App\Runners\Security\SecurityUpdate;
 use App\Services\DependencyAudit;
 use Filament\Facades\Filament;
+use Filament\Notifications\Notification;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 
 use function Pest\Livewire\livewire;
 
-const SLACK_WEBHOOK = 'https://hooks.slack.com/services/T000/B000/secret';
+const SLACK_API = 'https://slack.com/api/chat.postMessage';
 
 beforeEach(function () {
-    $this->tenant = Tenant::factory()->create(['name' => 'Acme', 'slug' => 'acme', 'timezone' => 'Europe/Amsterdam', 'slack_webhook_url' => SLACK_WEBHOOK]);
+    $this->tenant = Tenant::factory()->create(['name' => 'Acme', 'slug' => 'acme', 'timezone' => 'Europe/Amsterdam', 'slack_enabled' => true, 'slack_bot_token' => 'xoxb-1-2-secret', 'slack_channel' => '#security']);
     $connection = Connection::factory()->create(['tenant_id' => $this->tenant->id, 'settings' => ['workspace' => 'acme', 'security_updates' => DependencyAudit::CHECK]]);
     $this->repository = Repository::factory()->create(['tenant_id' => $this->tenant->id, 'connection_id' => $connection->id, 'workspace' => 'acme', 'slug' => 'shop', 'audited_at' => '2026-12-01 04:10:00']);
 
@@ -33,7 +34,7 @@ beforeEach(function () {
 
 it('posts the new advisories at nine in the team\'s time zone', function () {
     Http::preventStrayRequests();
-    Http::fake([SLACK_WEBHOOK => Http::response('ok')]);
+    Http::fake([SLACK_API => Http::response(['ok' => true])]);
     ($this->advisory)('PKSA-1', 'Header injection');
     $this->travelTo('2026-12-01 08:05:00');
 
@@ -46,7 +47,7 @@ it('posts the new advisories at nine in the team\'s time zone', function () {
 
 it('does not post before nine, nor twice on a day', function () {
     Http::preventStrayRequests();
-    Http::fake([SLACK_WEBHOOK => Http::response('ok')]);
+    Http::fake([SLACK_API => Http::response(['ok' => true])]);
     ($this->advisory)('PKSA-1', 'Header injection');
 
     $this->travelTo('2026-12-01 07:55:00');
@@ -61,7 +62,7 @@ it('does not post before nine, nor twice on a day', function () {
 
 it('tells what is new and what was resolved since the last overview', function () {
     Http::preventStrayRequests();
-    Http::fake([SLACK_WEBHOOK => Http::response('ok')]);
+    Http::fake([SLACK_API => Http::response(['ok' => true])]);
     $old = ($this->advisory)('PKSA-1', 'Header injection');
     ($this->advisory)('PKSA-2', 'Path traversal', 'low');
     $this->travelTo('2026-11-30 08:05:00');
@@ -81,7 +82,7 @@ it('tells what is new and what was resolved since the last overview', function (
 
 it('posts nothing on a morning with nothing new, resolved or wrong, and counts it as done', function () {
     Http::preventStrayRequests();
-    Http::fake([SLACK_WEBHOOK => Http::response('ok')]);
+    Http::fake([SLACK_API => Http::response(['ok' => true])]);
     ($this->advisory)('PKSA-1', 'Header injection');
     $this->travelTo('2026-11-30 08:05:00');
     $this->artisan('review:send-security-digests');
@@ -95,7 +96,7 @@ it('posts nothing on a morning with nothing new, resolved or wrong, and counts i
 
 it('posts a pull request with the updates that failed and an audit that stopped, with nothing new', function () {
     Http::preventStrayRequests();
-    Http::fake([SLACK_WEBHOOK => Http::response('ok')]);
+    Http::fake([SLACK_API => Http::response(['ok' => true])]);
     $this->tenant->update(['security_digest_known' => []]);
     $this->repository->update(['security_update_status' => SecurityUpdate::FAILED, 'security_update_note' => 'The host refused the push.']);
     $stale = Repository::factory()->create(['tenant_id' => $this->tenant->id, 'connection_id' => $this->repository->connection_id, 'workspace' => 'acme', 'slug' => 'blog', 'audited_at' => '2026-11-27 04:10:00']);
@@ -110,9 +111,21 @@ it('posts a pull request with the updates that failed and an audit that stopped,
         ->not->toContain('Affected now');
 });
 
+it('posts nothing for a team that turned Slack off', function () {
+    Http::preventStrayRequests();
+    Http::fake([SLACK_API => Http::response(['ok' => true])]);
+    $this->tenant->update(['slack_enabled' => false]);
+    ($this->advisory)('PKSA-1', 'Header injection');
+    $this->travelTo('2026-12-01 08:05:00');
+
+    $this->artisan('review:send-security-digests')->assertSuccessful();
+
+    Http::assertNothingSent();
+});
+
 it('leaves out the repositories whose connection has the audit off', function () {
     Http::preventStrayRequests();
-    Http::fake([SLACK_WEBHOOK => Http::response('ok')]);
+    Http::fake([SLACK_API => Http::response(['ok' => true])]);
     $off = Connection::factory()->create(['tenant_id' => $this->tenant->id, 'settings' => ['workspace' => 'acme']]);
     $other = Repository::factory()->create(['tenant_id' => $this->tenant->id, 'connection_id' => $off->id, 'workspace' => 'acme', 'slug' => 'legacy']);
     ($this->advisory)('PKSA-9', 'Old advisory', 'critical', $other);
@@ -126,7 +139,7 @@ it('leaves out the repositories whose connection has the audit off', function ()
 
 it('remembers nothing when Slack refuses the overview, so the next hour tries again', function () {
     Http::preventStrayRequests();
-    Http::fake([SLACK_WEBHOOK => Http::sequence()->push('invalid_token', 403)->push('ok')]);
+    Http::fake([SLACK_API => Http::sequence()->push(['ok' => false, 'error' => 'not_in_channel'])->push(['ok' => true])]);
     ($this->advisory)('PKSA-1', 'Header injection');
     $this->travelTo('2026-12-01 08:05:00');
 
@@ -142,7 +155,7 @@ it('remembers nothing when Slack refuses the overview, so the next hour tries ag
 
 it('shows an advisory\'s title as text, not as Slack markup', function () {
     Http::preventStrayRequests();
-    Http::fake([SLACK_WEBHOOK => Http::response('ok')]);
+    Http::fake([SLACK_API => Http::response(['ok' => true])]);
     ($this->advisory)('PKSA-1', 'XSS via <!channel> & <https://evil.example|link>');
     $this->travelTo('2026-12-01 08:05:00');
 
@@ -155,7 +168,7 @@ it('shows an advisory\'s title as text, not as Slack markup', function () {
 
 it('writes the overview in the team\'s language', function () {
     Http::preventStrayRequests();
-    Http::fake([SLACK_WEBHOOK => Http::response('ok')]);
+    Http::fake([SLACK_API => Http::response(['ok' => true])]);
     $this->tenant->update(['slack_language' => 'nl']);
     ($this->advisory)('PKSA-1', 'Header injection');
     $this->travelTo('2026-12-01 08:05:00');
@@ -177,36 +190,61 @@ describe('the review defaults page', function () {
         Filament::bootCurrentPanel();
     });
 
-    it('saves the Slack webhook and the language of the overview', function () {
-        $this->tenant->update(['slack_webhook_url' => null]);
+    it('saves Slack on, with its token, channel and language', function () {
+        $this->tenant->update(['slack_enabled' => false, 'slack_bot_token' => null, 'slack_channel' => null]);
 
         livewire(ReviewDefaults::class)
-            ->fillForm(['slack_webhook_url' => 'https://hooks.slack.com/services/T1/B1/other', 'slack_language' => 'nl'])
+            ->fillForm(['slack_enabled' => true, 'slack_bot_token' => 'xoxb-9-8-other', 'slack_channel' => 'C0123456789', 'slack_language' => 'nl'])
             ->call('save')
             ->assertHasNoFormErrors();
 
         expect($this->tenant->fresh())
-            ->slack_webhook_url->toBe('https://hooks.slack.com/services/T1/B1/other')
+            ->slack_enabled->toBeTrue()
+            ->slack_bot_token->toBe('xoxb-9-8-other')
+            ->slack_channel->toBe('C0123456789')
             ->slack_language->toBe('nl');
     });
 
-    it('rejects a webhook that is not Slack\'s', function () {
-        livewire(ReviewDefaults::class)
-            ->fillForm(['slack_webhook_url' => 'http://169.254.169.254/latest/meta-data'])
-            ->call('save')
-            ->assertHasFormErrors(['slack_webhook_url' => 'regex']);
+    it('asks for a token and a channel when Slack is turned on', function () {
+        $this->tenant->update(['slack_enabled' => false, 'slack_bot_token' => null, 'slack_channel' => null]);
 
-        expect($this->tenant->fresh()->slack_webhook_url)->toBe(SLACK_WEBHOOK);
+        livewire(ReviewDefaults::class)
+            ->fillForm(['slack_enabled' => true, 'slack_bot_token' => '', 'slack_channel' => ''])
+            ->call('save')
+            ->assertHasFormErrors(['slack_bot_token' => 'required', 'slack_channel' => 'required']);
+
+        expect($this->tenant->fresh()->slack_enabled)->toBeFalse();
     });
 
-    it('posts the overview on request, also with nothing to tell', function () {
+    it('rejects a token that is not a bot token', function () {
+        livewire(ReviewDefaults::class)
+            ->fillForm(['slack_bot_token' => 'xoxp-1-2-user'])
+            ->call('save')
+            ->assertHasFormErrors(['slack_bot_token' => 'regex']);
+
+        expect($this->tenant->fresh()->slack_bot_token)->toBe('xoxb-1-2-secret');
+    });
+
+    it('posts the overview on request in the chosen channel, also with nothing to tell', function () {
         Http::preventStrayRequests();
-        Http::fake([SLACK_WEBHOOK => Http::response('ok')]);
+        Http::fake([SLACK_API => Http::response(['ok' => true])]);
         $this->tenant->update(['security_digest_known' => []]);
 
         livewire(ReviewDefaults::class)->call('sendSecurityDigest')->assertNotified('The overview was posted');
 
-        Http::assertSent(fn (Request $request): bool => $request->url() === SLACK_WEBHOOK
-            && str_contains(json_encode($request->data()['blocks']), 'No open advisories in the 1 audited repositories.'));
+        Http::assertSent(fn (Request $request): bool => $request->hasHeader('Authorization', 'Bearer xoxb-1-2-secret')
+            && $request['channel'] === 'security'
+            && str_contains(json_encode($request['blocks']), 'No open advisories in the 1 audited repositories.'));
+    });
+
+    it('says what to do when the app is not in the channel', function () {
+        Http::preventStrayRequests();
+        Http::fake([SLACK_API => Http::response(['ok' => false, 'error' => 'not_in_channel'])]);
+
+        livewire(ReviewDefaults::class)->call('sendSecurityDigest')
+            ->assertNotified(Notification::make()->title('Slack did not take the overview')
+                ->body('The app is not in the channel. In Slack, open the channel and type /invite @ followed by the app\'s name.')->danger()->persistent());
+
+        expect($this->tenant->fresh()->security_digest_at)->toBeNull();
     });
 });
