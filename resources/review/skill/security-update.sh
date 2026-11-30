@@ -11,8 +11,8 @@
 # the versions an advisory names. They go into composer.json as conflicts for the
 # time of the update, so Composer cannot keep or pick one, whether it knows the
 # advisory itself or not: Packagist has one only days after its maintainers
-# published it. composer.json is put back afterwards, and the lock file's hash
-# with it.
+# published it. composer.json is put back afterwards, and the lock file gets the
+# hash of that composer.json.
 #
 # Which packages to move, by name. Named, a package moves to the newest version
 # composer.json allows, and with --minimal-changes whatever else it needs moves
@@ -149,12 +149,31 @@ if [ "$STATUS" -ne 0 ] || [ ! -f composer.lock ] || [ -L composer.lock ]; then
 fi
 
 # The lock file's hash is of the composer.json the update ran with, conflicts and
-# all. Written again for the project's own, without moving a package: nothing is
-# blocked here, since nothing is picked.
-if ! COMPOSER_NO_BLOCKING=1 COMPOSER_NO_SECURITY_BLOCKING=1 composer update --lock --no-install --no-scripts --no-plugins --no-interaction --no-progress --no-audit \
-  --ignore-platform-req='ext-*' --ignore-platform-req='lib-*' >> "$LOG" 2>&1; then
-  echo "The lock file could not be written for the project's own composer.json." >> "$LOG"
-  finish 6 failed
+# all, and composer.json is the project's own again. Its hash is worked out by
+# Composer's own code and put in its line, with nothing else of the file touched.
+# Not by `composer update --lock`: that solves the whole lock file again, and can
+# refuse a good update over a package this one left alone, such as one following
+# a branch whose newest commit asks for more.
+#
+# Composer's code is read from its phar: the `composer` on the PATH, or
+# COMPOSER_PHAR where that is a wrapper around it. Where it cannot be read, the
+# lock file keeps the hash it came with, which is right unless the project's
+# lock file was out of date already.
+HASH=$(php -r 'try { $phar = (string) realpath($argv[1]); Phar::loadPhar($phar); require "phar://{$phar}/vendor/autoload.php"; echo Composer\Package\Locker::getContentHash((string) file_get_contents("composer.json")); } catch (Throwable $e) { exit(1); }' \
+  "${COMPOSER_PHAR:-$(command -v composer)}" 2> /dev/null) || HASH=""
+case "$HASH" in
+  *[!0-9a-f]* | "") HASH="" ;;
+esac
+if [ "${#HASH}" -ne 32 ]; then
+  HASH=$(sed -n 's/^ *"content-hash": "\([0-9a-f]\{32\}\)",\{0,1\} *$/\1/p' "$HOME/security-update.before" | head -1)
+  [ -z "$HASH" ] || echo "Composer's own code could not be read for the lock file's hash; it keeps the hash it came with." >> "$LOG"
+fi
+if [ -n "$HASH" ] && grep -q '^ *"content-hash": "[0-9a-f]\{32\}"' composer.lock; then
+  sed "s/^\( *\"content-hash\": \"\)[0-9a-f]\{32\}\"/\1${HASH}\"/" composer.lock > composer.lock.security \
+    && [ -s composer.lock.security ] && mv composer.lock.security composer.lock
+  rm -f composer.lock.security
+else
+  echo "The lock file's hash could not be written for the project's own composer.json; run composer update --lock on the branch." >> "$LOG"
 fi
 
 cp composer.lock "$LOCK"
