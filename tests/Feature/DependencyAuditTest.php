@@ -486,7 +486,7 @@ it('tells Composer the affected versions, moves the named packages, and lets eve
     $directory = storage_path('framework/testing/review-work/script');
     File::ensureDirectoryExists("{$directory}/bin");
     File::put("{$directory}/composer.json", '{"require":{"acme/parent":"^1.0"},"conflict":{"acme/child":"<0.5","acme/other":"<1.0"}}');
-    File::put("{$directory}/composer.lock", '{"packages":[]}');
+    File::put("{$directory}/composer.lock", "{\n    \"content-hash\": \"".str_repeat('a', 32)."\",\n    \"packages\": []\n}\n");
     File::put("{$directory}/security-update.conflicts.json", '{"acme/child":">=1.0,<1.1","acme/new":"<2.0"}');
     // A Composer that cannot resolve an update of named packages, and for one that names none does as the case says.
     File::put("{$directory}/bin/composer", <<<SH
@@ -496,10 +496,10 @@ it('tells Composer the affected versions, moves the named packages, and lets eve
         tr -d '\\n' < composer.json >> "\$CALLS.json"; echo >> "\$CALLS.json"
         case "\$2" in
           acme/*) echo "Your requirements could not be resolved to an installable set of packages."; exit 2 ;;
-          --lock) exit 0 ;;
+          --lock) echo "Your requirements could not be resolved to an installable set of packages."; exit 2 ;;
         esac
         case "{$second}" in
-          resolves) echo '{"packages":[{"name":"acme/parent","version":"1.1.0"}]}' > composer.lock ;;
+          resolves) printf '{\\n    "content-hash": "%s",\\n    "packages": [{"name":"acme/parent","version":"1.1.0"}]\\n}\\n' bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > composer.lock ;;
           unresolvable) echo "Your requirements could not be resolved to an installable set of packages."; echo "  Problem 1: second try"; exit 2 ;;
           offline) echo "curl error 6 while downloading https://repo.packagist.org/packages.json"; exit 1 ;;
         esac
@@ -529,12 +529,13 @@ it('tells Composer the affected versions, moves the named packages, and lets eve
         ->and(File::get("{$directory}/security-update.log"))->toContain('Trying again with every package free to move');
 
     if ($result === 'resolved') {
-        // The lock file's hash is written again for the project's own composer.json.
-        expect($made[2])->toStartWith('composer update --lock')
-            ->and($seen[2]['conflict'])->toBe(['acme/child' => '<0.5', 'acme/other' => '<1.0']);
+        // The lock file has the hash it had, which is the project's own composer.json's, and what
+        // Composer resolved. Composer is not asked to solve it all again for that: it could refuse.
+        expect(json_decode((string) File::get("{$directory}/security-update.lock"), true))
+            ->toBe(['content-hash' => str_repeat('a', 32), 'packages' => [['name' => 'acme/parent', 'version' => '1.1.0']]]);
     }
 })->with([
-    'the second try finds a way' => ['resolves', 0, 'resolved', 3],
+    'the second try finds a way' => ['resolves', 0, 'resolved', 2],
     'neither does' => ['unresolvable', 2, 'unresolvable', 2],
     // Not called unresolvable for what the first try said.
     'the second try never got to try' => ['offline', 1, 'failed', 2],
