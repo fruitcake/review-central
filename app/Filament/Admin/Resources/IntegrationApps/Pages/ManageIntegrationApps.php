@@ -7,12 +7,15 @@ namespace App\Filament\Admin\Resources\IntegrationApps\Pages;
 use App\Connections\Integrations;
 use App\Filament\Admin\Resources\IntegrationApps\IntegrationAppResource;
 use App\Filament\Components\IntegrationAppForm;
+use App\Filament\Concerns\HasWideContent;
 use Filament\Actions\CreateAction;
 use Filament\Resources\Pages\ManageRecords;
 use Illuminate\Contracts\Support\Htmlable;
 
 class ManageIntegrationApps extends ManageRecords
 {
+    use HasWideContent;
+
     protected static string $resource = IntegrationAppResource::class;
 
     public function getSubheading(): string|Htmlable|null

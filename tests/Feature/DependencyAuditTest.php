@@ -934,6 +934,51 @@ it('shows no count in the list for a repository whose own connection has the aud
         ->assertDontSee('No update fits what the project requires');
 });
 
+it('filters the list on advisories on the main branch, on production, or on either', function () {
+    $advisory = fn (Repository $repository, string $target) => $repository->vulnerabilities()->create(['target' => $target, 'package' => 'acme/http', 'version' => '2.4.4', 'advisory_id' => 'PKSA-1', 'title' => 'Old', 'affected_versions' => '<2.4.5']);
+    $connection = ['connection_id' => $this->repository->connection_id, 'audited_at' => now()];
+
+    $main = $this->repository;
+    $main->forceFill(['audited_at' => now()])->save();
+    $advisory($main, 'main');
+
+    $live = Repository::factory()->create($connection + ['slug' => 'live', 'production_commit' => str_repeat('b', 40), 'production_differs' => true]);
+    $advisory($live, 'production');
+
+    // Production runs the main branch's lock file: what was kept for it is not counted.
+    $same = Repository::factory()->create($connection + ['slug' => 'same', 'production_commit' => str_repeat('b', 40), 'production_differs' => false]);
+    $advisory($same, 'production');
+
+    $clean = Repository::factory()->create($connection + ['slug' => 'clean']);
+
+    // Found before its connection turned the audit off.
+    $off = Repository::factory()->create(['connection_id' => Connection::factory()->create(['tenant_id' => $main->tenant_id, 'settings' => ['workspace' => 'acme']])->id, 'slug' => 'off', 'audited_at' => now()]);
+    $advisory($off, 'main');
+
+    ($this->actingAsAdmin)();
+
+    livewire(ManageRepositories::class)
+        ->filterTable('advisories', 'main')
+        ->assertCanSeeTableRecords([$main])
+        ->assertCanNotSeeTableRecords([$live, $same, $clean, $off])
+        ->filterTable('advisories', 'production')
+        ->assertCanSeeTableRecords([$live])
+        ->assertCanNotSeeTableRecords([$main, $same, $clean, $off])
+        ->filterTable('advisories', 'any')
+        ->assertCanSeeTableRecords([$main, $live])
+        ->assertCanNotSeeTableRecords([$same, $clean, $off]);
+});
+
+it('says the pull request in a word in the list, and warns when only production is still affected', function () {
+    $this->repository->vulnerabilities()->create(['target' => 'production', 'package' => 'acme/http', 'version' => '2.4.4', 'advisory_id' => 'PKSA-1', 'title' => 'Old', 'affected_versions' => '<2.4.5']);
+    $this->repository->forceFill(['audited_at' => now(), 'production_commit' => str_repeat('b', 40), 'production_differs' => true, 'security_update_status' => SecurityUpdate::OPEN])->save();
+    ($this->actingAsAdmin)();
+
+    livewire(ManageRepositories::class)
+        ->assertSee('1 on production · PR open')
+        ->assertTableColumnExists('vulnerabilities_count', fn ($column): bool => $column->getColor(0) === 'warning', $this->repository);
+});
+
 it('does not call an advisory resolved on the main branch because the main branch\'s copy is filtered away', function () {
     // The same advisory on both; production keeps the severity it was found with.
     $this->repository->vulnerabilities()->create(['target' => 'main', 'package' => 'acme/http', 'version' => '2.4.4', 'advisory_id' => 'PKSA-1', 'title' => 'Header injection', 'severity' => 'high', 'affected_versions' => '<2.4.5']);

@@ -5,6 +5,7 @@ namespace App\Filament\App\Resources\ReviewRules\Pages;
 use App\Exceptions\ActionRefused;
 use App\Filament\App\Resources\ReviewRules\ReviewRuleResource;
 use App\Filament\Concerns\HasMyRepositoriesTab;
+use App\Filament\Concerns\HasWideContent;
 use App\Filament\CurrentTenant;
 use App\Filament\TenantRole;
 use App\Models\User;
@@ -24,7 +25,7 @@ use Livewire\Features\SupportFileUploads\TemporaryUploadedFile;
 
 class ManageReviewRules extends ManageRecords
 {
-    use HasMyRepositoriesTab;
+    use HasMyRepositoriesTab, HasWideContent;
 
     protected static string $resource = ReviewRuleResource::class;
 

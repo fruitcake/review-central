@@ -3,6 +3,7 @@
 namespace App\Filament\App\Resources\Connections\Pages;
 
 use App\Filament\App\Resources\Connections\ConnectionResource;
+use App\Filament\Concerns\HasWideContent;
 use App\Filament\CurrentTenant;
 use App\Models\Connection;
 use App\Services\Connections;
@@ -12,6 +13,8 @@ use Illuminate\Contracts\Support\Htmlable;
 
 class ManageConnections extends ManageRecords
 {
+    use HasWideContent;
+
     protected static string $resource = ConnectionResource::class;
 
     /**

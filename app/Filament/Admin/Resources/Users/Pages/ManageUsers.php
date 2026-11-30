@@ -3,6 +3,7 @@
 namespace App\Filament\Admin\Resources\Users\Pages;
 
 use App\Filament\Admin\Resources\Users\UserResource;
+use App\Filament\Concerns\HasWideContent;
 use App\Models\User;
 use App\Notifications\Invitation;
 use Filament\Actions\CreateAction;
@@ -11,6 +12,8 @@ use Illuminate\Support\Str;
 
 class ManageUsers extends ManageRecords
 {
+    use HasWideContent;
+
     protected static string $resource = UserResource::class;
 
     protected function getHeaderActions(): array

@@ -1228,5 +1228,12 @@
     "Every night the composer.lock on the main branch of each repository of this connection is checked against Packagist's advisories, and the repository's page lists what is affected. With the pull request, Composer moves only the affected packages to a version without an advisory, in a sandbox, and one pull request per repository holds the result: rewritten when a new advisory comes in, closed when nothing is affected any more. That needs a runner that reads the code, and a token that may write the repository's contents.": "Elke nacht wordt de composer.lock op de main branch van elke repository van deze connectie gecontroleerd tegen de advisories van Packagist, en de pagina van de repository toont wat geraakt is. Met de pull request zet Composer in een sandbox alleen de geraakte packages op een versie zonder advisory, en één pull request per repository bevat het resultaat: herschreven als er een nieuwe advisory bij komt, gesloten als er niets meer geraakt is. Daarvoor is een runner nodig die de code leest, en een token dat de inhoud van de repository mag schrijven.",
     "Show the advisories of one severity": "Toon de advisories van één ernst",
     "None of this severity.": "Geen met deze ernst.",
-    "production not read": "production niet gelezen"
+    "production not read": "production niet gelezen",
+    "PR queued": "PR in de maak",
+    "PR open": "PR open",
+    "no update fits": "geen passende update",
+    "PR closed": "PR gesloten",
+    "PR failed": "PR mislukt",
+    "Open advisories": "Open advisories",
+    "On the main branch or production": "Op de main branch of production"
 }
