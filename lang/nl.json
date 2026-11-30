@@ -1282,5 +1282,12 @@
     "Turn the overview on, save, and use **Post the security overview now** to see it arrive.": "Zet het overzicht aan, sla op en gebruik **Beveiligingsoverzicht nu plaatsen** om te zien dat het aankomt.",
     "to post the overview in the channels the app was invited to. It reads nothing.": "om het overzicht te plaatsen in de kanalen waarin de app is uitgenodigd. Hij leest niets.",
     "The token is kept encrypted, and only used to post this overview.": "Het token wordt versleuteld bewaard en alleen gebruikt om dit overzicht te plaatsen.",
-    "on the main branch; production's lock file could not be read": "op de main branch; het lock-bestand van productie kon niet worden gelezen"
+    "on the main branch; production's lock file could not be read": "op de main branch; het lock-bestand van productie kon niet worden gelezen",
+    "PR closed": "PR gesloten",
+    "PR queued": "PR in de maak",
+    "PR open": "PR open",
+    "On the main branch or production": "Op de main branch of production",
+    "PR failed": "PR mislukt",
+    "Open advisories": "Open advisories",
+    "no update fits": "geen passende update"
 }

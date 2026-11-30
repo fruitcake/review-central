@@ -30,6 +30,9 @@
 #   security-update.lock     the lock file Composer wrote, when it resolved
 #   security-update.log      what Composer said
 #
+# The lock file is only handed over when `composer validate` finds it valid for
+# the project's own composer.json, unless it did not before the update either.
+#
 # unresolvable is Composer's own word that no set of versions fits, said of the
 # last try alone: a registry that did not answer after an earlier try found no
 # way out is failed, and is tried again.
@@ -94,6 +97,18 @@ if [ -z "$PACKAGES" ]; then
   finish 5 failed
 fi
 echo "Updating:$PACKAGES" >> "$LOG"
+
+# Composer's own word on composer.json and whether the lock file belongs to it:
+# no network, nothing solved and nothing of the project run: without --no-scripts
+# a script composer.json hangs on `command` or `pre-command-run` would. Asked
+# before the update too, so what the project already had wrong is not held
+# against it.
+VALID="$HOME/security-update.valid"
+validate() {
+  composer validate --no-check-all --no-check-publish --no-check-version --no-plugins --no-scripts --no-interaction > "$VALID" 2>&1
+}
+validate
+VALID_BEFORE=$?
 
 # The affected versions as conflicts, beside the project's own. Without jq, or
 # with a file that does not read, Composer goes by the advisories it knows itself.
@@ -174,6 +189,23 @@ if [ -n "$HASH" ] && grep -q '^ *"content-hash": "[0-9a-f]\{32\}"' composer.lock
   rm -f composer.lock.security
 else
   echo "The lock file's hash could not be written for the project's own composer.json; run composer update --lock on the branch." >> "$LOG"
+fi
+
+# The lock file as it goes into the pull request, against the project's own
+# composer.json: its hash, and every requirement in it. One that was valid before
+# and is not now is not handed over.
+validate
+VALID_AFTER=$?
+if [ "$VALID_AFTER" -ne 0 ] && [ "$VALID_BEFORE" -eq 0 ]; then
+  {
+    echo
+    echo "Composer does not find the updated lock file valid for the project's composer.json, which it did before the update:"
+    cat "$VALID"
+  } >> "$LOG"
+  finish "$VALID_AFTER" failed
+fi
+if [ "$VALID_AFTER" -ne 0 ]; then
+  echo "composer validate fails after the update as it did before it, so the update is not judged by it." >> "$LOG"
 fi
 
 cp composer.lock "$LOCK"

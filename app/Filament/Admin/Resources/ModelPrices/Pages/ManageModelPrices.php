@@ -3,6 +3,7 @@
 namespace App\Filament\Admin\Resources\ModelPrices\Pages;
 
 use App\Filament\Admin\Resources\ModelPrices\ModelPriceResource;
+use App\Filament\Concerns\HasWideContent;
 use Filament\Actions\Action;
 use Filament\Notifications\Notification;
 use Filament\Resources\Pages\ManageRecords;
@@ -10,6 +11,8 @@ use Illuminate\Support\Facades\Artisan;
 
 class ManageModelPrices extends ManageRecords
 {
+    use HasWideContent;
+
     protected static string $resource = ModelPriceResource::class;
 
     protected function getHeaderActions(): array

@@ -8,6 +8,7 @@ use App\Connections\Integrations;
 use App\Connections\OAuthApp;
 use App\Filament\App\Resources\IntegrationApps\IntegrationAppResource;
 use App\Filament\Components\IntegrationAppForm;
+use App\Filament\Concerns\HasWideContent;
 use App\Filament\CurrentTenant;
 use Filament\Actions\CreateAction;
 use Filament\Resources\Pages\ManageRecords;
@@ -15,6 +16,8 @@ use Illuminate\Contracts\Support\Htmlable;
 
 class ManageIntegrationApps extends ManageRecords
 {
+    use HasWideContent;
+
     protected static string $resource = IntegrationAppResource::class;
 
     public function getTitle(): string|Htmlable
