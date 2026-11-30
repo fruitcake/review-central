@@ -175,6 +175,53 @@ An assistant registers itself under a name of its own choosing, so the consent s
 
 **Security review**, under Reviews, has the reviewer read a whole branch for security problems as it stands, rather than one pull request's change: pick the repository and the branch, such as the default one. Nothing is posted; the report shows under the *Security* view. It reads far more than a pull request's review, so it takes longer and costs more. It needs a runner that reads the code, a Cloudflare sandbox or Docker, and an Anthropic connection, since Claude Code is its reviewer. Its model and effort are set with `SECURITY_REVIEW_MODEL` and the variables beside it in the [configuration](./configuration).
 
+## Security advisories on Composer packages
+
+Under **Review defaults → Security advisories on Composer packages** a team can have the `composer.lock` on the main branch of each repository checked against Packagist's advisories every night, as `composer audit --locked` would. An advisory published today then shows up for a repository nobody pushed to. It is off until set, and has two levels:
+
+- **Check, and list what is affected.** The repository's page lists each advisory with its package, version and severity, and the list of repositories counts them. Nothing is written to the host.
+- **Check, and open a pull request with the updates.** As above, and one pull request per repository holds the fix.
+
+**Check for advisories now**, in a repository's menu in the list and on its page, does the same at once, and tries again what came to nothing before. `php artisan review:audit-dependencies` queues the check for every repository of the teams that have it on; the scheduler runs it every night.
+
+The audits and the updates wait on a queue of their own, `security`, which one process works: they go one after another, and no review waits behind them. Horizon runs that process by itself. Without Horizon, add the queue to the worker that runs the reviews: `php artisan queue:work --queue=reviews,security,default`.
+
+### What production runs
+
+A fix on the main branch helps nobody until it is deployed. Where the host says which commit production runs, and that commit has another `composer.lock` than the main branch, the audit checks that lock file too. The repository's page then lists both: what affects the main branch, and what affects production, with the commit that is live and when it was deployed. An advisory that only production still has reads *resolved on the main branch, not deployed yet*. When both have the same lock file the page says so in a line, and lists it once. When the host will not show the lock file of the commit that is live, the page says that too: it keeps what was last found for that commit, and claims neither that it matches the main branch nor that it differs.
+
+This reads Bitbucket's deployments, which Bitbucket Pipelines records for a step with a `deployment`. The live environment is the first one of the type Production that the repository uses. When another one is live, such as the second of two production environments or one of another type, choose it under the repository's **Edit → Production environment**. The commit that counts is the last deployment there that finished successfully. The token needs the `pipeline` scope to read this; without it, and for a repository that deploys another way or on another host, the main branch alone is audited.
+
+The pull request with the updates is always made from the main branch, whatever production runs.
+
+### The pull request with the updates
+
+Composer makes it, in the sandbox a review runs in: `composer update --minimal-changes`, which since Composer 2.9 refuses any version an advisory names and keeps every other package at the version it was locked at. So only what is affected moves, direct or not, to the newest version without an advisory that `composer.json` allows. Nothing is installed and no script or plugin of the project runs. Only `composer.lock` changes.
+
+There is one pull request at a time, on the branch `review-central/security-updates`, which is Review Central's own and overwritten each time:
+
+| What happens | What becomes of the pull request |
+|---|---|
+| An advisory affects the main branch | Opened, with the packages that move and the advisories that resolves. |
+| A new advisory comes in, or the lock file on the main branch changes | Built again from the main branch and pushed over the branch, so the same pull request has the new updates and no conflict. |
+| It is merged, or the main branch gets the fix another way | Nothing is affected any more. Still open, it is closed with a comment. |
+| Someone closes it without a merge | Left closed, until the lock file or the advisories change. |
+| The team turns the pull requests off, or down to checking only | Still open, it is closed at the next audit. |
+| No version without the advisory fits `composer.json` | None is opened, and one that is open is closed. The repository's page says so, with Composer's own explanation of what holds it back. |
+
+The repository's page always says which of these it is: a pull request that is open, with its link, that no update is possible and why, or that it could not be made, such as with a token that may not push. What could not be made for a reason that is not the project's, such as a registry that did not answer, closes nothing and is tried again by the next audit. The pull request is reviewed like any other.
+
+It needs:
+
+- **A runner that reads the code**, a Cloudflare sandbox or Docker, with Composer 2.9 or later in it. An image or a sandbox snapshot from before that says so on the repository's page: build the image again, or prepare the sandbox again.
+- **A token that may write the repository's contents.** On GitHub that is read and write access to **Contents**, for a token and for the GitHub App alike. A Bitbucket access token that may write pull requests may push already. A connection set to keep its reviews in Review Central opens no pull request.
+- **An address for the commit**, to have the host show it under the token's own account: **Commit email** on the source control connection. For a Bitbucket access token that is the address ending in `@bots.bitbucket.org` on the token's page. Without it the installation's address is used (`REVIEW_SECURITY_UPDATES_EMAIL`), and the push works all the same.
+- **A branch nobody else pushes to.** A rule on the host that forbids a force push to `review-central/*` stops the second build.
+
+The token pushes from the worker, never from the sandbox: Composer runs on a copy of the checkout without its git directory, and the worker takes the lock file it wrote and commits that in a clone no sandbox touched. A project with packages from a private repository cannot be updated this way yet, as the sandbox has no credentials for it, and its page says that no update is possible.
+
+On GitHub the review cannot approve this pull request, since the token's own account opened it; its comments are posted as usual.
+
 ## Reviews and cost
 
 ![The overview of a tenant](/screenshots/overview.png)

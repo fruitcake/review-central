@@ -44,6 +44,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * @property int|null $max_rounds Follow-up rounds that may add findings; null inherits, five where nothing sets it
  * @property array<string, string>|null $fail_on The severity from which a finding holds the merge: under `default` for every category, and per category over it. A key left out inherits; see ReviewSettings::failOn()
  * @property string|null $findings_check weekly or monthly: how often the open findings of merged pull requests are checked; the team's alone
+ * @property string|null $security_updates check or fix: whether the lock files on the main branches are audited every day, and whether a pull request with the updates is opened; the team's alone
  * @property string|null $pull_request_budget What the reviews of one pull request may cost, in the tenant's currency; null inherits, none where nothing sets it. A decimal, read as a string
  * @property int|null $follow_ups Reviews a container job carries on with after its own; null inherits.
  * @property CarbonInterface|null $created_at

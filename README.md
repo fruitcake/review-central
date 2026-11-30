@@ -66,7 +66,7 @@ php artisan serve
 In a second terminal, run the queue the reviews run on:
 
 ```sh
-php artisan queue:work --queue=reviews,default
+php artisan queue:work --queue=reviews,security,default
 ```
 
 Then open http://127.0.0.1:8000, sign in, add your key under **AI providers**, and paste a pull request's address under **Reviews → Try without posting**.

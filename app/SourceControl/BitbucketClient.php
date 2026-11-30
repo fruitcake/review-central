@@ -13,7 +13,7 @@ use Throwable;
 /**
  * A repository on Bitbucket Cloud.
  */
-class BitbucketClient implements FiltersSecrets, OpensPullRequests, SourceControl
+class BitbucketClient implements FiltersSecrets, OpensPullRequests, ReadsDeployments, SourceControl
 {
     use SecretFiltering;
 
@@ -222,6 +222,11 @@ class BitbucketClient implements FiltersSecrets, OpensPullRequests, SourceContro
         return ['id' => (int) ($pullRequest['id'] ?? 0), 'url' => (string) ($pullRequest['links']['html']['href'] ?? $this->pullRequestUrl((int) ($pullRequest['id'] ?? 0)))];
     }
 
+    public function closePullRequest(int $id): void
+    {
+        $this->request(15)->post($this->url("pullrequests/{$id}/decline"))->throw();
+    }
+
     public function updatePullRequestDescription(string $id, string $title, string $description): int
     {
         return $this->request(20)->put($this->url("pullrequests/{$id}"), ['title' => $title, 'description' => $description])->status();
@@ -393,6 +398,73 @@ class BitbucketClient implements FiltersSecrets, OpensPullRequests, SourceContro
         $response = $this->request(10)->get($this->url('src/'.rawurlencode($branch).'/'.implode('/', array_map('rawurlencode', explode('/', $path)))));
 
         // Not found in a repository that could be read just now: the file is gone.
+        return match ($response->status()) {
+            404 => false,
+            403 => null,
+            default => $response->throw()->body(),
+        };
+    }
+
+    /**
+     * Bitbucket makes Test, Staging and Production for every repository and
+     * hides them until a pipeline deploys to one.
+     */
+    public function environments(): array
+    {
+        $environments = [];
+
+        foreach ($this->pages($this->url('environments/').'?pagelen=100') as $environment) {
+            if (($environment['hidden'] ?? false) === true || ! is_string($environment['uuid'] ?? null)) {
+                continue;
+            }
+
+            $environments[] = [
+                'id' => $environment['uuid'],
+                'slug' => (string) ($environment['slug'] ?? $environment['name'] ?? $environment['uuid']),
+                'name' => (string) ($environment['name'] ?? $environment['slug'] ?? $environment['uuid']),
+                'production' => ($environment['environment_type']['name'] ?? null) === 'Production',
+            ];
+        }
+
+        return $environments;
+    }
+
+    /**
+     * The newest first, of which the first that completed successfully is what
+     * runs there: one that failed, was stopped or still waits to be started
+     * changed nothing.
+     */
+    public function lastDeployment(string $id): ?array
+    {
+        $url = $this->url('deployments/').'?'.http_build_query(['environment' => $id, 'sort' => '-state.started_on', 'pagelen' => 50]);
+
+        // Page after page: after a run of failed or waiting deployments the one
+        // that still runs there is further back.
+        for ($page = 0; $url !== '' && $page < self::MAX_PAGES; $page++) {
+            $response = $this->request(15)->get($url)->throw();
+
+            foreach ((array) $response->json('values') as $deployment) {
+                $commit = $deployment['deployable']['commit']['hash'] ?? $deployment['release']['commit']['hash'] ?? null;
+
+                if (($deployment['state']['name'] ?? null) === 'COMPLETED'
+                    && ($deployment['state']['status']['name'] ?? null) === 'SUCCESSFUL'
+                    && is_string($commit) && preg_match('/^[0-9a-f]{40}$/', $commit) === 1) {
+                    $at = $deployment['state']['completed_on'] ?? $deployment['state']['started_on'] ?? null;
+
+                    return ['commit' => $commit, 'deployed_at' => is_string($at) ? $at : null];
+                }
+            }
+
+            $url = (string) $response->json('next');
+        }
+
+        return null;
+    }
+
+    public function fileAtCommit(string $commit, string $path): string|false|null
+    {
+        $response = $this->request(10)->get($this->url('src/'.rawurlencode($commit).'/'.implode('/', array_map('rawurlencode', explode('/', $path)))));
+
         return match ($response->status()) {
             404 => false,
             403 => null,

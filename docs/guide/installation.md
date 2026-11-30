@@ -115,4 +115,4 @@ A connection's secrets are stored encrypted and never shown again; an edit that 
 
 ## Without Redis
 
-For a try-out, the defaults of `.env.example` work: SQLite, and the database for the queue and the cache. Run `php artisan queue:work --queue=reviews,default --timeout=7260` in place of Horizon, and set `DB_QUEUE_RETRY_AFTER=7500`: a queued job that runs longer than that is started a second time. A review job's own timeout is the reviewer's limit plus ten minutes, `REVIEW_CONTAINER_TIMEOUT` + 600 seconds, times the reviews it may do in a row (three when it carries on with new commits).
+For a try-out, the defaults of `.env.example` work: SQLite, and the database for the queue and the cache. Run `php artisan queue:work --queue=reviews,security,default --timeout=7260` in place of Horizon, and set `DB_QUEUE_RETRY_AFTER=7500`: a queued job that runs longer than that is started a second time. A review job's own timeout is the reviewer's limit plus ten minutes, `REVIEW_CONTAINER_TIMEOUT` + 600 seconds, times the reviews it may do in a row (three when it carries on with new commits).

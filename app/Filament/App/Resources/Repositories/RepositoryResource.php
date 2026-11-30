@@ -13,9 +13,12 @@ use App\Filament\CurrentTenant;
 use App\Filament\TenantRole;
 use App\Models\Connection;
 use App\Models\Repository;
+use App\Models\RepositoryVulnerability;
 use App\Models\Tenant;
 use App\Runners\Runners;
+use App\Runners\Security\SecurityUpdate;
 use App\Services\Currency;
+use App\Services\DependencyAudit;
 use App\Services\PullRequestSync;
 use App\Services\RepositoryReadiness;
 use App\Services\RepositorySetup;
@@ -151,6 +154,13 @@ class RepositoryResource extends Resource
                     ->selectablePlaceholder(false)
                     ->visible(fn (Get $get, string $operation): bool => $operation === 'edit' && (bool) $get('reviews_enabled'))
                     ->helperText(__('The trusted accounts are set under Review settings. The others\' pull requests wait under Pull requests, and show on the pull request as waiting, until someone here starts the review. For a public repository.')),
+                Select::make('production_environment')
+                    ->label(__('Production environment'))
+                    ->options(fn (?Repository $record): array => $record === null ? [] : DependencyAudit::environmentOptions($record))
+                    ->placeholder(__('The first of the type Production'))
+                    // Where the host keeps deployments, for a team that has its lock files audited.
+                    ->visible(fn (?Repository $record, string $operation): bool => $operation === 'edit' && $record !== null && DependencyAudit::mode($record) !== null && DependencyAudit::deployments($record) !== null)
+                    ->helperText(__('The environment that is live, of those the repository deploys to. The audit also checks the lock file of the commit it runs, when that is another than the main branch\'s. Left empty, it is the first environment of the type Production; choose it when another one is live.')),
                 CheckboxList::make('review_stack')
                     ->label(__('Stack'))
                     ->options(fn (): array => array_combine($stacks = ReviewStack::known(CurrentTenant::get()), array_map('ucfirst', $stacks)))
@@ -179,6 +189,8 @@ class RepositoryResource extends Resource
                 ->withMax('reviewRuns', 'started_at')
                 ->withCount(['reviewRuns as reviews_last_30_days' => fn (Builder $runs) => $runs->whereIn('status', TenantOverview::REVIEWS)->where('started_at', '>=', now()->subDays(30))])
                 ->withCount('openPullRequests')
+                ->withCount(['vulnerabilities' => fn (Builder $found) => $found->where('target', RepositoryVulnerability::MAIN)])
+                ->withCount(['vulnerabilities as live_vulnerabilities_count' => fn (Builder $found) => $found->where('target', RepositoryVulnerability::PRODUCTION)])
                 ->withSum(['reviewRuns as cost_this_month' => fn (Builder $runs) => $runs->where('started_at', '>=', now()->startOfMonth())], 'cost'))
             ->columns([
                 TextColumn::make('slug')
@@ -204,6 +216,18 @@ class RepositoryResource extends Resource
                 TextColumn::make('open_pull_requests_count')->label(__('Open PRs'))
                     ->formatStateUsing(fn (int $state): string => (string) $state)
                     ->url(fn (Repository $record): string => self::pullRequestsUrl($record)),
+                TextColumn::make('vulnerabilities_count')->label(__('Advisories'))
+                    // Only for a team that has its lock files audited, and empty until one was.
+                    ->visible(fn (): bool => in_array(ReviewSettings::defaults(CurrentTenant::get())->security_updates, [DependencyAudit::CHECK, DependencyAudit::FIX], true))
+                    ->state(fn (Repository $record): ?int => $record->audited_at === null ? null : (int) $record->getAttribute('vulnerabilities_count'))
+                    ->badge()
+                    ->color(fn (?int $state): string => $state > 0 ? 'danger' : 'gray')
+                    // What production runs counts apart, unless it is known to run the main branch's lock file.
+                    ->description(fn (Repository $record): ?string => collect([
+                        $record->listsProduction() ? __(':count on production', ['count' => (int) $record->getAttribute('live_vulnerabilities_count')]) : null,
+                        SecurityUpdate::label($record),
+                    ])->filter()->implode(' · ') ?: null)
+                    ->placeholder('—'),
                 TextColumn::make('review_runs_max_started_at')->label(__('Last review'))->since()->placeholder(__('Never')),
                 TextColumn::make('cost_this_month')->label(__('Cost this month'))->state(fn (Repository $record): string => Currency::show($record->getAttribute('cost_this_month'))),
             ])
@@ -213,6 +237,7 @@ class RepositoryResource extends Resource
                 self::readinessAction(),
                 ActionGroup::make([
                     self::fetchPullRequestsAction(),
+                    self::auditAction(),
                     self::reviewSettingsAction(),
                     EditAction::make()
                         // Moved where a removed copy of it is, the two change places.
@@ -279,6 +304,44 @@ class RepositoryResource extends Resource
                 Notification::make()
                     ->title($found['listed'] === 1 ? __(':count open pull request', ['count' => $found['listed']]) : __(':count open pull requests', ['count' => $found['listed']]))
                     ->body($found['closed'] > 0 ? __(':count no longer open left the list. No review was started.', ['count' => $found['closed']]) : __('No review was started.'))
+                    ->success()
+                    ->send();
+            });
+    }
+
+    /**
+     * Audits the lock file on the main branch now, and tries the pull request
+     * with the updates again where the last try came to nothing.
+     */
+    public static function auditAction(): Action
+    {
+        return Action::make('auditDependencies')
+            ->label(__('Check for advisories now'))
+            ->icon(Heroicon::OutlinedShieldExclamation)
+            ->color('gray')
+            ->visible(fn (Repository $record): bool => TenantRole::isAdmin() && DependencyAudit::mode($record) !== null)
+            ->action(function (Repository $record, DependencyAudit $audit, SecurityUpdate $update): void {
+                try {
+                    $found = $audit->audit($record);
+
+                    if ($found !== null) {
+                        $update->after($record, $found, force: true);
+                    }
+                } catch (Throwable $exception) {
+                    Notification::make()->title(__('The lock file could not be checked'))->body($exception->getMessage())->danger()->send();
+
+                    return;
+                }
+
+                if ($found === null) {
+                    Notification::make()->title(__('The lock file could not be checked'))->body(__('The host would not show composer.lock on the main branch.'))->danger()->send();
+
+                    return;
+                }
+
+                Notification::make()
+                    ->title($found['found'] === [] ? __('No package has a security advisory') : (count($found['found']) === 1 ? __(':count advisory affects this repository', ['count' => 1]) : __(':count advisories affect this repository', ['count' => count($found['found'])])))
+                    ->body(SecurityUpdate::label($record->refresh()))
                     ->success()
                     ->send();
             });

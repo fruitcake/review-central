@@ -389,6 +389,11 @@ class GitHubClient implements FiltersSecrets, OpensPullRequests, SourceControl
         return ['id' => (int) ($pull['number'] ?? 0), 'url' => (string) ($pull['html_url'] ?? $this->pullRequestUrl((int) ($pull['number'] ?? 0)))];
     }
 
+    public function closePullRequest(int $id): void
+    {
+        $this->request(15)->patch($this->url("pulls/{$id}"), ['state' => 'closed'])->throw();
+    }
+
     public function updatePullRequestDescription(string $id, string $title, string $description): int
     {
         return $this->request(15)->patch($this->url("pulls/{$id}"), ['title' => $title, 'body' => $description])->status();
