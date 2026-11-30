@@ -222,9 +222,9 @@ class RepositoryResource extends Resource
                     ->state(fn (Repository $record): ?int => $record->audited_at === null ? null : (int) $record->getAttribute('vulnerabilities_count'))
                     ->badge()
                     ->color(fn (?int $state): string => $state > 0 ? 'danger' : 'gray')
-                    // What production runs counts apart, where that is another lock file.
+                    // What production runs counts apart, unless it is known to run the main branch's lock file.
                     ->description(fn (Repository $record): ?string => collect([
-                        $record->production_differs ? __(':count on production', ['count' => (int) $record->getAttribute('live_vulnerabilities_count')]) : null,
+                        $record->listsProduction() ? __(':count on production', ['count' => (int) $record->getAttribute('live_vulnerabilities_count')]) : null,
                         SecurityUpdate::label($record),
                     ])->filter()->implode(' · ') ?: null)
                     ->placeholder('—'),

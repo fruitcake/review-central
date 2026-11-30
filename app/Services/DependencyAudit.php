@@ -96,39 +96,41 @@ class DependencyAudit
         $deployedLock = $deployed === null ? null : self::deployments($repository)?->fileAtCommit($deployed['commit'], 'composer.lock');
         // A commit is deployed and the host would not show its lock file: nothing
         // is known of production now, which is not the same as nothing being
-        // wrong there. What was found before stays, and no claim is made.
+        // wrong there, nor as it having another lock file.
         $unread = $deployed !== null && $deployedLock === null;
         $differs = is_string($deployedLock) && $deployedLock !== $lock;
-        $live = $differs ? $this->advisories($deployedLock) : [];
+        // Production's own findings, also where it runs the main branch's lock
+        // file: what is known of it then never hangs on the main branch's rows.
+        $live = match (true) {
+            ! is_string($deployedLock) => [],
+            $differs => $this->advisories($deployedLock),
+            default => $found,
+        };
 
         DB::transaction(function () use ($repository, $found, $live, $deployed, $differs, $unread): void {
-            if ($unread) {
-                $this->keepProduction($repository, $deployed['commit'], $deployed['deployed_at']);
-            }
-
             $repository->vulnerabilities()->where('target', RepositoryVulnerability::MAIN)->delete();
 
             foreach ($found as $attributes) {
                 $repository->vulnerabilities()->create($attributes + ['target' => RepositoryVulnerability::MAIN]);
             }
 
-            $repository->forceFill(['audited_at' => now()]);
-
-            if (! $unread) {
+            // What was found for a commit stays that commit's until its lock file
+            // is read again. Of another commit that cannot be read, nothing is known.
+            if (! $unread || $deployed['commit'] !== $repository->production_commit) {
                 $repository->vulnerabilities()->where('target', RepositoryVulnerability::PRODUCTION)->delete();
-
-                foreach ($live as $attributes) {
-                    $repository->vulnerabilities()->create($attributes + ['target' => RepositoryVulnerability::PRODUCTION]);
-                }
-
-                $repository->forceFill([
-                    'production_commit' => $deployed['commit'] ?? null,
-                    'production_deployed_at' => $deployed['deployed_at'] ?? null,
-                    'production_differs' => $differs,
-                ]);
             }
 
-            $repository->save();
+            foreach ($live as $attributes) {
+                $repository->vulnerabilities()->create($attributes + ['target' => RepositoryVulnerability::PRODUCTION]);
+            }
+
+            $repository->forceFill([
+                'audited_at' => now(),
+                'production_commit' => $deployed['commit'] ?? null,
+                'production_deployed_at' => $deployed['deployed_at'] ?? null,
+                // Only a comparison that was made is kept as one.
+                'production_differs' => $deployed === null || $unread ? null : $differs,
+            ])->save();
         });
 
         return [
@@ -136,37 +138,6 @@ class DependencyAudit
             'found' => $found,
             'production' => $deployed === null || $unread ? null : ['commit' => $deployed['commit'], 'differs' => $differs, 'found' => $live],
         ];
-    }
-
-    /**
-     * What stays known of production when the lock file it runs cannot be read,
-     * before the main branch's findings are replaced.
-     *
-     * The same commit as before still has what was found for it. Where it ran
-     * the main branch's lock file then, those findings were kept once, under the
-     * main branch: they are production's too, and are kept as such now, since
-     * the main branch may have moved on. Another commit is one nothing is known
-     * of. Either way no comparison with the main branch is claimed that was not made.
-     */
-    protected function keepProduction(Repository $repository, string $commit, ?Carbon $deployedAt): void
-    {
-        $production = $repository->vulnerabilities()->where('target', RepositoryVulnerability::PRODUCTION);
-
-        if ($commit !== $repository->production_commit) {
-            $production->delete();
-            $repository->forceFill(['production_commit' => $commit, 'production_deployed_at' => $deployedAt, 'production_differs' => null]);
-
-            return;
-        }
-
-        if ($repository->production_differs === false) {
-            foreach ($repository->vulnerabilities()->where('target', RepositoryVulnerability::MAIN)->get() as $shared) {
-                $shared->replicate()->forceFill(['target' => RepositoryVulnerability::PRODUCTION])->save();
-            }
-
-            // Listed apart from here on: whether the two still match is not known.
-            $repository->forceFill(['production_differs' => true]);
-        }
     }
 
     /**

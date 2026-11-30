@@ -1225,5 +1225,6 @@
     "The first of the type Production": "Het eerste van het type Production",
     "Commit email": "E-mailadres voor commits",
     "The address on the commits pushed with this connection, which are the pull requests with security updates. Use the address of the token's own account, so the host shows them under it: for a Bitbucket access token the address ending in @bots.bitbucket.org that its page shows, for GitHub the account's noreply address. Left empty, the installation's address is used.": "Het adres op de commits die met deze connectie worden gepusht: de pull requests met security-updates. Gebruik het adres van het account van het token zelf, zodat de host ze daaronder toont: voor een Bitbucket access token het adres dat eindigt op @bots.bitbucket.org en op de pagina van het token staat, voor GitHub het noreply-adres van het account. Leeg gelaten wordt het adres van de installatie gebruikt.",
-    "The lock file production runs could not be read, so nothing is known of it.": "De lock file die op production draait kon niet worden gelezen, dus daarover is niets bekend."
+    "The lock file production runs could not be read this time. What follows is what was last found for this commit.": "De lock file die op production draait kon deze keer niet worden gelezen. Hieronder staat wat het laatst voor deze commit is gevonden.",
+    "Nothing is known of what production runs.": "Over wat op production draait is niets bekend."
 }

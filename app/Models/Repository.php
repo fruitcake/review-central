@@ -39,7 +39,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
  * @property string|null $production_environment The environment that is live, by its slug on the host, where it is not found by itself.
  * @property string|null $production_commit The commit production runs, as the host's deployments say.
  * @property CarbonInterface|null $production_deployed_at
- * @property bool|null $production_differs Whether that commit has another composer.lock than the main branch; null while that is not known, as for a lock file the host would not show.
+ * @property bool|null $production_differs Whether that commit has another composer.lock than the main branch; null while that is not known, as for a lock file the host would not show. What was found for production is listed apart unless this is false.
  * @property string|null $security_update_status How the pull request with the security updates stands: see SecurityUpdate.
  * @property int|null $security_update_pull_request
  * @property string|null $security_update_note
@@ -148,6 +148,15 @@ class Repository extends Model
     public function vulnerabilities(): HasMany
     {
         return $this->hasMany(RepositoryVulnerability::class);
+    }
+
+    /**
+     * Whether what was found for production is told apart from the main branch:
+     * unless the two were compared and run the same lock file.
+     */
+    public function listsProduction(): bool
+    {
+        return $this->production_commit !== null && $this->production_differs !== false;
     }
 
     /**

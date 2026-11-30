@@ -15,7 +15,8 @@ return new class extends Migration
         Schema::create('repository_vulnerabilities', function (Blueprint $table) {
             $table->id();
             $table->foreignId('repository_id')->constrained()->cascadeOnDelete();
-            // main, or production where what is deployed has another lock file.
+            // main, or production: what the commit that is live has, kept apart
+            // also where it runs the main branch's lock file.
             $table->string('target', 16)->default('main');
             $table->string('package');
             $table->string('version', 64);

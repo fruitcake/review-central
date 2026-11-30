@@ -183,13 +183,13 @@
                     @php($onMain = $dependencies['vulnerabilities']->get('main', collect()))
                     @php($onProduction = $dependencies['vulnerabilities']->get('production', collect()))
                     @php($deployed = collect([$repository->production_commit ? substr($repository->production_commit, 0, 7) : null, $repository->production_deployed_at ? __('deployed :when', ['when' => $repository->production_deployed_at->diffForHumans()]) : null])->filter()->implode(' · '))
-                    @foreach ($repository->production_differs ? ['main' => $onMain, 'production' => $onProduction] : ['main' => $onMain] as $target => $vulnerabilities)
-                        @if ($repository->production_differs)
+                    @foreach ($repository->listsProduction() ? ['main' => $onMain, 'production' => $onProduction] : ['main' => $onMain] as $target => $vulnerabilities)
+                        @if ($repository->listsProduction())
                             <div class="rc-pad rc-update">
                                 <strong>{{ $target === 'main' ? __('On the main branch') : __('On production') }}</strong>
                                 @if ($target === 'production')
                                     <span class="rc-muted">
-                                        {{ __('Production runs another lock file than the main branch.') }}
+                                        {{ $repository->production_differs === null ? __('The lock file production runs could not be read this time. What follows is what was last found for this commit.') : __('Production runs another lock file than the main branch.') }}
                                         @if ($dependencies['commitUrl'] !== null)<a href="{{ $dependencies['commitUrl'] }}" target="_blank" rel="noopener">{{ $deployed }}</a>@else{{ $deployed }}@endif
                                     </span>
                                 @endif
@@ -211,14 +211,16 @@
                                     </span>
                                 </a>
                             @empty
-                                <span class="rc-muted rc-pad">{{ $target === 'main' ? __('No package on the main branch has a security advisory.') : __('No package on production has a security advisory.') }}</span>
+                                <span class="rc-muted rc-pad">{{ match (true) {
+                                    $target === 'main' => __('No package on the main branch has a security advisory.'),
+                                    $repository->production_differs === null => __('Nothing is known of what production runs.'),
+                                    default => __('No package on production has a security advisory.'),
+                                } }}</span>
                             @endforelse
                         </div>
                     @endforeach
                     @if ($repository->production_differs === false && $repository->production_commit !== null)
                         <span class="rc-muted rc-pad">{{ __('Production runs the same lock file as the main branch.') }} {{ $deployed }}</span>
-                    @elseif ($repository->production_differs === null && $repository->production_commit !== null)
-                        <span class="rc-muted rc-pad">{{ __('The lock file production runs could not be read, so nothing is known of it.') }} {{ $deployed }}</span>
                     @endif
                 </section>
             </div>

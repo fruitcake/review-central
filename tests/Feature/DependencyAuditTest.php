@@ -204,9 +204,11 @@ it('lists nothing apart for production when it runs the lock file of the main br
     app(DependencyAudit::class)->audit($this->repository);
     $this->repository->refresh();
 
-    expect($this->repository->vulnerabilities()->pluck('target')->all())->toBe(['main'])
+    // Found for each, and compared: the page lists them once.
+    expect($this->repository->vulnerabilities()->pluck('target')->all())->toBe(['main', 'production'])
         ->and($this->repository->production_commit)->toBe(str_repeat('b', 40))
-        ->and($this->repository->production_differs)->toBeFalse();
+        ->and($this->repository->production_differs)->toBeFalse()
+        ->and($this->repository->listsProduction())->toBeFalse();
 });
 
 it('takes the environment the repository names when the host has several for production, and the first of them until then', function (?string $chosen, string $asked) {
@@ -229,45 +231,39 @@ it('takes the environment the repository names when the host has several for pro
     'another type' => ['acceptance', '{acc}'],
 ]);
 
-it('keeps what was found on production when the host will not show the deployed lock file', function () {
-    $this->repository->vulnerabilities()->create(['target' => 'production', 'package' => 'acme/http', 'version' => '2.4.4', 'advisory_id' => 'PKSA-1', 'title' => 'Old', 'affected_versions' => '<2.4.5']);
-    $this->repository->vulnerabilities()->create(['target' => 'main', 'package' => 'acme/gone', 'version' => '1.0.0', 'advisory_id' => 'PKSA-2', 'title' => 'Gone', 'affected_versions' => '<1.0.1']);
-    $this->repository->forceFill(['production_commit' => str_repeat('b', 40), 'production_differs' => true])->save();
-    ($this->hosts)(($this->lock)(['acme/http' => '2.4.5']), first: [
-        'api.bitbucket.org/2.0/repositories/acme/shop/src/'.str_repeat('b', 40).'/composer.lock' => Http::response([], 403),
-    ] + ($this->deployments)($this->vulnerable));
-
-    $found = app(DependencyAudit::class)->audit($this->repository);
-    $this->repository->refresh();
-
-    // The main branch is audited as ever; of production nothing is claimed.
-    expect($found['production'])->toBeNull()
-        ->and($this->repository->vulnerabilities()->pluck('target', 'package')->all())->toBe(['acme/http' => 'production'])
-        ->and($this->repository->production_commit)->toBe(str_repeat('b', 40))
-        ->and($this->repository->production_differs)->toBeTrue();
-});
-
-it('keeps what production shared with the main branch when the main branch is fixed and production can no longer be read', function () {
-    // First both run the vulnerable lock file: found once, under the main branch.
+it('keeps what was found for the commit production runs when its lock file can no longer be read, and claims no comparison', function (Closure $main) {
+    // First both run the vulnerable lock file.
     ($this->hosts)($this->vulnerable, first: ($this->deployments)($this->vulnerable));
     app(DependencyAudit::class)->audit($this->repository);
 
-    expect($this->repository->vulnerabilities()->pluck('target')->all())->toBe(['main'])
-        ->and($this->repository->refresh()->production_differs)->toBeFalse();
+    expect($this->repository->refresh()->production_differs)->toBeFalse();
 
-    // Then the main branch gets the fix, nothing is deployed, and the host refuses the deployed file.
+    // Then the host refuses the deployed file, with the same commit live.
     Http::swap(new Factory);
-    ($this->hosts)(($this->lock)(['acme/http' => '2.4.5']), first: [
+    ($this->hosts)($main($this), first: [
         'api.bitbucket.org/2.0/repositories/acme/shop/src/'.str_repeat('b', 40).'/composer.lock' => Http::response([], 403),
     ] + ($this->deployments)($this->vulnerable));
-    app(DependencyAudit::class)->audit($this->repository->fresh());
+    $found = app(DependencyAudit::class)->audit($this->repository->fresh());
     $this->repository->refresh();
 
-    // What was found is production's still, and no longer said to match the main branch.
-    expect($this->repository->vulnerabilities()->get()->map->only(['target', 'package', 'version'])->all())->toBe([['target' => 'production', 'package' => 'acme/http', 'version' => '2.4.4']])
-        ->and($this->repository->production_differs)->toBeTrue()
+    // What was found is production's still. Whether it matches the main branch is not known: neither claimed.
+    expect($found['production'])->toBeNull()
+        ->and($this->repository->vulnerabilities()->where('target', 'production')->get()->map->only(['package', 'version'])->all())->toBe([['package' => 'acme/http', 'version' => '2.4.4']])
+        ->and($this->repository->production_differs)->toBeNull()
         ->and($this->repository->production_commit)->toBe(str_repeat('b', 40));
-});
+
+    ($this->actingAsAdmin)();
+
+    livewire(ViewRepository::class, ['record' => $this->repository->id])
+        ->assertSee('On production')
+        ->assertSee('acme/http 2.4.4')
+        ->assertSee('The lock file production runs could not be read this time.')
+        ->assertDontSee('Production runs another lock file than the main branch.')
+        ->assertDontSee('Production runs the same lock file as the main branch.');
+})->with([
+    'the main branch unchanged' => [fn ($test): string => $test->vulnerable],
+    'the main branch fixed, not deployed' => [fn ($test): string => ($test->lock)(['acme/http' => '2.4.5'])],
+]);
 
 it('claims nothing of a newly deployed commit whose lock file the host will not show', function () {
     $this->repository->vulnerabilities()->create(['target' => 'production', 'package' => 'acme/http', 'version' => '2.4.4', 'advisory_id' => 'PKSA-1', 'title' => 'Old', 'affected_versions' => '<2.4.5']);
@@ -287,7 +283,8 @@ it('claims nothing of a newly deployed commit whose lock file the host will not 
     ($this->actingAsAdmin)();
 
     livewire(ViewRepository::class, ['record' => $this->repository->id])
-        ->assertSee('The lock file production runs could not be read, so nothing is known of it.')
+        ->assertSee('Nothing is known of what production runs.')
+        ->assertDontSee('Production runs another lock file than the main branch.')
         ->assertDontSee('Production runs the same lock file as the main branch.');
 });
 
