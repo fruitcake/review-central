@@ -257,13 +257,15 @@ class SecurityDigest
             'text' => __('Security overview of :team', ['team' => $tenant->name]).': '.$summary,
             'blocks' => $blocks,
             'worth_sending' => $new->isNotEmpty() || $resolved->isNotEmpty() || $attention !== [],
-            'known' => $current->map(fn (array $advisory): array => [
+            // What production was last seen to have stays its own while its lock
+            // file cannot be read, also for an advisory still on the main branch.
+            'known' => $current->map(fn (array $advisory, string $key): array => [
                 'repository' => $advisory['repository'],
                 'package' => $advisory['package'],
                 'advisory' => $advisory['advisory'],
                 'title' => $advisory['title'],
                 'main' => $advisory['main'],
-                'production' => $advisory['production'],
+                'production' => $advisory['production'] || (($known[$key]['production'] ?? false) && ! self::productionRead($repositories[$advisory['repository']])),
             ])->all() + $unconfirmed->all(),
         ];
     }

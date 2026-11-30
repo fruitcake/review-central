@@ -139,6 +139,30 @@ it('does not call a production advisory resolved while production\'s lock file c
     expect(($this->posted)()[2])->toContain("*Resolved since the last overview*\n• acme/http: Header injection");
 });
 
+it('remembers that production had an advisory while it stays on the main branch and production cannot be read', function () {
+    Http::preventStrayRequests();
+    Http::fake([SLACK_API => Http::response(['ok' => true])]);
+    $this->repository->update(['production_commit' => str_repeat('a', 40), 'production_differs' => false]);
+    $main = ($this->advisory)('PKSA-1', 'Header injection');
+    $live = $this->repository->vulnerabilities()->create([
+        'target' => 'production', 'package' => 'acme/http', 'version' => '2.4.4', 'advisory_id' => 'PKSA-1', 'title' => 'Header injection', 'severity' => 'high', 'affected_versions' => '<2.4.5',
+    ]);
+    $this->travelTo('2026-11-29 08:05:00');
+    $this->artisan('review:send-security-digests');
+    $live->delete();
+    $this->repository->update(['production_commit' => str_repeat('b', 40), 'production_differs' => null]);
+    $this->travelTo('2026-11-30 08:05:00');
+    $this->artisan('review:send-security-digests');
+    $main->delete();
+    ($this->advisory)('PKSA-2', 'Open redirect');
+    $this->travelTo('2026-12-01 08:05:00');
+
+    $this->artisan('review:send-security-digests');
+
+    expect(collect(($this->posted)())->last())->not->toContain('Resolved since the last overview');
+    expect($this->tenant->fresh()->security_digest_known)->toHaveKey("{$this->repository->id}|acme/http|PKSA-1");
+});
+
 it('keeps the header within Slack\'s 150 characters for a long team name', function () {
     Http::preventStrayRequests();
     Http::fake([SLACK_API => Http::response(['ok' => true])]);
