@@ -583,6 +583,38 @@ it('gives the lock file the hash of the project\'s own composer.json, also when 
         ->and(explode("\n", trim((string) File::get("{$directory}/calls"))))->toHaveCount(1);
 });
 
+it('hands no lock file over that Composer finds invalid after the update, unless it was before it too', function (int $before, int $exit, string $result, string $said) {
+    $directory = storage_path('framework/testing/review-work/validate');
+    File::deleteDirectory($directory);
+    File::ensureDirectoryExists("{$directory}/bin");
+    File::put("{$directory}/composer.json", '{"require":{"acme/parent":"^1.0"}}');
+    File::put("{$directory}/composer.lock", "{\n    \"content-hash\": \"".str_repeat('a', 32)."\",\n    \"packages\": []\n}\n");
+    // A Composer that updates, and finds the lock file invalid afterwards.
+    File::put("{$directory}/bin/composer", <<<SH
+        #!/bin/sh
+        case "\$1" in
+          --version) echo "Composer version 2.11.2"; exit 0 ;;
+          validate) if [ -f updated ]; then echo "The lock file is not up to date"; exit 2; fi; exit {$before} ;;
+        esac
+        touch updated
+        printf '{\\n    "content-hash": "%s",\\n    "packages": []\\n}\\n' bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > composer.lock
+        SH);
+    chmod("{$directory}/bin/composer", 0755);
+
+    $run = Process::path($directory)->env([
+        'PATH' => "{$directory}/bin:".getenv('PATH'), 'HOME' => "{$directory}/home", 'SECURITY_UPDATE_PACKAGES' => 'acme/child',
+    ])->run('mkdir -p "$HOME" && sh '.escapeshellarg(resource_path('review/skill/security-update.sh')));
+
+    expect($run->exitCode())->toBe($exit)
+        ->and(trim((string) File::get("{$directory}/security-update.result")))->toBe($result)
+        ->and(File::exists("{$directory}/security-update.lock"))->toBe($result === 'resolved')
+        ->and(File::get("{$directory}/security-update.log"))->toContain($said);
+})->with([
+    'valid before, not after' => [0, 2, 'failed', 'The lock file is not up to date'],
+    // The project's own trouble, which the update did not make.
+    'invalid before as well' => [2, 0, 'resolved', 'fails after the update as it did before it'],
+]);
+
 it('gives the last try\'s reason when no update fits', function () {
     ($this->hosts)($this->vulnerable);
     ($this->composer)(null, 2, "Your requirements could not be resolved to an installable set of packages.\n  Problem 1: first try\n\nTrying again.\nYour requirements could not be resolved to an installable set of packages.\n  Problem 1: second try\n");
