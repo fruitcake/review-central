@@ -9,10 +9,12 @@ use App\Filament\Components\ReviewSettingsForm;
 use App\Filament\CurrentTenant;
 use App\Filament\TenantRole;
 use App\Services\ReviewSettings;
+use App\Services\SecurityDigest;
 use BackedEnum;
 use Filament\Actions\Action;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TagsInput;
+use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Toggle;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
@@ -24,6 +26,7 @@ use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Schema;
 use Filament\Support\Icons\Heroicon;
 use Illuminate\Contracts\Support\Htmlable;
+use Throwable;
 
 /**
  * The tenant's review settings: which reviewer runs, at what model and effort, for
@@ -57,6 +60,8 @@ class ReviewDefaults extends Page
             'review_command' => $tenant->review_command->value,
             'review_command_accounts' => $tenant->review_command_accounts ?? [],
             'review_forks' => $tenant->review_forks,
+            'slack_webhook_url' => $tenant->slack_webhook_url,
+            'slack_language' => $tenant->slack_language,
         ]);
     }
 
@@ -104,6 +109,24 @@ class ReviewDefaults extends Page
                         Toggle::make('review_forks')
                             ->label(__('Review pull requests from forks by themselves, on a push and on a comment')),
                     ]),
+                Section::make(__('Security overview in Slack'))
+                    ->description(__('Every morning at nine, in this team\'s time zone, a message with what the night\'s audit of the Composer packages found: the advisories that are new and those that were resolved since the day before, what stands open per repository, and what needs someone. Nothing is posted on a morning with nothing to tell. The audit itself is turned on per source control connection.'))
+                    ->schema([
+                        TextInput::make('slack_webhook_url')
+                            ->label(__('Slack webhook'))
+                            ->helperText(__('An incoming webhook of a Slack app, which posts to the channel it was made for. Leave it empty for no overview.'))
+                            ->placeholder('https://hooks.slack.com/services/…')
+                            ->password()
+                            ->revealable()
+                            ->url()
+                            ->regex('#^https://hooks\.slack\.com/#')
+                            ->validationMessages(['regex' => __('A Slack webhook starts with https://hooks.slack.com/.')])
+                            ->maxLength(500),
+                        Select::make('slack_language')
+                            ->label(__('Language of the overview'))
+                            ->options(SecurityDigest::LANGUAGES)
+                            ->placeholder(__('English')),
+                    ]),
             ])
             ->statePath('data');
     }
@@ -115,7 +138,14 @@ class ReviewDefaults extends Page
                 ->id('form')
                 ->livewireSubmitHandler('save')
                 ->footer([
-                    Actions::make([Action::make('save')->label(__('Save'))->submit('save')->keyBindings(['mod+s'])])->key('form-actions'),
+                    Actions::make([
+                        Action::make('save')->label(__('Save'))->submit('save')->keyBindings(['mod+s']),
+                        Action::make('sendSecurityDigest')
+                            ->label(__('Post the security overview now'))
+                            ->color('gray')
+                            ->visible(fn (): bool => filled(CurrentTenant::get()->slack_webhook_url))
+                            ->action(fn () => $this->sendSecurityDigest()),
+                    ])->key('form-actions'),
                 ]),
         ]);
     }
@@ -131,8 +161,29 @@ class ReviewDefaults extends Page
             'review_command' => $state['review_command'],
             'review_command_accounts' => array_values(array_filter(array_map(trim(...), $state['review_command_accounts'] ?? []))) ?: null,
             'review_forks' => (bool) ($state['review_forks'] ?? false),
+            'slack_webhook_url' => filled($state['slack_webhook_url'] ?? null) ? trim($state['slack_webhook_url']) : null,
+            'slack_language' => $state['slack_language'] ?? null,
         ]);
 
         Notification::make()->title(__('Saved'))->success()->send();
+    }
+
+    /**
+     * Posts the overview as it stands, also with nothing new in it: to see that the
+     * webhook works, and what tomorrow's will look like. The next one tells what
+     * changed since this one.
+     */
+    public function sendSecurityDigest(): void
+    {
+        try {
+            app(SecurityDigest::class)->send(CurrentTenant::get(), always: true);
+        } catch (Throwable $exception) {
+            report($exception);
+            Notification::make()->title(__('Slack did not take the overview'))->body(__('Check that the webhook is still that of the channel, and that its app was not removed.'))->danger()->send();
+
+            return;
+        }
+
+        Notification::make()->title(__('The overview was posted'))->success()->send();
     }
 }

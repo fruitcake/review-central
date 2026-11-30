@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Models;
 
 use App\Enums\ReviewCommandAccess;
+use Carbon\CarbonInterface;
 use Database\Factories\TenantFactory;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -23,6 +24,10 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * @property ReviewCommandAccess $review_command Who may start a review by commenting /review
  * @property array<int, string>|null $review_command_accounts The trusted source control accounts, by nickname or account ID: who may comment /review when only they may, and whose pull requests are reviewed where only theirs are
  * @property bool $review_forks Whether a pull request from a fork is reviewed on a push and on a comment
+ * @property string|null $slack_webhook_url Where the daily overview of the security advisories goes
+ * @property string|null $slack_language The language that overview is written in: en or nl
+ * @property CarbonInterface|null $security_digest_at When the last overview went
+ * @property array<string, array{repository: int, package: string, advisory: string, title: string}>|null $security_digest_known The advisories the last overview found, by key: see SecurityDigest
  */
 class Tenant extends Model
 {
@@ -51,6 +56,9 @@ class Tenant extends Model
             'review_command' => ReviewCommandAccess::class,
             'review_command_accounts' => 'array',
             'review_forks' => 'boolean',
+            'slack_webhook_url' => 'encrypted',
+            'security_digest_at' => 'datetime',
+            'security_digest_known' => 'array',
         ];
     }
 
