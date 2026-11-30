@@ -4,15 +4,20 @@ declare(strict_types=1);
 
 namespace App\Filament\App\Pages;
 
+use App\Enums\Language;
 use App\Enums\ReviewCommandAccess;
+use App\Exceptions\ConnectionFailed;
 use App\Filament\Components\ReviewSettingsForm;
+use App\Filament\Components\SetupGuideAction;
 use App\Filament\CurrentTenant;
 use App\Filament\TenantRole;
 use App\Services\ReviewSettings;
+use App\Services\SecurityDigest;
 use BackedEnum;
 use Filament\Actions\Action;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TagsInput;
+use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Toggle;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
@@ -24,6 +29,7 @@ use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Schema;
 use Filament\Support\Icons\Heroicon;
 use Illuminate\Contracts\Support\Htmlable;
+use Throwable;
 
 /**
  * The tenant's review settings: which reviewer runs, at what model and effort, for
@@ -57,6 +63,10 @@ class ReviewDefaults extends Page
             'review_command' => $tenant->review_command->value,
             'review_command_accounts' => $tenant->review_command_accounts ?? [],
             'review_forks' => $tenant->review_forks,
+            'slack_enabled' => $tenant->slack_enabled,
+            'slack_bot_token' => $tenant->slack_bot_token,
+            'slack_channel' => $tenant->slack_channel,
+            'slack_language' => $tenant->slack_language,
         ]);
     }
 
@@ -104,6 +114,35 @@ class ReviewDefaults extends Page
                         Toggle::make('review_forks')
                             ->label(__('Review pull requests from forks by themselves, on a push and on a comment')),
                     ]),
+                Section::make(__('Security overview in Slack'))
+                    ->description(__('Every morning at nine, in this team\'s time zone, your own Slack app posts what the night\'s audit of the Composer packages found in a channel you choose: the advisories that are new and those that were resolved since the day before, what stands open per repository, and what needs someone. Nothing is posted on a morning with nothing to tell. The audit itself is turned on per source control connection.'))
+                    ->schema([
+                        Toggle::make('slack_enabled')
+                            ->label(__('Post the security overview to Slack'))
+                            ->live(),
+                        TextInput::make('slack_bot_token')
+                            ->label(__('Bot token'))
+                            ->helperText(__('The Bot User OAuth Token of a Slack app with the chat:write scope, which starts with xoxb-. "How to get this" walks through making that app.'))
+                            ->hintAction(SetupGuideAction::make(SecurityDigest::setupGuide(), 'slackSetupGuide'))
+                            ->placeholder('xoxb-…')
+                            ->password()
+                            ->revealable()
+                            ->regex('/^xoxb-[A-Za-z0-9-]+$/')
+                            ->validationMessages(['regex' => __('A bot token starts with xoxb-. A user token (xoxp-) or an app-level token (xapp-) cannot post as the app.')])
+                            ->maxLength(255)
+                            ->required(fn (Get $get): bool => (bool) $get('slack_enabled')),
+                        TextInput::make('slack_channel')
+                            ->label(__('Channel'))
+                            ->helperText(__('The channel\'s ID, under the channel\'s name → About, at the bottom, such as C0123456789; or a public channel\'s name, such as #security. Invite the app to it first: type /invite @ followed by its name in the channel.'))
+                            ->placeholder('C0123456789')
+                            ->regex('/^#?[A-Za-z0-9._-]{1,80}$/')
+                            ->validationMessages(['regex' => __('A channel ID such as C0123456789, or a channel name such as #security, without spaces.')])
+                            ->required(fn (Get $get): bool => (bool) $get('slack_enabled')),
+                        Select::make('slack_language')
+                            ->label(__('Language of the overview'))
+                            ->options(Language::options())
+                            ->placeholder(__('English')),
+                    ]),
             ])
             ->statePath('data');
     }
@@ -115,7 +154,14 @@ class ReviewDefaults extends Page
                 ->id('form')
                 ->livewireSubmitHandler('save')
                 ->footer([
-                    Actions::make([Action::make('save')->label(__('Save'))->submit('save')->keyBindings(['mod+s'])])->key('form-actions'),
+                    Actions::make([
+                        Action::make('save')->label(__('Save'))->submit('save')->keyBindings(['mod+s']),
+                        Action::make('sendSecurityDigest')
+                            ->label(__('Post the security overview now'))
+                            ->color('gray')
+                            ->visible(fn (): bool => SecurityDigest::enabled(CurrentTenant::get()))
+                            ->action(fn () => $this->sendSecurityDigest()),
+                    ])->key('form-actions'),
                 ]),
         ]);
     }
@@ -131,8 +177,35 @@ class ReviewDefaults extends Page
             'review_command' => $state['review_command'],
             'review_command_accounts' => array_values(array_filter(array_map(trim(...), $state['review_command_accounts'] ?? []))) ?: null,
             'review_forks' => (bool) ($state['review_forks'] ?? false),
+            'slack_enabled' => (bool) ($state['slack_enabled'] ?? false),
+            'slack_bot_token' => filled($state['slack_bot_token'] ?? null) ? trim($state['slack_bot_token']) : null,
+            'slack_channel' => filled($state['slack_channel'] ?? null) ? trim($state['slack_channel']) : null,
+            'slack_language' => $state['slack_language'] ?? null,
         ]);
 
         Notification::make()->title(__('Saved'))->success()->send();
+    }
+
+    /**
+     * Posts the overview as it stands, also with nothing new in it: to see that the
+     * app and the channel work, and what tomorrow's will look like. The next one tells what
+     * changed since this one.
+     */
+    public function sendSecurityDigest(): void
+    {
+        try {
+            app(SecurityDigest::class)->send(CurrentTenant::get(), always: true);
+        } catch (ConnectionFailed $exception) {
+            Notification::make()->title(__('Slack did not take the overview'))->body($exception->getMessage())->danger()->persistent()->send();
+
+            return;
+        } catch (Throwable $exception) {
+            report($exception);
+            Notification::make()->title(__('Slack did not take the overview'))->body(__('Slack did not answer. Try again in a moment.'))->danger()->send();
+
+            return;
+        }
+
+        Notification::make()->title(__('The overview was posted'))->success()->send();
     }
 }
