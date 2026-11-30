@@ -13,6 +13,7 @@ use App\Models\Repository;
 use App\Models\ReviewRun;
 use App\Models\User;
 use App\Services\Currency;
+use App\Services\ReviewRequest;
 use Filament\Actions\Testing\TestAction;
 use Filament\Facades\Filament;
 use Filament\Notifications\Notification;
@@ -131,6 +132,23 @@ it('keeps a merged or declined pull request under its tab, open again only for n
     $this->artisan('model:prune', ['--model' => [OpenPullRequest::class]])->assertSuccessful();
 
     expect(OpenPullRequest::query()->withoutGlobalScope(OpenPullRequest::OPEN)->pluck('pull_request_id')->all())->toBe([8]);
+});
+
+it('lists the pull request with the security updates without reviewing it, and reviews it when a person asks', function () {
+    $source = ['branch' => ['name' => config('review.security_updates.branch')], 'commit' => ['hash' => str_repeat('c', 12)]];
+
+    deliverPullRequest(['source' => $source])->assertOk();
+
+    Queue::assertNothingPushed();
+    expect(OpenPullRequest::query()->sole())->branch->toBe(config('review.security_updates.branch'))->awaiting_approval->toBeFalse();
+
+    // A fork's branch of the same name is not this application's work.
+    expect(ReviewRequest::isSecurityUpdate(['source' => $source]))->toBeTrue()
+        ->and(ReviewRequest::isSecurityUpdate(['source' => $source, 'from_fork' => true]))->toBeFalse();
+
+    app(ReviewRequest::class)->start($this->repository, config('review.security_updates.branch'), true);
+
+    Queue::assertPushed(RunContainerReview::class);
 });
 
 it('reviews only the trusted accounts\' pull requests by themselves where only theirs are, and lets the others wait', function () {
