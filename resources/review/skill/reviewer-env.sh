@@ -274,14 +274,14 @@ reviewer_reach() {
 # Mago's own release binary, checked against its checksum, and its PHP SDK from the
 # lock in code-index/: nothing is resolved or updated during a review. Composer runs
 # on the PHP the worker runs on ($1), not on the checkout's, which can be older.
-REVIEW_MAGO_VERSION=1.61.0
+REVIEW_MAGO_VERSION=1.62.0
 reviewer_mago() {
   _php="$1"
   _tools="$HOME/.tools/code-index-$REVIEW_MAGO_VERSION"
   if [ ! -x "$_tools/mago" ] || [ ! -f "$_tools/vendor/autoload.php" ]; then
     case "$(uname -m)" in
-      x86_64 | amd64) _arch=x86_64 _sum=d515d29fcca5ec7fefef51019de788336ce610c2b38b28a18b9033042106bf74 ;;
-      aarch64 | arm64) _arch=aarch64 _sum=8bff94ca1931394df743c7b68e7ec78f711c34ac2ec118b7df2cbfa2dcda2a91 ;;
+      x86_64 | amd64) _arch=x86_64 _sum=2e62d38ce1e05e22af5d83502be4037a91e6390fd23350d8a7338afd17638214 ;;
+      aarch64 | arm64) _arch=aarch64 _sum=4c68ca3460dfe83218d8a5a1e85318032db1f974d36360167505162c969a5cde ;;
       *) echo "Code index: no Mago build for $(uname -m)." >&2; return 1 ;;
     esac
     _name="mago-$REVIEW_MAGO_VERSION-$_arch-unknown-linux-musl"

@@ -237,7 +237,7 @@ it('installs no Mago whose download does not match its checksum', function () {
 
     expect($run->successful())->toBeFalse()
         ->and($run->output())->toBe('')
-        ->and(File::exists("{$this->dir}/home/.tools/code-index-1.61.0"))->toBeFalse();
+        ->and(File::exists("{$this->dir}/home/.tools/code-index-1.62.0"))->toBeFalse();
 });
 
 it('tells two route closures in one file apart with the code index too', function () {
