@@ -137,6 +137,17 @@ return [
     ],
 
     /*
+    | The advisories read from the GitHub repositories an administrator has the
+    | audit follow, beside Packagist's: a token to ask GitHub with, which needs no
+    | scope for public repositories and only raises how often it answers, and the
+    | minutes an answer is kept.
+    */
+    'advisories' => [
+        'github_token' => env('REVIEW_ADVISORIES_GITHUB_TOKEN'),
+        'cache_minutes' => (int) env('REVIEW_ADVISORIES_CACHE_MINUTES', 360),
+    ],
+
+    /*
     | The pull request with the security updates of a repository's Composer
     | packages, for a team that has them opened: the branch it is built on, which
     | is overwritten each time, who its commit is by, the seconds Composer may

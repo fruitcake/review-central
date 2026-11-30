@@ -188,7 +188,7 @@ class SecurityUpdate
 
             if ($resolved === []) {
                 $this->close($host, $branch, 'No update is possible any more for the lock file as it is on the main branch now, so this pull request is closed. Review Central lists why on the repository\'s page.');
-                $this->settle($repository, self::IMPOSSIBLE, 'Composer changed no package an advisory names. The project\'s composer.json may turn off blocking of versions with an advisory, or ignore these.', $key);
+                $this->settle($repository, self::IMPOSSIBLE, 'Composer changed no package an advisory names: composer.json allows no version without the advisory, or the project turns off blocking of versions with one, or ignores these.', $key);
 
                 return;
             }

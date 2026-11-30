@@ -73,6 +73,7 @@ class Settings extends Page
             PlatformSettings::CLOUDFLARE_WARM_MINUTES => $settings->get(PlatformSettings::CLOUDFLARE_WARM_MINUTES),
             PlatformSettings::R2_ACCESS_KEY_ID => $settings->text(PlatformSettings::R2_ACCESS_KEY_ID),
             PlatformSettings::MCP_REDIRECTS => $settings->text(PlatformSettings::MCP_REDIRECTS),
+            PlatformSettings::ADVISORY_REPOSITORIES => $settings->text(PlatformSettings::ADVISORY_REPOSITORIES),
             PlatformSettings::MCP_NAME => $settings->text(PlatformSettings::MCP_NAME),
             // Secrets are never sent back to the browser.
             PlatformSettings::CLOUDFLARE_API_TOKEN => null,
@@ -180,6 +181,24 @@ class Settings extends Page
                                 }
                             })
                             ->helperText('One per line: the origin a web assistant sends the sign-in back to, such as https://assistant.example.com, or the scheme of a desktop app, such as zed://. Add only one you trust: the consent screen shows where access goes, but a client can call itself anything. MCP_REDIRECT_DOMAINS in .env adds to these.'),
+                    ]),
+                Section::make('Security advisories')
+                    ->description('The audit of Composer packages reads Packagist\'s advisories. Packagist learns of one once GitHub has reviewed it, which can take days after a package\'s maintainers published it. For the repositories named here the audit also reads what the maintainers published on the repository itself, so it is known the day it is out.')
+                    ->collapsible()
+                    ->collapsed(fn (): bool => app(PlatformSettings::class)->text(PlatformSettings::ADVISORY_REPOSITORIES) === null)
+                    ->schema([
+                        Textarea::make(PlatformSettings::ADVISORY_REPOSITORIES)
+                            ->label('GitHub repositories to follow')
+                            ->rows(4)
+                            ->placeholder("filamentphp/filament\nlivewire/livewire")
+                            ->rule(fn (): Closure => function (string $attribute, mixed $value, Closure $fail): void {
+                                $invalid = PlatformSettings::parseRepositories((string) $value)['invalid'];
+
+                                if ($invalid !== []) {
+                                    $fail('Not a GitHub repository such as filamentphp/filament: '.implode(', ', $invalid));
+                                }
+                            })
+                            ->helperText('One per line, as owner/name or the address of the repository. One repository covers every package it holds. For every tenant: the advisories are public. Without REVIEW_ADVISORIES_GITHUB_TOKEN in .env GitHub answers sixty requests an hour, which is enough for a few dozen repositories.'),
                     ]),
                 Section::make('Cloudflare sandboxes')->id('cloudflare')
                     ->key('cloudflare')

@@ -194,6 +194,14 @@ This reads Bitbucket's deployments, which Bitbucket Pipelines records for a step
 
 The pull request with the updates is always made from the main branch, whatever production runs.
 
+### Advisories Packagist does not have yet
+
+Packagist learns of an advisory once GitHub has reviewed it into its advisory database. That can take days after a package's maintainers published it on their own repository, with the release that fixes it. An administrator can have the audit read those too: **Admin → Settings → Security advisories**, with the GitHub repositories to follow, one per line, such as `filamentphp/filament`. One repository covers every package it holds. It holds for every tenant, since the advisories are public.
+
+What a followed repository published counts beside Packagist's, for the versions it names. Once Packagist has the same advisory, by its GHSA number or its CVE, it counts once. The pull request with the updates takes these in as well: the package is named to Composer, so it moves to the newest version `composer.json` allows, though Composer itself does not know the advisory yet.
+
+GitHub answers sixty requests an hour without a token, and an answer is kept for six hours (`REVIEW_ADVISORIES_CACHE_MINUTES`), so a night's audits ask each repository once. With many repositories, set `REVIEW_ADVISORIES_GITHUB_TOKEN`: a token without any scope is enough for public repositories. When GitHub does not answer, the audit stops and is tried again, and what was found before stays: an advisory that dropped out for a night would read as resolved.
+
 ### The pull request with the updates
 
 Composer makes it, in the sandbox a review runs in: `composer update --minimal-changes` for the affected packages by name, direct or not. Each moves to the newest version `composer.json` allows, which since Composer 2.9 is never one an advisory names, and what they need moves only as far as it has to. Every other package stays exactly as it was locked, also one that follows a branch such as `dev-main`: a full update would move that to the branch's newest commit. Where naming them leaves no way out, because another locked package holds one at the affected version and has a release of its own that allows the fix, Composer tries once more with every package free to move as far as it must. A package that follows a branch may then move to another commit, and the pull request says so. Nothing is installed and no script or plugin of the project runs. Only `composer.lock` changes.

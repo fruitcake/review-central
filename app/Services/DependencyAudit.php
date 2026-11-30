@@ -50,6 +50,14 @@ class DependencyAudit
      */
     protected array $advisories = [];
 
+    /**
+     * The advisories of the GitHub repositories that are followed, by package,
+     * read once for a run.
+     *
+     * @var array<string, list<array<string, mixed>>>|null
+     */
+    protected ?array $followed = null;
+
     /** The source control connection's setting that turns it on. */
     public const SETTING = 'security_updates';
 
@@ -231,11 +239,12 @@ class DependencyAudit
     {
         $packages = $this->lockedPackages($lock);
         $this->fetch(array_keys($packages));
+        $this->followed ??= app(RepositoryAdvisories::class)->all();
 
         $found = [];
 
         foreach ($packages as $name => ['version' => $version, 'is_dev' => $isDev]) {
-            foreach ($this->advisories[$name] ?? [] as $advisory) {
+            foreach ($this->known($name) as $advisory) {
                 if (! isset($advisory['advisoryId']) || ! $this->affects($version, (string) ($advisory['affectedVersions'] ?? ''))) {
                     continue;
                 }
@@ -256,6 +265,38 @@ class DependencyAudit
         }
 
         return $found;
+    }
+
+    /**
+     * Every advisory on a package: Packagist's, and those of the repositories
+     * that are followed which Packagist does not have yet. One it has by now,
+     * under the same number or the same CVE, counts once, as Packagist's.
+     *
+     * @return list<array<string, mixed>>
+     */
+    protected function known(string $package): array
+    {
+        $packagist = $this->advisories[$package] ?? [];
+        $has = [];
+
+        foreach ($packagist as $advisory) {
+            foreach (['advisoryId', 'remoteId', 'cve'] as $key) {
+                if (is_string($advisory[$key] ?? null) && $advisory[$key] !== '') {
+                    $has[strtoupper($advisory[$key])] = true;
+                }
+            }
+
+            foreach ((array) ($advisory['sources'] ?? []) as $source) {
+                if (is_string($source['remoteId'] ?? null)) {
+                    $has[strtoupper($source['remoteId'])] = true;
+                }
+            }
+        }
+
+        $own = array_filter($this->followed[$package] ?? [], fn (array $advisory): bool => ! isset($has[strtoupper((string) $advisory['advisoryId'])])
+            && ! (is_string($advisory['cve'] ?? null) && isset($has[strtoupper($advisory['cve'])])));
+
+        return [...$packagist, ...array_values($own)];
     }
 
     /**
