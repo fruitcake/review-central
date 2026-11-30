@@ -443,6 +443,58 @@ it('names no package to Composer that does not read as one', function () {
     expect($steps['environment']['SECURITY_UPDATE_PACKAGES'])->toBe('acme/http');
 });
 
+it('lets every package move as far as it must when the named ones alone cannot, as a parent that holds one back', function (bool $secondWorks, int $exit, bool $lock) {
+    $directory = storage_path('framework/testing/review-work/script');
+    File::ensureDirectoryExists("{$directory}/bin");
+    File::put("{$directory}/composer.json", '{}');
+    File::put("{$directory}/composer.lock", '{"packages":[]}');
+    // A Composer that cannot resolve an update of named packages, and writes a lock file for one that names none.
+    File::put("{$directory}/bin/composer", <<<SH
+        #!/bin/sh
+        case "\$1" in --version) echo "Composer version 2.11.2"; exit 0 ;; esac
+        echo "composer \$*" >> "\$CALLS"
+        case "\$2" in
+          acme/*) echo "Your requirements could not be resolved to an installable set of packages."; exit 2 ;;
+        esac
+        [ "{$secondWorks}" = "1" ] || { echo "Your requirements could not be resolved to an installable set of packages."; echo "  Problem 1: second try"; exit 2; }
+        echo '{"packages":[{"name":"acme/parent","version":"1.1.0"}]}' > composer.lock
+        SH);
+    chmod("{$directory}/bin/composer", 0755);
+
+    $result = Process::path($directory)->env([
+        'PATH' => "{$directory}/bin:".getenv('PATH'), 'HOME' => "{$directory}/home", 'CALLS' => "{$directory}/calls",
+        'SECURITY_UPDATE_PACKAGES' => 'acme/child --working-dir=/etc',
+    ])->run('mkdir -p "$HOME" && sh '.escapeshellarg(resource_path('review/skill/security-update.sh')));
+
+    $calls = explode("\n", trim((string) File::get("{$directory}/calls")));
+
+    expect($result->exitCode())->toBe($exit)
+        // First the affected package by name and nothing that does not read as one, then no name at all.
+        ->and($calls)->toHaveCount(2)
+        ->and($calls[0])->toStartWith('composer update acme/child --with-all-dependencies --minimal-changes')
+        ->and($calls[1])->toStartWith('composer update --minimal-changes')
+        ->and(File::exists("{$directory}/security-update.lock"))->toBe($lock)
+        ->and(File::get("{$directory}/security-update.log"))->toContain('Trying again with every package free to move');
+
+    if (! $secondWorks) {
+        // What the worker reads as the reason is the last try's, and the lock file is as it was.
+        expect(File::get("{$directory}/composer.lock"))->toBe('{"packages":[]}');
+    }
+})->with([
+    'the second try finds a way' => [true, 0, true],
+    'neither does' => [false, 2, false],
+]);
+
+it('gives the last try\'s reason when no update fits', function () {
+    ($this->hosts)($this->vulnerable);
+    ($this->composer)(null, 2, "Your requirements could not be resolved to an installable set of packages.\n  Problem 1: first try\n\nTrying again.\nYour requirements could not be resolved to an installable set of packages.\n  Problem 1: second try\n");
+
+    app(SecurityUpdate::class)->run($this->repository);
+
+    expect($this->repository->refresh()->security_update_status)->toBe(SecurityUpdate::IMPOSSIBLE)
+        ->and($this->repository->security_update_note)->toContain('second try')->not->toContain('first try');
+});
+
 it('rewrites the pull request that is open rather than opening a second one', function () {
     ($this->hosts)($this->vulnerable, [['id' => 27]]);
     ($this->composer)($this->updated);

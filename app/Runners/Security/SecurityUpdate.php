@@ -397,7 +397,8 @@ class SecurityUpdate
     protected function reason(string $said): string
     {
         $said = trim($said);
-        $from = strpos($said, self::UNRESOLVABLE);
+        // The last time it says so: an earlier try may have failed where a later one did not.
+        $from = strrpos($said, self::UNRESOLVABLE);
         $said = $from === false ? mb_substr($said, -self::NOTE_LENGTH) : mb_substr(substr($said, $from), 0, self::NOTE_LENGTH);
 
         return $said === '' ? 'Composer left no lock file and said nothing.' : $said;

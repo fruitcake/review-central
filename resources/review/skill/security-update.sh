@@ -10,7 +10,8 @@
 # an advisory names. With --minimal-changes whatever else they need moves only as
 # far as it has to, and every package that is not named stays exactly as it was
 # locked: also one that follows a branch, which a full update would move to the
-# branch's newest commit.
+# branch's newest commit. Only where that leaves no way out is every package let
+# free to move as far as it must.
 #
 # Nothing is installed and nothing of the project runs: no vendor/, no scripts and
 # no plugins. The worker reads two files afterwards and nothing else:
@@ -81,10 +82,31 @@ echo "Updating:$PACKAGES" >> "$LOG"
 
 # Extensions and libraries are the server's, which this image does not mirror; the
 # PHP version is checked, as it decides which versions may be picked at all.
-# shellcheck disable=SC2086
-composer update $PACKAGES --with-all-dependencies --minimal-changes --no-install --no-scripts --no-plugins --no-interaction --no-progress \
-  --ignore-platform-req='ext-*' --ignore-platform-req='lib-*' >> "$LOG" 2>&1
+update() {
+  # shellcheck disable=SC2086
+  composer update $1 --minimal-changes --no-install --no-scripts --no-plugins --no-interaction --no-progress \
+    --ignore-platform-req='ext-*' --ignore-platform-req='lib-*' >> "$LOG" 2>&1
+}
+
+cp composer.lock "$HOME/security-update.before"
+update "$PACKAGES --with-all-dependencies"
 STATUS=$?
+
+# Named alone, a package cannot move when another that is locked holds it at the
+# affected version: a parent that itself has a release allowing the fix. Composer
+# then finds no way out, though there is one. The second try names nothing, so
+# every package may move, each only as far as it has to. That is still the least
+# change that resolves it. Its cost is that a package following a branch moves to
+# the branch's newest commit, which the pull request then lists.
+if [ "$STATUS" -ne 0 ] && grep -q 'Your requirements could not be resolved' "$LOG"; then
+  cp "$HOME/security-update.before" composer.lock
+  {
+    echo
+    echo "The named packages alone could not move: another locked package holds one of them. Trying again with every package free to move as far as it must."
+  } >> "$LOG"
+  update ""
+  STATUS=$?
+fi
 
 if [ "$STATUS" -eq 0 ] && [ -f composer.lock ] && [ ! -L composer.lock ]; then
   cp composer.lock "$LOCK"
