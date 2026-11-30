@@ -102,6 +102,10 @@ class DependencyAudit
         $live = $differs ? $this->advisories($deployedLock) : [];
 
         DB::transaction(function () use ($repository, $found, $live, $deployed, $differs, $unread): void {
+            if ($unread) {
+                $this->keepProduction($repository, $deployed['commit'], $deployed['deployed_at']);
+            }
+
             $repository->vulnerabilities()->where('target', RepositoryVulnerability::MAIN)->delete();
 
             foreach ($found as $attributes) {
@@ -132,6 +136,37 @@ class DependencyAudit
             'found' => $found,
             'production' => $deployed === null || $unread ? null : ['commit' => $deployed['commit'], 'differs' => $differs, 'found' => $live],
         ];
+    }
+
+    /**
+     * What stays known of production when the lock file it runs cannot be read,
+     * before the main branch's findings are replaced.
+     *
+     * The same commit as before still has what was found for it. Where it ran
+     * the main branch's lock file then, those findings were kept once, under the
+     * main branch: they are production's too, and are kept as such now, since
+     * the main branch may have moved on. Another commit is one nothing is known
+     * of. Either way no comparison with the main branch is claimed that was not made.
+     */
+    protected function keepProduction(Repository $repository, string $commit, ?Carbon $deployedAt): void
+    {
+        $production = $repository->vulnerabilities()->where('target', RepositoryVulnerability::PRODUCTION);
+
+        if ($commit !== $repository->production_commit) {
+            $production->delete();
+            $repository->forceFill(['production_commit' => $commit, 'production_deployed_at' => $deployedAt, 'production_differs' => null]);
+
+            return;
+        }
+
+        if ($repository->production_differs === false) {
+            foreach ($repository->vulnerabilities()->where('target', RepositoryVulnerability::MAIN)->get() as $shared) {
+                $shared->replicate()->forceFill(['target' => RepositoryVulnerability::PRODUCTION])->save();
+            }
+
+            // Listed apart from here on: whether the two still match is not known.
+            $repository->forceFill(['production_differs' => true]);
+        }
     }
 
     /**

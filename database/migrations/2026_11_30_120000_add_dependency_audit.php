@@ -36,11 +36,11 @@ return new class extends Migration
             $table->timestamp('audited_at')->nullable();
             // The environment that is live, where the host has several to choose
             // from; and the commit it runs, when that was deployed, and whether its
-            // lock file is another than the main branch's.
+            // lock file is another than the main branch's: null while that is not known.
             $table->string('production_environment')->nullable();
             $table->string('production_commit', 40)->nullable();
             $table->timestamp('production_deployed_at')->nullable();
-            $table->boolean('production_differs')->default(false);
+            $table->boolean('production_differs')->nullable();
             // queued, open, impossible, closed or failed: how the pull request with
             // the updates stands, with its number and what there is to say about it.
             $table->string('security_update_status', 16)->nullable();

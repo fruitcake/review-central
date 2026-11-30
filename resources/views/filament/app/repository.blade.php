@@ -215,8 +215,10 @@
                             @endforelse
                         </div>
                     @endforeach
-                    @if (! $repository->production_differs && $repository->production_commit !== null)
+                    @if ($repository->production_differs === false && $repository->production_commit !== null)
                         <span class="rc-muted rc-pad">{{ __('Production runs the same lock file as the main branch.') }} {{ $deployed }}</span>
+                    @elseif ($repository->production_differs === null && $repository->production_commit !== null)
+                        <span class="rc-muted rc-pad">{{ __('The lock file production runs could not be read, so nothing is known of it.') }} {{ $deployed }}</span>
                     @endif
                 </section>
             </div>
