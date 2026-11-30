@@ -43,8 +43,8 @@ class SecurityDigest
     /** Slack's method that posts a message, as the app's bot. */
     public const POST_MESSAGE = 'https://slack.com/api/chat.postMessage';
 
-    /** The languages the overview can be written in. */
-    public const LANGUAGES = ['en' => 'English', 'nl' => 'Nederlands'];
+    /** The most characters Slack takes in a header. */
+    protected const HEADER_LENGTH = 150;
 
     /**
      * Whether the team has Slack on, with a token and a channel to post in.
@@ -145,6 +145,15 @@ class SecurityDigest
     }
 
     /**
+     * Whether what production runs was read in the last audit: a deployed commit
+     * whose lock file was compared with the main branch's.
+     */
+    public static function productionRead(Repository $repository): bool
+    {
+        return $repository->production_commit !== null && $repository->production_differs !== null;
+    }
+
+    /**
      * How to make the Slack app whose bot posts the overview.
      */
     public static function setupGuide(): SetupGuide
@@ -175,7 +184,7 @@ class SecurityDigest
      * The message, as Slack's blocks with a plain text for its notification, and
      * what it found.
      *
-     * @return array{text: string, blocks: list<array<string, mixed>>, worth_sending: bool, known: array<string, array{repository: int, package: string, advisory: string, title: string}>}
+     * @return array{text: string, blocks: list<array<string, mixed>>, worth_sending: bool, known: array<string, array{repository: int, package: string, advisory: string, title: string, main: bool, production: bool}>}
      */
     public function compose(Tenant $tenant): array
     {
@@ -190,7 +199,7 @@ class SecurityDigest
     }
 
     /**
-     * @return array{text: string, blocks: list<array<string, mixed>>, worth_sending: bool, known: array<string, array{repository: int, package: string, advisory: string, title: string}>}
+     * @return array{text: string, blocks: list<array<string, mixed>>, worth_sending: bool, known: array<string, array{repository: int, package: string, advisory: string, title: string, main: bool, production: bool}>}
      */
     protected function build(Tenant $tenant): array
     {
@@ -200,17 +209,23 @@ class SecurityDigest
         $first = $known === null;
 
         $new = $first ? $current : $current->diffKeys($known);
-        // Only of a repository still audited: one removed or turned off resolved nothing.
-        $resolved = collect($known ?? [])->diffKeys($current)
+        // Only of a repository still audited: one removed or turned off resolved
+        // nothing. And one production had is resolved only once production was
+        // read again: a lock file the host would not show proves no fix. Till then
+        // it is kept, so it is neither resolved nor new.
+        $gone = collect($known ?? [])->diffKeys($current)
             ->filter(fn (array $advisory): bool => $repositories->has($advisory['repository']));
+        $unconfirmed = $gone->filter(fn (array $advisory): bool => $advisory['production'] && ! self::productionRead($repositories[$advisory['repository']]));
+        $resolved = $gone->diffKeys($unconfirmed);
         $attention = $this->attention($repositories);
 
         $blocks = [[
             'type' => 'header',
-            'text' => ['type' => 'plain_text', 'text' => __('Security overview of :team, :date', [
+            // Slack refuses a header of more than 150 characters, and a team's name can be longer.
+            'text' => ['type' => 'plain_text', 'text' => Str::limit(__('Security overview of :team, :date', [
                 'team' => $tenant->name,
                 'date' => LocalTime::now($tenant)->translatedFormat('j F'),
-            ])],
+            ]), self::HEADER_LENGTH - 3)],
         ]];
 
         $summary = $this->summary($current, $repositories);
@@ -247,7 +262,9 @@ class SecurityDigest
                 'package' => $advisory['package'],
                 'advisory' => $advisory['advisory'],
                 'title' => $advisory['title'],
-            ])->all(),
+                'main' => $advisory['main'],
+                'production' => $advisory['production'],
+            ])->all() + $unconfirmed->all(),
         ];
     }
 
@@ -394,12 +411,15 @@ class SecurityDigest
         $line = '• *'.$this->severityLabel($advisory['severity']).'* '.($advisory['link'] === null ? $title : "<{$advisory['link']}|{$title}>");
         $line .= ' · '.$this->repositoryLink($repository);
 
-        // Where production is known, where it stands: what is live is what an advisory can hurt.
+        // Where production is known, where it stands: what is live is what an
+        // advisory can hurt. A deployed commit whose lock file could not be read
+        // says nothing of it either way.
         if ($repository->production_commit !== null) {
             $line .= ' · '.match (true) {
                 $advisory['production'] && ! $advisory['main'] => __('in production, fixed on the main branch but not deployed'),
                 $advisory['production'] => __('in production'),
-                default => __('on the main branch, not in production yet'),
+                self::productionRead($repository) => __('on the main branch, not in production yet'),
+                default => __('on the main branch; production\'s lock file could not be read'),
             };
         }
 

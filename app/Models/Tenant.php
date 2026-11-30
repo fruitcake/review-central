@@ -29,7 +29,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * @property string|null $slack_channel The channel it is posted in: its ID, or its name
  * @property string|null $slack_language The language that overview is written in: en or nl
  * @property CarbonInterface|null $security_digest_at When the last overview went
- * @property array<string, array{repository: int, package: string, advisory: string, title: string}>|null $security_digest_known The advisories the last overview found, by key: see SecurityDigest
+ * @property array<string, array{repository: int, package: string, advisory: string, title: string, main: bool, production: bool}>|null $security_digest_known The advisories the last overview found, by key: see SecurityDigest
  */
 class Tenant extends Model
 {

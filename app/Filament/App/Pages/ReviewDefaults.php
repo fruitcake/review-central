@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Filament\App\Pages;
 
+use App\Enums\Language;
 use App\Enums\ReviewCommandAccess;
 use App\Exceptions\ConnectionFailed;
 use App\Filament\Components\ReviewSettingsForm;
@@ -139,7 +140,7 @@ class ReviewDefaults extends Page
                             ->required(fn (Get $get): bool => (bool) $get('slack_enabled')),
                         Select::make('slack_language')
                             ->label(__('Language of the overview'))
-                            ->options(SecurityDigest::LANGUAGES)
+                            ->options(Language::options())
                             ->placeholder(__('English')),
                     ]),
             ])

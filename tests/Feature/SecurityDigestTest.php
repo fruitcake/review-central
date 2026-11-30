@@ -111,6 +111,46 @@ it('posts a pull request with the updates that failed and an audit that stopped,
         ->not->toContain('Affected now');
 });
 
+it('does not call a production advisory resolved while production\'s lock file could not be read', function () {
+    Http::preventStrayRequests();
+    Http::fake([SLACK_API => Http::response(['ok' => true])]);
+    $this->repository->update(['production_commit' => str_repeat('a', 40), 'production_differs' => true]);
+    $live = $this->repository->vulnerabilities()->create([
+        'target' => 'production', 'package' => 'acme/http', 'version' => '2.4.4', 'advisory_id' => 'PKSA-1', 'title' => 'Header injection', 'severity' => 'high', 'affected_versions' => '<2.4.5',
+    ]);
+    $this->travelTo('2026-11-30 08:05:00');
+    $this->artisan('review:send-security-digests');
+    $live->delete();
+    $this->repository->update(['production_commit' => str_repeat('b', 40), 'production_differs' => null]);
+    ($this->advisory)('PKSA-2', 'Open redirect');
+    $this->travelTo('2026-12-01 08:05:00');
+
+    $this->artisan('review:send-security-digests');
+
+    expect(($this->posted)()[1])
+        ->not->toContain('Resolved since the last overview')
+        ->toContain("|acme/shop> · on the main branch; production's lock file could not be read");
+    expect($this->tenant->fresh()->security_digest_known)->toHaveKey("{$this->repository->id}|acme/http|PKSA-1");
+
+    $this->repository->update(['production_differs' => false]);
+    $this->travelTo('2026-12-02 08:05:00');
+    $this->artisan('review:send-security-digests');
+
+    expect(($this->posted)()[2])->toContain("*Resolved since the last overview*\n• acme/http: Header injection");
+});
+
+it('keeps the header within Slack\'s 150 characters for a long team name', function () {
+    Http::preventStrayRequests();
+    Http::fake([SLACK_API => Http::response(['ok' => true])]);
+    $this->tenant->update(['name' => str_repeat('Acme ', 51)]);
+    ($this->advisory)('PKSA-1', 'Header injection');
+    $this->travelTo('2026-12-01 08:05:00');
+
+    $this->artisan('review:send-security-digests');
+
+    Http::assertSent(fn (Request $request): bool => mb_strlen($request['blocks'][0]['text']['text']) <= 150);
+});
+
 it('posts nothing for a team that turned Slack off', function () {
     Http::preventStrayRequests();
     Http::fake([SLACK_API => Http::response(['ok' => true])]);
