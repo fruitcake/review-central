@@ -3,36 +3,55 @@
 # package that has an advisory moved to a version without one, and nothing else
 # changed.
 #
-#   sh .review/skill/security-update.sh
+#   SECURITY_UPDATE_PACKAGES="vendor/one vendor/two" sh .review/skill/security-update.sh
 #
-# Composer does the work. Since 2.9 it refuses a version an advisory names, and
-# with --minimal-changes it keeps every package at its locked version unless that
-# version cannot stay. Together: what is affected moves, the rest stays.
+# Composer does the work, and is told two things by the worker.
+#
+# Which versions are affected, in security-update.conflicts.json: a package with
+# the versions an advisory names. They go into composer.json as conflicts for the
+# time of the update, so Composer cannot keep or pick one, whether it knows the
+# advisory itself or not: Packagist has one only days after its maintainers
+# published it. composer.json is put back afterwards, and the lock file's hash
+# with it.
+#
+# Which packages to move, by name. Named, a package moves to the newest version
+# composer.json allows, and with --minimal-changes whatever else it needs moves
+# only as far as it has to. Every package that is not named stays exactly as it
+# was locked: also one that follows a branch, which a full update would move to
+# the branch's newest commit. Where that leaves no way out, as when a locked
+# package holds an affected one at its version and has a release of its own that
+# allows the fix, a second try names nothing, and every package may move as far
+# as it must.
 #
 # Nothing is installed and nothing of the project runs: no vendor/, no scripts and
-# no plugins. The worker reads two files afterwards and nothing else:
+# no plugins. The worker reads three files afterwards and nothing else:
 #
-#   security-update.lock   the lock file Composer wrote
-#   security-update.log    what Composer said, for when it could not
+#   security-update.result   resolved, unresolvable or failed: how the last try ended
+#   security-update.lock     the lock file Composer wrote, when it resolved
+#   security-update.log      what Composer said
 #
-# Exits with Composer's own code: non-zero when no set of versions without an
-# advisory fits the project's composer.json.
+# unresolvable is Composer's own word that no set of versions fits, said of the
+# last try alone: a registry that did not answer after an earlier try found no
+# way out is failed, and is tried again.
 set -u
 
 LOCK=security-update.lock
 LOG=security-update.log
+RESULT=security-update.result
+CONFLICTS=security-update.conflicts.json
 # Whatever the project has under these names goes first: a link would be written through.
-rm -f "$LOCK" "$LOG"
+rm -f "$LOCK" "$LOG" "$RESULT"
 
-# What was said goes to the worker's log too, once, at the end.
+# How it ended, for the worker; and what was said goes to its log too, once, at the end.
 finish() {
+  echo "$2" > "$RESULT"
   cat "$LOG"
   exit "$1"
 }
 
 if [ ! -f composer.json ] || [ ! -f composer.lock ]; then
   echo "No composer.json with a composer.lock; there is nothing to update." > "$LOG"
-  finish 4
+  finish 4 failed
 fi
 
 # The PHP this project runs on, as prepare-review.sh picks it, so Composer solves
@@ -58,17 +77,85 @@ export COMPOSER_HOME="$HOME/.composer"
 COMPOSER_VERSION=$(composer --version --no-plugins 2> /dev/null | grep -oE '[0-9]+\.[0-9]+' | head -1)
 if [ "${COMPOSER_VERSION%%.*}" -lt 2 ] 2> /dev/null || { [ "${COMPOSER_VERSION%%.*}" = "2" ] && [ "${COMPOSER_VERSION#*.}" -lt 9 ]; } 2> /dev/null; then
   echo "Composer ${COMPOSER_VERSION} does not keep versions with an advisory out; 2.9 or later does. Build the reviewer's image again, or prepare the sandbox again." >> "$LOG"
-  finish 3
+  finish 3 failed
+fi
+
+# The names are the worker's, checked there; here only that there are any, and
+# that none reads as an option.
+PACKAGES=""
+for PACKAGE in ${SECURITY_UPDATE_PACKAGES:-}; do
+  case "$PACKAGE" in
+    -* | *[!a-z0-9/_.-]*) ;;
+    */*) PACKAGES="$PACKAGES $PACKAGE" ;;
+  esac
+done
+if [ -z "$PACKAGES" ]; then
+  echo "No package was named to update." >> "$LOG"
+  finish 5 failed
+fi
+echo "Updating:$PACKAGES" >> "$LOG"
+
+# The affected versions as conflicts, beside the project's own. Without jq, or
+# with a file that does not read, Composer goes by the advisories it knows itself.
+cp composer.json "$HOME/security-update.composer.json"
+if [ -f "$CONFLICTS" ] && [ ! -L "$CONFLICTS" ]; then
+  if jq --slurpfile add "$CONFLICTS" \
+    '.conflict = (reduce ($add[0] | to_entries[]) as $e ((.conflict // {}); .[$e.key] = (if has($e.key) then "\(.[$e.key]) || \($e.value)" else $e.value end)))' \
+    "$HOME/security-update.composer.json" > composer.json.security 2>> "$LOG" && [ -s composer.json.security ]; then
+    rm -f composer.json
+    mv composer.json.security composer.json
+  else
+    rm -f composer.json.security
+    echo "The affected versions could not be handed to Composer as conflicts; it goes by the advisories it knows." >> "$LOG"
+  fi
 fi
 
 # Extensions and libraries are the server's, which this image does not mirror; the
-# PHP version is checked, as it decides which versions may be picked at all.
-composer update --minimal-changes --no-install --no-scripts --no-plugins --no-interaction --no-progress \
-  --ignore-platform-req='ext-*' --ignore-platform-req='lib-*' >> "$LOG" 2>&1
-STATUS=$?
+# PHP version is checked, as it decides which versions may be picked at all. What
+# a try says is kept apart, so how it ended is read from that try alone.
+TRY="$HOME/security-update.try"
+update() {
+  # shellcheck disable=SC2086
+  composer update $1 --minimal-changes --no-install --no-scripts --no-plugins --no-interaction --no-progress \
+    --ignore-platform-req='ext-*' --ignore-platform-req='lib-*' > "$TRY" 2>&1
+  STATUS=$?
+  cat "$TRY" >> "$LOG"
+}
+unresolvable() {
+  [ "$STATUS" -ne 0 ] && grep -q 'Your requirements could not be resolved' "$TRY"
+}
 
-if [ "$STATUS" -eq 0 ] && [ -f composer.lock ] && [ ! -L composer.lock ]; then
-  cp composer.lock "$LOCK"
+cp composer.lock "$HOME/security-update.before"
+update "$PACKAGES --with-all-dependencies"
+
+if unresolvable; then
+  cp "$HOME/security-update.before" composer.lock
+  {
+    echo
+    echo "The named packages alone could not move: another locked package holds one of them. Trying again with every package free to move as far as it must."
+  } >> "$LOG"
+  update ""
 fi
 
-finish "$STATUS"
+# composer.json as the project has it, whatever came of it.
+rm -f composer.json
+cp "$HOME/security-update.composer.json" composer.json
+
+if unresolvable; then
+  finish "$STATUS" unresolvable
+fi
+if [ "$STATUS" -ne 0 ] || [ ! -f composer.lock ] || [ -L composer.lock ]; then
+  finish "${STATUS:-1}" failed
+fi
+
+# The lock file's hash is of the composer.json the update ran with, conflicts and
+# all. Written again for the project's own, without moving a package: nothing is
+# blocked here, since nothing is picked.
+if ! COMPOSER_NO_BLOCKING=1 COMPOSER_NO_SECURITY_BLOCKING=1 composer update --lock --no-install --no-scripts --no-plugins --no-interaction --no-progress --no-audit \
+  --ignore-platform-req='ext-*' --ignore-platform-req='lib-*' >> "$LOG" 2>&1; then
+  echo "The lock file could not be written for the project's own composer.json." >> "$LOG"
+  finish 6 failed
+fi
+
+cp composer.lock "$LOCK"
+finish 0 resolved

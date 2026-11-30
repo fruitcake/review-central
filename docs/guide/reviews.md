@@ -177,12 +177,12 @@ An assistant registers itself under a name of its own choosing, so the consent s
 
 ## Security advisories on Composer packages
 
-Under **Review defaults → Security advisories on Composer packages** a team can have the `composer.lock` on the main branch of each repository checked against Packagist's advisories every night, as `composer audit --locked` would. An advisory published today then shows up for a repository nobody pushed to. It is off until set, and has two levels:
+A source control connection can have the `composer.lock` on the main branch of each of its repositories checked against Packagist's advisories every night, as `composer audit --locked` would: **Security advisories on Composer packages**, in the connection's settings under **Source control**. It is the connection's, since its token reads the lock files and pushes the updates. An advisory published today then shows up for a repository nobody pushed to. It is off until set, and has two levels:
 
 - **Check, and list what is affected.** The repository's page lists each advisory with its package, version and severity, and the list of repositories counts them. Nothing is written to the host.
 - **Check, and open a pull request with the updates.** As above, and one pull request per repository holds the fix.
 
-**Check for advisories now**, in a repository's menu in the list and on its page, does the same at once, and tries again what came to nothing before. `php artisan review:audit-dependencies` queues the check for every repository of the teams that have it on; the scheduler runs it every night.
+**Check for advisories now**, in a repository's menu in the list and on its page, does the same at once, reading what the followed repositories published again rather than what was kept,, and tries again what came to nothing before. `php artisan review:audit-dependencies` queues the check for every repository of the connections that have it on; the scheduler runs it every night.
 
 The audits and the updates wait on a queue of their own, `security`, which one process works: they go one after another, and no review waits behind them. Horizon runs that process by itself. Without Horizon, add the queue to the worker that runs the reviews: `php artisan queue:work --queue=reviews,security,default`.
 
@@ -194,9 +194,17 @@ This reads Bitbucket's deployments, which Bitbucket Pipelines records for a step
 
 The pull request with the updates is always made from the main branch, whatever production runs.
 
+### Advisories Packagist does not have yet
+
+Packagist learns of an advisory once GitHub has reviewed it into its advisory database. That can take days after a package's maintainers published it on their own repository, with the release that fixes it. An administrator can have the audit read those too: **Admin → Settings → Security advisories**, with the GitHub repositories to follow, one per line, such as `filamentphp/filament`. One repository covers every package it holds. It holds for every tenant, since the advisories are public.
+
+What a followed repository published counts beside Packagist's, for the versions it names. Once Packagist has the same advisory, by its GHSA number or its CVE, it counts once. The pull request with the updates takes these in as well: Composer is told the versions they name, as it is for Packagist's.
+
+GitHub answers sixty requests an hour without a token, and an answer is kept for six hours (`REVIEW_ADVISORIES_CACHE_MINUTES`), so a night's audits ask each repository once. With many repositories, set `REVIEW_ADVISORIES_GITHUB_TOKEN`: a token without any scope is enough for public repositories. When GitHub does not answer, the audit stops and is tried again, and what was found before stays: an advisory that dropped out for a night would read as resolved.
+
 ### The pull request with the updates
 
-Composer makes it, in the sandbox a review runs in: `composer update --minimal-changes`, which since Composer 2.9 refuses any version an advisory names and keeps every other package at the version it was locked at. So only what is affected moves, direct or not, to the newest version without an advisory that `composer.json` allows. Nothing is installed and no script or plugin of the project runs. Only `composer.lock` changes.
+Composer makes it, in the sandbox a review runs in: `composer update --minimal-changes` for the affected packages by name, direct or not. For the time of the update the versions each advisory names are added to `composer.json` as conflicts, so Composer keeps and picks none of them, whether it knows the advisory itself or not. Each package moves to the newest version `composer.json` allows, and what it needs moves only as far as it has to. Afterwards `composer.json` is the project's own again, and the lock file's hash with it. Every other package stays exactly as it was locked, also one that follows a branch such as `dev-main`: a full update would move that to the branch's newest commit. Where naming them leaves no way out, because another locked package holds one at the affected version and has a release of its own that allows the fix, Composer tries once more with every package free to move as far as it must. A package that follows a branch may then move to another commit, and the pull request says so. Nothing is installed and no script or plugin of the project runs. Only `composer.lock` changes.
 
 There is one pull request at a time, on the branch `review-central/security-updates`, which is Review Central's own and overwritten each time:
 
@@ -206,7 +214,7 @@ There is one pull request at a time, on the branch `review-central/security-upda
 | A new advisory comes in, or the lock file on the main branch changes | Built again from the main branch and pushed over the branch, so the same pull request has the new updates and no conflict. |
 | It is merged, or the main branch gets the fix another way | Nothing is affected any more. Still open, it is closed with a comment. |
 | Someone closes it without a merge | Left closed, until the lock file or the advisories change. |
-| The team turns the pull requests off, or down to checking only | Still open, it is closed at the next audit. |
+| The connection turns the pull requests off, or down to checking only | Still open, it is closed at the next audit. |
 | No version without the advisory fits `composer.json` | None is opened, and one that is open is closed. The repository's page says so, with Composer's own explanation of what holds it back. |
 
 The repository's page always says which of these it is: a pull request that is open, with its link, that no update is possible and why, or that it could not be made, such as with a token that may not push. What could not be made for a reason that is not the project's, such as a registry that did not answer, closes nothing and is tried again by the next audit. The pull request is reviewed like any other.

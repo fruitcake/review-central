@@ -84,6 +84,8 @@ See [`cloudflare/README.md`](https://github.com/fruitcake/review-central/blob/ma
 | `REVIEW_SECURITY_UPDATES_AUTHOR`, `REVIEW_SECURITY_UPDATES_EMAIL` | `Review Central`, `review-central@users.noreply.github.com` | Who the commit with the updates is by. A source control connection's own **Commit email** goes before this address. |
 | `REVIEW_SECURITY_UPDATES_TIMEOUT` | `900` | Seconds Composer may take to work out the updates. |
 | `REVIEW_SECURITY_UPDATES_QUEUE` | `security` | The queue the audits of the lock files and the security updates wait on, on the reviews' connection. One process works it, so they go one after another. |
+| `REVIEW_ADVISORIES_GITHUB_TOKEN` | — | A GitHub token for reading the advisories of the repositories an administrator has the audit follow. It needs no scope for public repositories, and raises GitHub's sixty requests an hour to five thousand. |
+| `REVIEW_ADVISORIES_CACHE_MINUTES` | `360` | How long what a followed repository published is kept before GitHub is asked again. |
 
 ## Signing in and connecting
 

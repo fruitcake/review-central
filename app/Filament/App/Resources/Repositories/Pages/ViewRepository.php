@@ -12,6 +12,7 @@ use App\Filament\App\Resources\ReviewRuns\ReviewRunResource;
 use App\Filament\Concerns\RefreshesOnBroadcast;
 use App\Filament\TenantRole;
 use App\Models\Repository;
+use App\Models\RepositoryVulnerability;
 use App\Runners\Security\SecurityUpdate;
 use App\Services\DependencyAudit;
 use App\Services\RepositoryOverview;
@@ -42,6 +43,13 @@ class ViewRepository extends ViewRecord
 
     #[Url]
     public int $days = 30;
+
+    /** The severity the advisories on the page are narrowed to; all of them when none. */
+    #[Url]
+    public ?string $severity = null;
+
+    /** The severities an advisory is listed under, the worst first; one that names none is unknown. */
+    public const SEVERITIES = ['critical', 'high', 'medium', 'low', 'unknown'];
 
     public function getTitle(): string|Htmlable
     {
@@ -102,6 +110,49 @@ class ViewRepository extends ViewRecord
     }
 
     /**
+     * What the audit of the Composer packages found, for a connection that has it
+     * done, once the lock file was audited or something came of the updates: the
+     * advisories by where they are, the worst first, narrowed to the severity
+     * that was picked, with how many there are of each.
+     *
+     * @return array<string, mixed>|null
+     */
+    protected function dependencies(): ?array
+    {
+        $repository = $this->record;
+
+        if (DependencyAudit::mode($repository) === null || ($repository->audited_at === null && $repository->security_update_status === null)) {
+            return null;
+        }
+
+        $rank = array_flip(self::SEVERITIES);
+        $severity = fn (RepositoryVulnerability $found): string => isset($rank[$found->severity]) ? (string) $found->severity : 'unknown';
+
+        // Production's only where the page tells them apart from the main branch's.
+        $found = $repository->vulnerabilities()->get()
+            ->filter(fn (RepositoryVulnerability $found): bool => $found->target === RepositoryVulnerability::MAIN || $repository->listsProduction())
+            ->sortBy(fn (RepositoryVulnerability $found): array => [$rank[$severity($found)], $found->package, $found->advisory_id])
+            ->values();
+
+        $picked = in_array($this->severity, self::SEVERITIES, true) ? $this->severity : null;
+
+        return [
+            'update' => SecurityUpdate::describe($repository),
+            'counts' => array_filter(array_map(fn (string $name): int => $found->filter(fn (RepositoryVulnerability $one): bool => $severity($one) === $name)->count(), array_combine(self::SEVERITIES, self::SEVERITIES))),
+            'total' => $found->count(),
+            'picked' => $picked,
+            'severity' => $severity,
+            // What the main branch has, of every severity: whether an advisory on
+            // production is resolved there must not hang on what is shown.
+            'onMain' => $found->where('target', RepositoryVulnerability::MAIN)->pluck('advisory_id')->all(),
+            'vulnerabilities' => $found
+                ->filter(fn (RepositoryVulnerability $one): bool => $picked === null || $severity($one) === $picked)
+                ->groupBy('target'),
+            'commitUrl' => $repository->production_commit === null ? null : rescue(fn (): string => $repository->sourceControl()->commitUrl($repository->production_commit), null, false),
+        ];
+    }
+
+    /**
      * @return array<string, mixed>
      */
     protected function getViewData(): array
@@ -112,17 +163,7 @@ class ViewRepository extends ViewRecord
             'repository' => $this->record,
             'overview' => app(RepositoryOverview::class)->forRepository($this->record, $this->period()),
             'isAdmin' => TenantRole::isAdmin(),
-            // For a team that has it audited, once the lock file was, or something came of the updates.
-            'dependencies' => DependencyAudit::mode($this->record) === null || ($this->record->audited_at === null && $this->record->security_update_status === null) ? null : [
-                'update' => SecurityUpdate::describe($this->record),
-                // By where they are: the main branch, and production where it runs another lock file.
-                'vulnerabilities' => $this->record->vulnerabilities()
-                    ->orderByRaw("case severity when 'critical' then 0 when 'high' then 1 when 'medium' then 2 else 3 end")
-                    ->orderBy('package')
-                    ->get()
-                    ->groupBy('target'),
-                'commitUrl' => $this->record->production_commit === null ? null : rescue(fn (): string => $this->record->sourceControl()->commitUrl($this->record->production_commit), null, false),
-            ],
+            'dependencies' => $this->dependencies(),
             'targets' => [
                 'reviews' => ReviewRunResource::getUrl('index', ['filters' => ['repository_id' => ['value' => $id]]]),
                 'pullRequests' => RepositoryResource::pullRequestsUrl($this->record),

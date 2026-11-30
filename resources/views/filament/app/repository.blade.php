@@ -11,6 +11,7 @@
         'high' => __('High'),
         'medium' => __('Medium'),
         'low' => __('Low'),
+        'unknown' => __('Unknown'),
         default => ucfirst(strtolower($severity)),
     };
 @endphp
@@ -179,6 +180,15 @@
                             @endif
                         </div>
                     @endif
+                    @php($chips = ['critical' => 'high', 'high' => 'high', 'medium' => 'medium', 'low' => 'low', 'unknown' => 'none'])
+                    @if ($dependencies['total'] > 0)
+                        <div class="rc-filters" role="group" aria-label="{{ __('Show the advisories of one severity') }}">
+                            <button type="button" class="rc-chip rc-chip-none" wire:click="$set('severity', null)" aria-pressed="{{ $dependencies['picked'] === null ? 'true' : 'false' }}">{{ __('All') }} {{ $dependencies['total'] }}</button>
+                            @foreach ($dependencies['counts'] as $name => $count)
+                                <button type="button" class="rc-chip rc-chip-{{ $chips[$name] }}" wire:click="$set('severity', '{{ $name }}')" aria-pressed="{{ $dependencies['picked'] === $name ? 'true' : 'false' }}">{{ $severityLabel($name) }} {{ $count }}</button>
+                            @endforeach
+                        </div>
+                    @endif
                     {{-- One statement each: a block here would be read together with the short forms above it. --}}
                     @php($onMain = $dependencies['vulnerabilities']->get('main', collect()))
                     @php($onProduction = $dependencies['vulnerabilities']->get('production', collect()))
@@ -197,21 +207,22 @@
                         @endif
                         <div class="rc-activity">
                             @forelse ($vulnerabilities as $vulnerability)
-                                @php($severity = strtolower((string) ($vulnerability->severity ?? 'low')))
+                                @php($severity = $dependencies['severity']($vulnerability))
                                 <a href="{{ $vulnerability->link ?? 'https://packagist.org/packages/'.$vulnerability->package.'/advisories' }}" target="_blank" rel="noopener">
-                                    <span class="rc-chip rc-chip-{{ in_array($severity, ['high', 'medium', 'low'], true) ? $severity : ($severity === 'critical' ? 'high' : 'low') }}">{{ $severityLabel($severity) }}</span>
+                                    <span class="rc-chip rc-chip-{{ $chips[$severity] }}">{{ $severityLabel($severity) }}</span>
                                     <span>
                                         <strong>{{ $vulnerability->title }}</strong>
                                         <span class="rc-muted rc-mono">{{ $vulnerability->package }} {{ $vulnerability->version }}</span>
                                         <span class="rc-muted">{{ collect([
                                             $vulnerability->cve,
                                             $vulnerability->is_dev ? __('only for development') : null,
-                                            $target === 'production' && ! $onMain->contains('advisory_id', $vulnerability->advisory_id) ? __('resolved on the main branch, not deployed yet') : null,
+                                            $target === 'production' && ! in_array($vulnerability->advisory_id, $dependencies['onMain'], true) ? __('resolved on the main branch, not deployed yet') : null,
                                         ])->filter()->implode(' · ') }}</span>
                                     </span>
                                 </a>
                             @empty
                                 <span class="rc-muted rc-pad">{{ match (true) {
+                                    $dependencies['picked'] !== null => __('None of this severity.'),
                                     $target === 'main' => __('No package on the main branch has a security advisory.'),
                                     $repository->production_differs === null => __('Nothing is known of what production runs.'),
                                     default => __('No package on production has a security advisory.'),

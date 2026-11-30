@@ -10,6 +10,7 @@ use App\Connections\SourceControlDriver;
 use App\Exceptions\ConnectionFailed;
 use App\Models\Connection;
 use App\Models\Repository;
+use App\Services\DependencyAudit;
 use App\Support\SetupGuide;
 use Filament\Forms\Components\TextInput;
 use Illuminate\Http\Client\PendingRequest;
@@ -61,6 +62,7 @@ class BitbucketDriver implements ExplainsSetup, SourceControlDriver
             TextInput::make('username')->label(__('Account email'))->email()
                 ->helperText(__('Only with an API token of a user account, which is sent with this address. Leave empty for a workspace access token.')),
             ReadOnlyClient::field(),
+            DependencyAudit::field(),
             CommitAuthor::field(),
         ];
     }

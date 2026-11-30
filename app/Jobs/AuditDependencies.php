@@ -11,7 +11,7 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 
 /**
- * Audits the lock file on a repository's main branch and, for a team that has
+ * Audits the lock file on a repository's main branch and, for a connection that has
  * the updates opened, sees to the pull request with them.
  *
  * A job of its own per repository, so a host or Packagist that does not answer
@@ -45,7 +45,7 @@ class AuditDependencies implements ShouldQueue
             return;
         }
 
-        // Turned off for its team: nothing is audited, and a pull request with
+        // Turned off for its connection: nothing is audited, and a pull request with
         // the updates that is still open is closed.
         if (DependencyAudit::mode($repository) === null) {
             $update->after($repository, ['lock' => null, 'found' => []]);

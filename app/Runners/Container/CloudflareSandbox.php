@@ -54,8 +54,8 @@ class CloudflareSandbox extends Sandbox
     protected const KEEP = [
         'ai-review.json', 'ai-usage.json', 'review-answer.json', 'review-scan.md',
         'claude-review.jsonl', 'codex-review.jsonl', 'pi-review.jsonl', 'ocr-review.json',
-        // What a security update leaves: the lock file Composer wrote, and what it said.
-        'security-update.lock', 'security-update.log',
+        // What a security update leaves: the lock file Composer wrote, what it said, and how it ended.
+        'security-update.lock', 'security-update.log', 'security-update.result',
     ];
 
     public function name(): string

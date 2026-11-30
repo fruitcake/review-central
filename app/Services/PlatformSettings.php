@@ -100,6 +100,12 @@ class PlatformSettings
     public const MCP_REDIRECTS = 'mcp_redirects';
 
     /**
+     * The GitHub repositories whose own security advisories the audit of Composer
+     * packages reads beside Packagist's, as owner/name, one per line.
+     */
+    public const ADVISORY_REPOSITORIES = 'advisory_repositories';
+
+    /**
      * The name people give this installation's MCP server in their assistant,
      * which an agent's tools are then called by (mcp__<name>__...). Not set: the
      * app's name as a slug.
@@ -145,6 +151,7 @@ class PlatformSettings
         self::CLOUDFLARE_CLIS => null,
         self::OAUTH_KEYS => null,
         self::MCP_REDIRECTS => null,
+        self::ADVISORY_REPOSITORIES => null,
         self::MCP_NAME => null,
     ];
 
@@ -400,6 +407,41 @@ class PlatformSettings
         }
 
         return is_array($keys) && is_string($keys['private'] ?? null) && is_string($keys['public'] ?? null) ? ['private' => $keys['private'], 'public' => $keys['public']] : null;
+    }
+
+    /**
+     * The GitHub repositories whose advisories are followed, as owner/name.
+     *
+     * @return list<string>
+     */
+    public function advisoryRepositories(): array
+    {
+        return self::parseRepositories((string) $this->text(self::ADVISORY_REPOSITORIES))['repositories'];
+    }
+
+    /**
+     * A list of GitHub repositories, split by commas or line breaks: owner/name,
+     * or the address of the repository or of its advisories.
+     *
+     * @return array{repositories: list<string>, invalid: list<string>}
+     */
+    public static function parseRepositories(string $text): array
+    {
+        $parsed = ['repositories' => [], 'invalid' => []];
+
+        foreach (preg_split('/[\s,]+/', $text, -1, PREG_SPLIT_NO_EMPTY) ?: [] as $entry) {
+            $name = preg_replace(['#^https?://github\.com/#i', '#(\.git|/security(/advisories)?)?/?$#i'], '', $entry);
+
+            if (is_string($name) && preg_match('#^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$#', $name) === 1 && ! str_contains($name, '..')) {
+                $parsed['repositories'][] = $name;
+            } else {
+                $parsed['invalid'][] = $entry;
+            }
+        }
+
+        $parsed['repositories'] = array_values(array_unique($parsed['repositories']));
+
+        return $parsed;
     }
 
     /**

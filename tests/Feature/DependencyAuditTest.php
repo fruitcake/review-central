@@ -1,6 +1,5 @@
 <?php
 
-use App\Filament\App\Pages\ReviewDefaults;
 use App\Filament\App\Resources\Repositories\Pages\ManageRepositories;
 use App\Filament\App\Resources\Repositories\Pages\ViewRepository;
 use App\Jobs\AuditDependencies;
@@ -8,18 +7,26 @@ use App\Jobs\RunSecurityUpdate;
 use App\Models\Connection;
 use App\Models\Repository;
 use App\Models\User;
+use App\Runners\Container\Checkout;
+use App\Runners\Container\Sandbox;
+use App\Runners\Container\Sandboxes;
+use App\Runners\Runners;
 use App\Runners\Security\SecurityUpdate;
 use App\Services\DependencyAudit;
-use App\Services\ReviewSettings;
+use App\Services\PlatformSettings;
+use App\SourceControl\BitbucketDriver;
 use Filament\Actions\Testing\TestAction;
 use Filament\Facades\Filament;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Client\Request;
 use Illuminate\Http\Client\RequestException;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Schema;
 
 use function Pest\Livewire\livewire;
 
@@ -27,7 +34,14 @@ beforeEach(function () {
     config(['review.docker.enabled' => true, 'review.container.work_directory' => storage_path('framework/testing/review-work')]);
 
     $this->repository = Repository::factory()->create(['slug' => 'shop']);
-    ReviewSettings::saveDefaults($this->repository->tenant, ['security_updates' => DependencyAudit::FIX]);
+
+    /** Sets what the repository's connection has done about advisories, with its other settings. */
+    $this->mode = function (?string $mode, array $settings = []): void {
+        Connection::query()->whereKey($this->repository->connection_id)->sole()->update(['settings' => array_filter(['workspace' => 'acme', 'security_updates' => $mode] + $settings)]);
+        $this->repository->unsetRelation('integration');
+    };
+
+    ($this->mode)(DependencyAudit::FIX);
 
     /** A lock file with these packages at these versions. */
     $this->lock = fn (array $packages, array $dev = []): string => json_encode([
@@ -66,10 +80,10 @@ beforeEach(function () {
      * Fakes git, the copy of the clone and Docker. The clone has the vulnerable
      * lock file, and Composer leaves what it is given here in the sandbox.
      */
-    $this->composer = function (?string $lock, int $exit = 0, string $said = "Updating dependencies\n", bool $pushRefused = false): ArrayObject {
+    $this->composer = function (?string $lock, int $exit = 0, string $said = "Updating dependencies\n", bool $pushRefused = false, ?string $result = null): ArrayObject {
         $steps = new ArrayObject;
 
-        Process::fake(function ($process) use ($steps, $lock, $exit, $said, $pushRefused) {
+        Process::fake(function ($process) use ($steps, $lock, $exit, $said, $pushRefused, $result) {
             $command = (array) $process->command;
             $steps[] = $command;
 
@@ -96,8 +110,16 @@ beforeEach(function () {
             }
 
             if ($command[1] === 'run') {
+                $steps['environment'] = $process->environment;
                 $work = explode(':', $command[array_search('--volume', $command, true) + 1])[0];
+                $steps['conflicts'] = json_decode((string) File::get("{$work}/security-update.conflicts.json"), true);
                 File::put("{$work}/security-update.log", $said);
+                // The script's own word for how its last try ended.
+                File::put("{$work}/security-update.result", $result ?? match (true) {
+                    $lock !== null && $exit === 0 => 'resolved',
+                    str_contains($said, 'Your requirements could not be resolved') => 'unresolvable',
+                    default => 'failed',
+                });
 
                 if ($lock !== null) {
                     File::put("{$work}/security-update.lock", $lock);
@@ -312,7 +334,7 @@ it('audits the main branch alone with a token that may not read the deployments'
         ->and($this->repository->refresh()->production_commit)->toBeNull();
 });
 
-it('queues an audit for the repositories of the teams that have it done, and no other', function () {
+it('queues an audit for the repositories of the connections that have it done, and no other', function () {
     Queue::fake();
     $other = Repository::factory()->create();
 
@@ -325,9 +347,9 @@ it('queues an audit for the repositories of the teams that have it done, and no 
     expect($other->id)->not->toBe($this->repository->id);
 });
 
-it('queues the update when an advisory affects the main branch, and only lists it for a team that asked for no pull request', function (string $mode, bool $queued) {
+it('queues the update when an advisory affects the main branch, and only lists it for a connection that asked for no pull request', function (string $mode, bool $queued) {
     Queue::fake([RunSecurityUpdate::class]);
-    ReviewSettings::saveDefaults($this->repository->tenant, ['security_updates' => $mode]);
+    ($this->mode)($mode);
     ($this->hosts)($this->vulnerable);
 
     (new AuditDependencies($this->repository->id))->handle(app(DependencyAudit::class), app(SecurityUpdate::class));
@@ -357,6 +379,10 @@ it('opens one pull request with the lock file Composer wrote, pushed from a clon
         // Composer ran in the copy, and git pushed from the clone beside it.
         ->and($work)->toEndWith("/{$this->repository->id}-security-update/work")
         ->and(implode(' ', $container))->toContain('sh .review/skill/security-update.sh')
+        // Named, so nothing else moves: not a package that follows a branch either.
+        ->and($steps['environment']['SECURITY_UPDATE_PACKAGES'])->toBe('acme/http')
+        // And told which versions are affected, so it keeps none of them whether it knows the advisory or not.
+        ->and($steps['conflicts'])->toBe(['acme/http' => '>=2,<2.4.5'])
         ->and(array_slice($push, -4))->toBe(['push', '--force', 'origin', 'HEAD:refs/heads/review-central/security-updates'])
         ->and($steps['pushed'])->toBe($this->updated)
         ->and(File::exists(storage_path("framework/testing/review-work/{$this->repository->id}-security-update")))->toBeFalse();
@@ -378,7 +404,7 @@ it('opens one pull request with the lock file Composer wrote, pushed from a clon
 });
 
 it('commits under the connection\'s own address, and the installation\'s where it names none', function (?string $own, string $expected) {
-    Connection::query()->whereKey($this->repository->connection_id)->sole()->update(['settings' => array_filter(['workspace' => 'acme', 'commit_email' => $own])]);
+    ($this->mode)(DependencyAudit::FIX, ['commit_email' => $own]);
     ($this->hosts)($this->vulnerable);
     $steps = ($this->composer)($this->updated);
 
@@ -391,6 +417,138 @@ it('commits under the connection\'s own address, and the installation\'s where i
     'the connection\'s' => ['abc123@bots.bitbucket.org', 'abc123@bots.bitbucket.org'],
     'the installation\'s' => [null, 'review-central@users.noreply.github.com'],
 ]);
+
+it('says so in the pull request when a package moved to another commit of the same version', function () {
+    $branch = fn (string $commit): string => json_encode(['packages' => [
+        ['name' => 'acme/http', 'version' => $commit === 'old' ? '2.4.4' : '2.4.5'],
+        ['name' => 'acme/guidelines', 'version' => 'dev-main', 'source' => ['reference' => $commit === 'old' ? str_repeat('1', 40) : str_repeat('2', 40)]],
+    ]]);
+    $this->vulnerable = $branch('old');
+    ($this->hosts)($this->vulnerable);
+    ($this->composer)($branch('new'));
+
+    app(SecurityUpdate::class)->run($this->repository);
+
+    Http::assertSent(fn (Request $request): bool => $request->method() === 'POST' && str_ends_with($request->url(), '/acme/shop/pullrequests')
+        && str_contains($request['description'], '| `acme/guidelines` | dev-main (1111111) | dev-main (2222222) |'));
+});
+
+it('hands Composer no package or constraint that does not read as one', function () {
+    ($this->hosts)($this->vulnerable);
+    $steps = ($this->composer)($this->updated);
+
+    $update = new class(app(DependencyAudit::class), app(Checkout::class), app(Sandbox::class), app(Sandboxes::class), app(Runners::class)) extends SecurityUpdate
+    {
+        public function hand(Repository $repository, string $directory, array $found): void
+        {
+            $said = '';
+            File::ensureDirectoryExists("{$directory}/clone");
+            $this->update($repository, "{$directory}/clone", "{$directory}/work", $found, $said);
+        }
+    };
+
+    $update->hand($this->repository, storage_path('framework/testing/review-work/names'), [
+        ['package' => 'acme/http', 'affected_versions' => '>=2,<2.4.5'],
+        // A second advisory on the same package: either range is one to stay out of.
+        ['package' => 'acme/http', 'affected_versions' => '<1.9.1'],
+        ['package' => '--working-dir=/etc', 'affected_versions' => '<1.0'],
+        ['package' => 'Acme/Upper', 'affected_versions' => '<1.0'],
+        ['package' => 'acme/log; rm -rf /', 'affected_versions' => '<1.0'],
+        ['package' => 'acme/quoted', 'affected_versions' => '<1.0"; rm -rf /'],
+        ['package' => 42, 'affected_versions' => '<1.0'],
+    ]);
+
+    expect($steps['environment']['SECURITY_UPDATE_PACKAGES'])->toBe('acme/http')
+        ->and($steps['conflicts'])->toBe(['acme/http' => '>=2,<2.4.5 || <1.9.1']);
+});
+
+it('tries again rather than calling it impossible when the last try failed for a reason that is not the project\'s', function () {
+    ($this->hosts)($this->vulnerable, [['id' => 27]]);
+    $this->repository->forceFill(['security_update_status' => SecurityUpdate::QUEUED, 'security_update_pull_request' => 27])->save();
+    // The first try found no way out; the second never got to try: the registry did not answer.
+    ($this->composer)(null, 1, "Your requirements could not be resolved to an installable set of packages.\n  Problem 1\n\nTrying again.\ncurl error 6 while downloading https://repo.packagist.org/packages.json\n", result: 'failed');
+
+    app(SecurityUpdate::class)->run($this->repository);
+    $this->repository->refresh();
+
+    expect($this->repository->security_update_status)->toBe(SecurityUpdate::FAILED)
+        ->and($this->repository->security_update_pull_request)->toBe(27);
+
+    Http::assertNotSent(fn (Request $request): bool => str_contains($request->url(), '/decline'));
+
+    // Not left as it is by the next audit, as what is impossible would be.
+    Queue::fake([RunSecurityUpdate::class]);
+    app(SecurityUpdate::class)->after($this->repository, app(DependencyAudit::class)->audit($this->repository));
+    Queue::assertPushed(RunSecurityUpdate::class);
+});
+
+it('tells Composer the affected versions, moves the named packages, and lets every package move when those alone cannot', function (string $second, int $exit, string $result, int $calls) {
+    $directory = storage_path('framework/testing/review-work/script');
+    File::ensureDirectoryExists("{$directory}/bin");
+    File::put("{$directory}/composer.json", '{"require":{"acme/parent":"^1.0"},"conflict":{"acme/child":"<0.5","acme/other":"<1.0"}}');
+    File::put("{$directory}/composer.lock", '{"packages":[]}');
+    File::put("{$directory}/security-update.conflicts.json", '{"acme/child":">=1.0,<1.1","acme/new":"<2.0"}');
+    // A Composer that cannot resolve an update of named packages, and for one that names none does as the case says.
+    File::put("{$directory}/bin/composer", <<<SH
+        #!/bin/sh
+        case "\$1" in --version) echo "Composer version 2.11.2"; exit 0 ;; esac
+        echo "composer \$*" >> "\$CALLS"
+        tr -d '\\n' < composer.json >> "\$CALLS.json"; echo >> "\$CALLS.json"
+        case "\$2" in
+          acme/*) echo "Your requirements could not be resolved to an installable set of packages."; exit 2 ;;
+          --lock) exit 0 ;;
+        esac
+        case "{$second}" in
+          resolves) echo '{"packages":[{"name":"acme/parent","version":"1.1.0"}]}' > composer.lock ;;
+          unresolvable) echo "Your requirements could not be resolved to an installable set of packages."; echo "  Problem 1: second try"; exit 2 ;;
+          offline) echo "curl error 6 while downloading https://repo.packagist.org/packages.json"; exit 1 ;;
+        esac
+        SH);
+    chmod("{$directory}/bin/composer", 0755);
+
+    $run = Process::path($directory)->env([
+        'PATH' => "{$directory}/bin:".getenv('PATH'), 'HOME' => "{$directory}/home", 'CALLS' => "{$directory}/calls",
+        'SECURITY_UPDATE_PACKAGES' => 'acme/child --working-dir=/etc',
+    ])->run('mkdir -p "$HOME" && sh '.escapeshellarg(resource_path('review/skill/security-update.sh')));
+
+    $made = explode("\n", trim((string) File::get("{$directory}/calls")));
+    $seen = array_map(fn (string $json): array => json_decode($json, true), explode("\n", trim((string) File::get("{$directory}/calls.json"))));
+
+    expect($run->exitCode())->toBe($exit)
+        ->and(trim((string) File::get("{$directory}/security-update.result")))->toBe($result)
+        ->and($made)->toHaveCount($calls)
+        // First the affected package by name and nothing that does not read as one, then no name at all.
+        ->and($made[0])->toStartWith('composer update acme/child --with-all-dependencies --minimal-changes')
+        ->and($made[1])->toStartWith('composer update --minimal-changes')
+        // Both with the affected versions as conflicts, beside the project's own.
+        ->and($seen[0]['conflict'])->toBe(['acme/child' => '<0.5 || >=1.0,<1.1', 'acme/other' => '<1.0', 'acme/new' => '<2.0'])
+        ->and($seen[1]['conflict'])->toBe($seen[0]['conflict'])
+        // And composer.json is the project's own again afterwards.
+        ->and(json_decode((string) File::get("{$directory}/composer.json"), true)['conflict'])->toBe(['acme/child' => '<0.5', 'acme/other' => '<1.0'])
+        ->and(File::exists("{$directory}/security-update.lock"))->toBe($result === 'resolved')
+        ->and(File::get("{$directory}/security-update.log"))->toContain('Trying again with every package free to move');
+
+    if ($result === 'resolved') {
+        // The lock file's hash is written again for the project's own composer.json.
+        expect($made[2])->toStartWith('composer update --lock')
+            ->and($seen[2]['conflict'])->toBe(['acme/child' => '<0.5', 'acme/other' => '<1.0']);
+    }
+})->with([
+    'the second try finds a way' => ['resolves', 0, 'resolved', 3],
+    'neither does' => ['unresolvable', 2, 'unresolvable', 2],
+    // Not called unresolvable for what the first try said.
+    'the second try never got to try' => ['offline', 1, 'failed', 2],
+]);
+
+it('gives the last try\'s reason when no update fits', function () {
+    ($this->hosts)($this->vulnerable);
+    ($this->composer)(null, 2, "Your requirements could not be resolved to an installable set of packages.\n  Problem 1: first try\n\nTrying again.\nYour requirements could not be resolved to an installable set of packages.\n  Problem 1: second try\n");
+
+    app(SecurityUpdate::class)->run($this->repository);
+
+    expect($this->repository->refresh()->security_update_status)->toBe(SecurityUpdate::IMPOSSIBLE)
+        ->and($this->repository->security_update_note)->toContain('second try')->not->toContain('first try');
+});
 
 it('rewrites the pull request that is open rather than opening a second one', function () {
     ($this->hosts)($this->vulnerable, [['id' => 27]]);
@@ -436,8 +594,8 @@ it('closes nothing and tries again when Composer failed for a reason that is not
     Http::assertNotSent(fn (Request $request): bool => str_contains($request->url(), '/decline'));
 });
 
-it('pushes nothing when the team turned the pull requests off while the job waited', function () {
-    ReviewSettings::saveDefaults($this->repository->tenant, ['security_updates' => DependencyAudit::CHECK]);
+it('pushes nothing when the pull requests were turned off while the job waited', function () {
+    ($this->mode)(DependencyAudit::CHECK);
     $this->repository->forceFill(['security_update_status' => SecurityUpdate::QUEUED])->save();
     ($this->hosts)($this->vulnerable);
     $steps = ($this->composer)($this->updated);
@@ -448,8 +606,8 @@ it('pushes nothing when the team turned the pull requests off while the job wait
         ->and($steps->count())->toBe(0);
 });
 
-it('closes the pull request when the team no longer has them opened', function () {
-    ReviewSettings::saveDefaults($this->repository->tenant, ['security_updates' => DependencyAudit::CHECK]);
+it('closes the pull request when the connection no longer has them opened', function () {
+    ($this->mode)(DependencyAudit::CHECK);
     // A failed attempt lost its number: it is found by its branch.
     $this->repository->forceFill(['security_update_status' => SecurityUpdate::FAILED, 'security_update_pull_request' => null])->save();
     ($this->hosts)($this->vulnerable, [['id' => 27]]);
@@ -461,13 +619,13 @@ it('closes the pull request when the team no longer has them opened', function (
     Http::assertSent(fn (Request $request): bool => str_ends_with($request->url(), '/pullrequests/27/decline'));
 });
 
-it('closes the pull request and audits nothing once the team turned it off', function () {
+it('closes the pull request and audits nothing once it was turned off', function () {
     Queue::fake([AuditDependencies::class]);
     $this->repository->forceFill(['security_update_status' => SecurityUpdate::OPEN, 'security_update_pull_request' => 27])->save();
-    ReviewSettings::saveDefaults($this->repository->tenant, ['security_updates' => null]);
+    ($this->mode)(null);
     ($this->hosts)($this->vulnerable, [['id' => 27]]);
 
-    // Still queued for it, though its team no longer has it audited.
+    // Still queued for it, though its connection no longer has it audited.
     $this->artisan('review:audit-dependencies')->assertSuccessful();
     Queue::assertPushed(AuditDependencies::class, fn (AuditDependencies $job): bool => $job->repositoryId === $this->repository->id);
 
@@ -586,7 +744,7 @@ it('closes the pull request once the main branch has no advisory left', function
 
 it('opens no pull request through a connection that only reads', function () {
     Queue::fake([RunSecurityUpdate::class]);
-    Connection::query()->whereKey($this->repository->connection_id)->sole()->update(['settings' => ['workspace' => 'acme', 'posting' => 'read']]);
+    ($this->mode)(DependencyAudit::FIX, ['posting' => 'read']);
     ($this->hosts)($this->vulnerable);
     $repository = $this->repository->fresh();
 
@@ -646,9 +804,34 @@ it('shows what production runs apart on the page, and what only waits for a depl
         ->assertSee('Production runs the same lock file as the main branch.');
 });
 
+it('lists the worst first on the page, counts each severity and narrows to the one that is picked', function () {
+    foreach (['Quiet one' => 'low', 'Unrated one' => null, 'Worst one' => 'critical', 'Bad one' => 'high'] as $title => $severity) {
+        $this->repository->vulnerabilities()->create(['package' => 'acme/http', 'version' => '2.4.4', 'advisory_id' => $title, 'title' => $title, 'severity' => $severity, 'affected_versions' => '<2.4.5']);
+    }
+
+    $this->repository->forceFill(['audited_at' => now()])->save();
+    ($this->actingAsAdmin)();
+
+    livewire(ViewRepository::class, ['record' => $this->repository->id])
+        // One that names no severity is not called low.
+        ->assertSeeInOrder(['All 4', 'Critical 1', 'High 1', 'Low 1', 'Unknown 1', 'Worst one', 'Bad one', 'Quiet one', 'Unrated one'])
+        ->set('severity', 'high')
+        ->assertSee('Bad one')
+        ->assertDontSee('Worst one')
+        ->assertDontSee('Unrated one')
+        // The counts stay those of all of them.
+        ->assertSee('Critical 1')
+        ->set('severity', 'medium')
+        ->assertSee('None of this severity.')
+        // Anything else is no severity, and shows them all.
+        ->set('severity', 'nonsense')
+        ->assertSee('Worst one')
+        ->assertSee('Quiet one');
+});
+
 it('says nothing about packages on the page of a repository that was never audited', function () {
     ($this->actingAsAdmin)();
-    ReviewSettings::saveDefaults($this->repository->tenant, ['security_updates' => null]);
+    ($this->mode)(null);
 
     livewire(ViewRepository::class, ['record' => $this->repository->id])
         ->assertDontSee('Composer packages with a security advisory')
@@ -669,6 +852,98 @@ it('audits now from the repository\'s page, and tries again what was impossible 
     Queue::assertPushed(RunSecurityUpdate::class);
 });
 
+it('says in the list how many advisories production has, and that it was not read rather than none', function (?bool $differs, int $found, ?string $said) {
+    $this->repository->forceFill(['audited_at' => now(), 'production_commit' => str_repeat('b', 40), 'production_differs' => $differs])->save();
+
+    for ($number = 0; $number < $found; $number++) {
+        $this->repository->vulnerabilities()->create(['target' => 'production', 'package' => 'acme/http', 'version' => '2.4.4', 'advisory_id' => "PKSA-{$number}", 'title' => 'Old', 'affected_versions' => '<2.4.5']);
+    }
+
+    ($this->actingAsAdmin)();
+    $list = livewire(ManageRepositories::class)->assertOk();
+
+    foreach (['2 on production', '0 on production', 'production not read'] as $text) {
+        $text === $said ? $list->assertSee($text) : $list->assertDontSee($text);
+    }
+})->with([
+    'another lock file' => [true, 2, '2 on production'],
+    'another lock file, nothing found' => [true, 0, '0 on production'],
+    // Kept from the last time this commit could be read.
+    'not read, with what was found before' => [null, 2, '2 on production'],
+    'not read, and nothing known' => [null, 0, 'production not read'],
+    'the same lock file as the main branch' => [false, 2, null],
+]);
+
+it('shows no count in the list for a repository whose own connection has the audit off', function () {
+    // Audited before its connection turned it off; another connection of the team still has it on.
+    $this->repository->vulnerabilities()->create(['package' => 'acme/http', 'version' => '2.4.4', 'advisory_id' => 'PKSA-1', 'title' => 'Old', 'affected_versions' => '<2.4.5']);
+    $this->repository->vulnerabilities()->create(['target' => 'production', 'package' => 'acme/http', 'version' => '2.4.4', 'advisory_id' => 'PKSA-1', 'title' => 'Old', 'affected_versions' => '<2.4.5']);
+    $this->repository->forceFill(['audited_at' => now(), 'production_commit' => str_repeat('b', 40), 'production_differs' => true, 'security_update_status' => SecurityUpdate::IMPOSSIBLE])->save();
+    ($this->mode)(null);
+    $on = Connection::factory()->create(['tenant_id' => $this->repository->tenant_id, 'settings' => ['workspace' => 'acme', 'security_updates' => 'check']]);
+    $audited = Repository::factory()->create(['connection_id' => $on->id, 'slug' => 'blog', 'audited_at' => now()]);
+    ($this->actingAsAdmin)();
+
+    livewire(ManageRepositories::class)
+        ->assertTableColumnStateSet('vulnerabilities_count', null, $this->repository)
+        ->assertTableColumnStateSet('vulnerabilities_count', 0, $audited)
+        ->assertDontSee('1 on production')
+        ->assertDontSee('No update fits what the project requires');
+});
+
+it('does not call an advisory resolved on the main branch because the main branch\'s copy is filtered away', function () {
+    // The same advisory on both; production keeps the severity it was found with.
+    $this->repository->vulnerabilities()->create(['target' => 'main', 'package' => 'acme/http', 'version' => '2.4.4', 'advisory_id' => 'PKSA-1', 'title' => 'Header injection', 'severity' => 'high', 'affected_versions' => '<2.4.5']);
+    $this->repository->vulnerabilities()->create(['target' => 'production', 'package' => 'acme/http', 'version' => '2.4.4', 'advisory_id' => 'PKSA-1', 'title' => 'Header injection', 'severity' => 'medium', 'affected_versions' => '<2.4.5']);
+    $this->repository->forceFill(['audited_at' => now(), 'production_commit' => str_repeat('b', 40), 'production_differs' => null])->save();
+    ($this->actingAsAdmin)();
+
+    livewire(ViewRepository::class, ['record' => $this->repository->id])
+        ->set('severity', 'medium')
+        ->assertSee('Header injection')
+        ->assertDontSee('resolved on the main branch, not deployed yet');
+});
+
+it('takes what a team had set to its source control connections', function () {
+    $migration = require database_path('migrations/2026_11_30_140000_move_security_updates_to_connections.php');
+    $migration->down();
+
+    ($this->mode)(null);
+    $own = Connection::factory()->create(['tenant_id' => $this->repository->tenant_id, 'settings' => ['workspace' => 'acme', 'security_updates' => 'check']]);
+    $llm = Connection::factory()->anthropic()->create(['tenant_id' => $this->repository->tenant_id]);
+    $elsewhere = Connection::factory()->create();
+    DB::table('review_settings')->insert(['tenant_id' => $this->repository->tenant_id, 'security_updates' => 'fix']);
+
+    $migration->up();
+
+    expect($this->repository->integration->fresh()->settings)->toBe(['workspace' => 'acme', 'security_updates' => 'fix'])
+        // One that chose for itself keeps its choice, and no other kind or team gets one.
+        ->and($own->fresh()->setting('security_updates'))->toBe('check')
+        ->and($llm->fresh()->setting('security_updates'))->toBeNull()
+        ->and($elsewhere->fresh()->setting('security_updates'))->toBeNull()
+        ->and(Schema::hasColumn('review_settings', 'security_updates'))->toBeFalse();
+});
+
+it('reads what the followed repositories published again when a person asks for a check now', function () {
+    Queue::fake([RunSecurityUpdate::class]);
+    app(PlatformSettings::class)->save([PlatformSettings::ADVISORY_REPOSITORIES => 'acme/http']);
+    // What was kept from the night's audit has nothing; since then the repository published one.
+    Cache::put('review.advisories.acme/http', [], 3600);
+    ($this->hosts)(($this->lock)(['acme/http' => '2.4.5']), first: [
+        'api.github.com/repos/acme/http/security-advisories*' => Http::response([[
+            'ghsa_id' => 'GHSA-aaaa-bbbb-cccc', 'summary' => 'Published an hour ago', 'severity' => 'high', 'withdrawn_at' => null,
+            'vulnerabilities' => [['package' => ['ecosystem' => 'composer', 'name' => 'acme/http'], 'vulnerable_version_range' => '< 2.4.6']],
+        ]]),
+    ]);
+    ($this->actingAsAdmin)();
+
+    livewire(ViewRepository::class, ['record' => $this->repository->id])
+        ->callAction('auditDependencies')
+        ->assertNotified('1 advisory affects this repository');
+
+    expect($this->repository->vulnerabilities()->sole()->advisory_id)->toBe('GHSA-aaaa-bbbb-cccc');
+});
+
 it('audits now from the list of repositories too', function () {
     Queue::fake([RunSecurityUpdate::class]);
     ($this->hosts)($this->vulnerable);
@@ -682,16 +957,16 @@ it('audits now from the list of repositories too', function () {
     Queue::assertPushed(RunSecurityUpdate::class);
 });
 
-it('is set under Review defaults, and off until then', function () {
-    ReviewSettings::saveDefaults($this->repository->tenant, ['security_updates' => null]);
-    ($this->actingAsAdmin)();
+it('is a setting of the source control connection, and off until then', function () {
+    ($this->mode)(null);
+    $other = Repository::factory()->create(['tenant_id' => $this->repository->tenant_id]);
 
     expect(DependencyAudit::mode($this->repository))->toBeNull();
 
-    livewire(ReviewDefaults::class)
-        ->fillForm(['security_updates' => DependencyAudit::CHECK])
-        ->call('save')
-        ->assertHasNoFormErrors();
+    ($this->mode)(DependencyAudit::CHECK);
 
-    expect(DependencyAudit::mode($this->repository->fresh()))->toBe(DependencyAudit::CHECK);
+    // Its own repositories, and not those of another connection of the same team.
+    expect(DependencyAudit::mode($this->repository->fresh()))->toBe(DependencyAudit::CHECK)
+        ->and(DependencyAudit::mode($other))->toBeNull()
+        ->and(collect((new BitbucketDriver)->settingFields())->map->getName())->toContain('security_updates');
 });
