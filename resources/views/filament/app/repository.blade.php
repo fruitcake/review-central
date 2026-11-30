@@ -216,7 +216,7 @@
                                         <span class="rc-muted">{{ collect([
                                             $vulnerability->cve,
                                             $vulnerability->is_dev ? __('only for development') : null,
-                                            $target === 'production' && ! $onMain->contains('advisory_id', $vulnerability->advisory_id) ? __('resolved on the main branch, not deployed yet') : null,
+                                            $target === 'production' && ! in_array($vulnerability->advisory_id, $dependencies['onMain'], true) ? __('resolved on the main branch, not deployed yet') : null,
                                         ])->filter()->implode(' · ') }}</span>
                                     </span>
                                 </a>

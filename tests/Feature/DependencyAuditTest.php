@@ -767,6 +767,36 @@ it('says in the list how many advisories production has, and that it was not rea
     'the same lock file as the main branch' => [false, 2, null],
 ]);
 
+it('shows no count in the list for a repository whose own connection has the audit off', function () {
+    // Audited before its connection turned it off; another connection of the team still has it on.
+    $this->repository->vulnerabilities()->create(['package' => 'acme/http', 'version' => '2.4.4', 'advisory_id' => 'PKSA-1', 'title' => 'Old', 'affected_versions' => '<2.4.5']);
+    $this->repository->vulnerabilities()->create(['target' => 'production', 'package' => 'acme/http', 'version' => '2.4.4', 'advisory_id' => 'PKSA-1', 'title' => 'Old', 'affected_versions' => '<2.4.5']);
+    $this->repository->forceFill(['audited_at' => now(), 'production_commit' => str_repeat('b', 40), 'production_differs' => true, 'security_update_status' => SecurityUpdate::IMPOSSIBLE])->save();
+    ($this->mode)(null);
+    $on = Connection::factory()->create(['tenant_id' => $this->repository->tenant_id, 'settings' => ['workspace' => 'acme', 'security_updates' => 'check']]);
+    $audited = Repository::factory()->create(['connection_id' => $on->id, 'slug' => 'blog', 'audited_at' => now()]);
+    ($this->actingAsAdmin)();
+
+    livewire(ManageRepositories::class)
+        ->assertTableColumnStateSet('vulnerabilities_count', null, $this->repository)
+        ->assertTableColumnStateSet('vulnerabilities_count', 0, $audited)
+        ->assertDontSee('1 on production')
+        ->assertDontSee('No update fits what the project requires');
+});
+
+it('does not call an advisory resolved on the main branch because the main branch\'s copy is filtered away', function () {
+    // The same advisory on both; production keeps the severity it was found with.
+    $this->repository->vulnerabilities()->create(['target' => 'main', 'package' => 'acme/http', 'version' => '2.4.4', 'advisory_id' => 'PKSA-1', 'title' => 'Header injection', 'severity' => 'high', 'affected_versions' => '<2.4.5']);
+    $this->repository->vulnerabilities()->create(['target' => 'production', 'package' => 'acme/http', 'version' => '2.4.4', 'advisory_id' => 'PKSA-1', 'title' => 'Header injection', 'severity' => 'medium', 'affected_versions' => '<2.4.5']);
+    $this->repository->forceFill(['audited_at' => now(), 'production_commit' => str_repeat('b', 40), 'production_differs' => null])->save();
+    ($this->actingAsAdmin)();
+
+    livewire(ViewRepository::class, ['record' => $this->repository->id])
+        ->set('severity', 'medium')
+        ->assertSee('Header injection')
+        ->assertDontSee('resolved on the main branch, not deployed yet');
+});
+
 it('takes what a team had set to its source control connections', function () {
     $migration = require database_path('migrations/2026_11_30_140000_move_security_updates_to_connections.php');
     $migration->down();

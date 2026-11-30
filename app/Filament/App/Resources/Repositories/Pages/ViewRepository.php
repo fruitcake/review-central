@@ -142,6 +142,9 @@ class ViewRepository extends ViewRecord
             'total' => $found->count(),
             'picked' => $picked,
             'severity' => $severity,
+            // What the main branch has, of every severity: whether an advisory on
+            // production is resolved there must not hang on what is shown.
+            'onMain' => $found->where('target', RepositoryVulnerability::MAIN)->pluck('advisory_id')->all(),
             'vulnerabilities' => $found
                 ->filter(fn (RepositoryVulnerability $one): bool => $picked === null || $severity($one) === $picked)
                 ->groupBy('target'),

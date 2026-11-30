@@ -219,14 +219,16 @@ class RepositoryResource extends Resource
                 TextColumn::make('vulnerabilities_count')->label(__('Advisories'))
                     // Only where a connection has its lock files audited, and empty until one was.
                     ->visible(fn (): bool => self::connections()->get()->contains(fn (Connection $connection): bool => $connection->setting(DependencyAudit::SETTING) !== null))
-                    ->state(fn (Repository $record): ?int => $record->audited_at === null ? null : (int) $record->getAttribute('vulnerabilities_count'))
+                    // Nothing for a repository whose own connection has it off: what was
+                    // found before it was turned off is no longer kept up.
+                    ->state(fn (Repository $record): ?int => $record->audited_at === null || DependencyAudit::mode($record) === null ? null : (int) $record->getAttribute('vulnerabilities_count'))
                     ->badge()
                     ->color(fn (?int $state): string => $state > 0 ? 'danger' : 'gray')
                     // What production runs counts apart, unless it is known to run the main branch's lock file.
-                    ->description(fn (Repository $record): ?string => collect([
+                    ->description(fn (Repository $record): ?string => DependencyAudit::mode($record) === null ? null : (collect([
                         self::onProduction($record, (int) $record->getAttribute('live_vulnerabilities_count')),
                         SecurityUpdate::label($record),
-                    ])->filter()->implode(' · ') ?: null)
+                    ])->filter()->implode(' · ') ?: null))
                     ->placeholder('—'),
                 TextColumn::make('review_runs_max_started_at')->label(__('Last review'))->since()->placeholder(__('Never')),
                 TextColumn::make('cost_this_month')->label(__('Cost this month'))->state(fn (Repository $record): string => Currency::show($record->getAttribute('cost_this_month'))),
