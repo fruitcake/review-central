@@ -11,7 +11,6 @@ use App\Models\ModelPrice;
 use App\Models\ReviewRun;
 use App\Models\ReviewSetting;
 use App\Services\Currency;
-use App\Services\DependencyAudit;
 use App\Services\ReviewCredentials;
 use App\Services\ReviewFollowUps;
 use App\Services\ReviewPublisher;
@@ -124,14 +123,6 @@ class ReviewSettingsForm
                             ->options(['weekly' => __('Weekly'), 'monthly' => __('Monthly')])
                             ->placeholder(__('Off: kept, not checked'))
                             ->helperText(__('A pull request merged with findings still open leaves them under Open findings. Checked, a small model reads each one\'s file on the main branch, one request per file, and says whether it is still there, resolved, or cannot be told from the file.')),
-                    ]),
-                Fieldset::make(__('Security advisories on Composer packages'))
-                    ->schema([
-                        Select::make('security_updates')
-                            ->label(__('Check the main branches every day'))
-                            ->options([DependencyAudit::CHECK => __('Check, and list what is affected'), DependencyAudit::FIX => __('Check, and open a pull request with the updates')])
-                            ->placeholder(__('Off'))
-                            ->helperText(__('Every night the composer.lock on each repository\'s main branch is checked against Packagist\'s advisories, and the repository\'s page lists what is affected. With the pull request, Composer moves only the affected packages to a version without an advisory, in a sandbox, and one pull request per repository holds the result: rewritten when a new advisory comes in, closed when nothing is affected any more. That needs a runner that reads the code, and a token that may write the repository\'s contents.')),
                     ])] : []),
             Select::make('language')
                 ->label(__('Language'))
@@ -712,7 +703,7 @@ class ReviewSettingsForm
     public static function state(?ReviewSetting $setting): array
     {
         return $setting === null ? [] : collect($setting->attributesToArray())
-            ->only(['providers', 'claude_model', 'claude_effort', 'claude_advisor', 'claude_max_budget', 'codex_model', 'codex_effort', 'ocr_model', 'ocr_effort', 'verify', 'follow_ups', 'language', 'ticket_grading', 'extra_passes', 'ocr', 'scan', 'floor_guard', 'reach', 'code_index', 'question_web_search', 'max_rounds', 'fail_on', 'pull_request_budget', 'turn_notes', 'turn_model', 'strategy', 'strategy_effort', 'strategy_model', 'findings_check', 'security_updates'])
+            ->only(['providers', 'claude_model', 'claude_effort', 'claude_advisor', 'claude_max_budget', 'codex_model', 'codex_effort', 'ocr_model', 'ocr_effort', 'verify', 'follow_ups', 'language', 'ticket_grading', 'extra_passes', 'ocr', 'scan', 'floor_guard', 'reach', 'code_index', 'question_web_search', 'max_rounds', 'fail_on', 'pull_request_budget', 'turn_notes', 'turn_model', 'strategy', 'strategy_effort', 'strategy_model', 'findings_check'])
             ->all();
     }
 }

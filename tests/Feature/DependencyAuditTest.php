@@ -1,6 +1,5 @@
 <?php
 
-use App\Filament\App\Pages\ReviewDefaults;
 use App\Filament\App\Resources\Repositories\Pages\ManageRepositories;
 use App\Filament\App\Resources\Repositories\Pages\ViewRepository;
 use App\Jobs\AuditDependencies;
@@ -10,7 +9,7 @@ use App\Models\Repository;
 use App\Models\User;
 use App\Runners\Security\SecurityUpdate;
 use App\Services\DependencyAudit;
-use App\Services\ReviewSettings;
+use App\SourceControl\BitbucketDriver;
 use Filament\Actions\Testing\TestAction;
 use Filament\Facades\Filament;
 use Illuminate\Http\Client\Factory;
@@ -27,7 +26,14 @@ beforeEach(function () {
     config(['review.docker.enabled' => true, 'review.container.work_directory' => storage_path('framework/testing/review-work')]);
 
     $this->repository = Repository::factory()->create(['slug' => 'shop']);
-    ReviewSettings::saveDefaults($this->repository->tenant, ['security_updates' => DependencyAudit::FIX]);
+
+    /** Sets what the repository's connection has done about advisories, with its other settings. */
+    $this->mode = function (?string $mode, array $settings = []): void {
+        Connection::query()->whereKey($this->repository->connection_id)->sole()->update(['settings' => array_filter(['workspace' => 'acme', 'security_updates' => $mode] + $settings)]);
+        $this->repository->unsetRelation('integration');
+    };
+
+    ($this->mode)(DependencyAudit::FIX);
 
     /** A lock file with these packages at these versions. */
     $this->lock = fn (array $packages, array $dev = []): string => json_encode([
@@ -312,7 +318,7 @@ it('audits the main branch alone with a token that may not read the deployments'
         ->and($this->repository->refresh()->production_commit)->toBeNull();
 });
 
-it('queues an audit for the repositories of the teams that have it done, and no other', function () {
+it('queues an audit for the repositories of the connections that have it done, and no other', function () {
     Queue::fake();
     $other = Repository::factory()->create();
 
@@ -325,9 +331,9 @@ it('queues an audit for the repositories of the teams that have it done, and no 
     expect($other->id)->not->toBe($this->repository->id);
 });
 
-it('queues the update when an advisory affects the main branch, and only lists it for a team that asked for no pull request', function (string $mode, bool $queued) {
+it('queues the update when an advisory affects the main branch, and only lists it for a connection that asked for no pull request', function (string $mode, bool $queued) {
     Queue::fake([RunSecurityUpdate::class]);
-    ReviewSettings::saveDefaults($this->repository->tenant, ['security_updates' => $mode]);
+    ($this->mode)($mode);
     ($this->hosts)($this->vulnerable);
 
     (new AuditDependencies($this->repository->id))->handle(app(DependencyAudit::class), app(SecurityUpdate::class));
@@ -378,7 +384,7 @@ it('opens one pull request with the lock file Composer wrote, pushed from a clon
 });
 
 it('commits under the connection\'s own address, and the installation\'s where it names none', function (?string $own, string $expected) {
-    Connection::query()->whereKey($this->repository->connection_id)->sole()->update(['settings' => array_filter(['workspace' => 'acme', 'commit_email' => $own])]);
+    ($this->mode)(DependencyAudit::FIX, ['commit_email' => $own]);
     ($this->hosts)($this->vulnerable);
     $steps = ($this->composer)($this->updated);
 
@@ -436,8 +442,8 @@ it('closes nothing and tries again when Composer failed for a reason that is not
     Http::assertNotSent(fn (Request $request): bool => str_contains($request->url(), '/decline'));
 });
 
-it('pushes nothing when the team turned the pull requests off while the job waited', function () {
-    ReviewSettings::saveDefaults($this->repository->tenant, ['security_updates' => DependencyAudit::CHECK]);
+it('pushes nothing when the pull requests were turned off while the job waited', function () {
+    ($this->mode)(DependencyAudit::CHECK);
     $this->repository->forceFill(['security_update_status' => SecurityUpdate::QUEUED])->save();
     ($this->hosts)($this->vulnerable);
     $steps = ($this->composer)($this->updated);
@@ -448,8 +454,8 @@ it('pushes nothing when the team turned the pull requests off while the job wait
         ->and($steps->count())->toBe(0);
 });
 
-it('closes the pull request when the team no longer has them opened', function () {
-    ReviewSettings::saveDefaults($this->repository->tenant, ['security_updates' => DependencyAudit::CHECK]);
+it('closes the pull request when the connection no longer has them opened', function () {
+    ($this->mode)(DependencyAudit::CHECK);
     // A failed attempt lost its number: it is found by its branch.
     $this->repository->forceFill(['security_update_status' => SecurityUpdate::FAILED, 'security_update_pull_request' => null])->save();
     ($this->hosts)($this->vulnerable, [['id' => 27]]);
@@ -461,13 +467,13 @@ it('closes the pull request when the team no longer has them opened', function (
     Http::assertSent(fn (Request $request): bool => str_ends_with($request->url(), '/pullrequests/27/decline'));
 });
 
-it('closes the pull request and audits nothing once the team turned it off', function () {
+it('closes the pull request and audits nothing once it was turned off', function () {
     Queue::fake([AuditDependencies::class]);
     $this->repository->forceFill(['security_update_status' => SecurityUpdate::OPEN, 'security_update_pull_request' => 27])->save();
-    ReviewSettings::saveDefaults($this->repository->tenant, ['security_updates' => null]);
+    ($this->mode)(null);
     ($this->hosts)($this->vulnerable, [['id' => 27]]);
 
-    // Still queued for it, though its team no longer has it audited.
+    // Still queued for it, though its connection no longer has it audited.
     $this->artisan('review:audit-dependencies')->assertSuccessful();
     Queue::assertPushed(AuditDependencies::class, fn (AuditDependencies $job): bool => $job->repositoryId === $this->repository->id);
 
@@ -586,7 +592,7 @@ it('closes the pull request once the main branch has no advisory left', function
 
 it('opens no pull request through a connection that only reads', function () {
     Queue::fake([RunSecurityUpdate::class]);
-    Connection::query()->whereKey($this->repository->connection_id)->sole()->update(['settings' => ['workspace' => 'acme', 'posting' => 'read']]);
+    ($this->mode)(DependencyAudit::FIX, ['posting' => 'read']);
     ($this->hosts)($this->vulnerable);
     $repository = $this->repository->fresh();
 
@@ -648,7 +654,7 @@ it('shows what production runs apart on the page, and what only waits for a depl
 
 it('says nothing about packages on the page of a repository that was never audited', function () {
     ($this->actingAsAdmin)();
-    ReviewSettings::saveDefaults($this->repository->tenant, ['security_updates' => null]);
+    ($this->mode)(null);
 
     livewire(ViewRepository::class, ['record' => $this->repository->id])
         ->assertDontSee('Composer packages with a security advisory')
@@ -682,16 +688,16 @@ it('audits now from the list of repositories too', function () {
     Queue::assertPushed(RunSecurityUpdate::class);
 });
 
-it('is set under Review defaults, and off until then', function () {
-    ReviewSettings::saveDefaults($this->repository->tenant, ['security_updates' => null]);
-    ($this->actingAsAdmin)();
+it('is a setting of the source control connection, and off until then', function () {
+    ($this->mode)(null);
+    $other = Repository::factory()->create(['tenant_id' => $this->repository->tenant_id]);
 
     expect(DependencyAudit::mode($this->repository))->toBeNull();
 
-    livewire(ReviewDefaults::class)
-        ->fillForm(['security_updates' => DependencyAudit::CHECK])
-        ->call('save')
-        ->assertHasNoFormErrors();
+    ($this->mode)(DependencyAudit::CHECK);
 
-    expect(DependencyAudit::mode($this->repository->fresh()))->toBe(DependencyAudit::CHECK);
+    // Its own repositories, and not those of another connection of the same team.
+    expect(DependencyAudit::mode($this->repository->fresh()))->toBe(DependencyAudit::CHECK)
+        ->and(DependencyAudit::mode($other))->toBeNull()
+        ->and(collect((new BitbucketDriver)->settingFields())->map->getName())->toContain('security_updates');
 });

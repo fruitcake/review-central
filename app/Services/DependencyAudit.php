@@ -9,6 +9,7 @@ use App\Models\RepositoryVulnerability;
 use App\SourceControl\ReadOnlyClient;
 use App\SourceControl\ReadsDeployments;
 use Composer\Semver\Semver;
+use Filament\Forms\Components\Select;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Carbon;
@@ -32,7 +33,7 @@ class DependencyAudit
 {
     public const ADVISORIES_URL = 'https://packagist.org/api/security-advisories/';
 
-    /** A team's setting: the lock files are audited, and listed where they are affected. */
+    /** A connection's setting: the lock files are audited, and listed where they are affected. */
     public const CHECK = 'check';
 
     /** As CHECK, and a pull request with the updates is opened. */
@@ -49,14 +50,31 @@ class DependencyAudit
      */
     protected array $advisories = [];
 
+    /** The source control connection's setting that turns it on. */
+    public const SETTING = 'security_updates';
+
     /**
-     * What the repository's team has set: CHECK, FIX, or null for neither.
+     * What the repository's connection is set to: CHECK, FIX, or null for
+     * neither. The connection's, since it is its token that reads the lock files
+     * and pushes the updates.
      */
     public static function mode(Repository $repository): ?string
     {
-        $mode = ReviewSettings::defaults($repository->tenant)->security_updates;
+        $mode = $repository->integration?->setting(self::SETTING);
 
         return in_array($mode, [self::CHECK, self::FIX], true) ? $mode : null;
+    }
+
+    /**
+     * The field a connection says it with, for the hosts that have pull requests.
+     */
+    public static function field(): Select
+    {
+        return Select::make(self::SETTING)
+            ->label(__('Security advisories on Composer packages'))
+            ->options([self::CHECK => __('Check, and list what is affected'), self::FIX => __('Check, and open a pull request with the updates')])
+            ->placeholder(__('Off'))
+            ->helperText(__('Every night the composer.lock on the main branch of each repository of this connection is checked against Packagist\'s advisories, and the repository\'s page lists what is affected. With the pull request, Composer moves only the affected packages to a version without an advisory, in a sandbox, and one pull request per repository holds the result: rewritten when a new advisory comes in, closed when nothing is affected any more. That needs a runner that reads the code, and a token that may write the repository\'s contents.'));
     }
 
     /**

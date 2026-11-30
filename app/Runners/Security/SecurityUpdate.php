@@ -320,8 +320,8 @@ class SecurityUpdate
     }
 
     /**
-     * Nothing is affected any more, or the team no longer has the updates
-     * opened: the pull request is closed where it is still open, and there is
+     * Nothing is affected any more, or the connection no longer has the
+     * updates opened: the pull request is closed where it is still open, and there is
      * nothing left to tell.
      */
     protected function retire(Repository $repository, (SourceControl&OpensPullRequests)|null $host): void

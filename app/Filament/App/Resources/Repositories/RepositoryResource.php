@@ -158,7 +158,7 @@ class RepositoryResource extends Resource
                     ->label(__('Production environment'))
                     ->options(fn (?Repository $record): array => $record === null ? [] : DependencyAudit::environmentOptions($record))
                     ->placeholder(__('The first of the type Production'))
-                    // Where the host keeps deployments, for a team that has its lock files audited.
+                    // Where the host keeps deployments, for a connection that has its lock files audited.
                     ->visible(fn (?Repository $record, string $operation): bool => $operation === 'edit' && $record !== null && DependencyAudit::mode($record) !== null && DependencyAudit::deployments($record) !== null)
                     ->helperText(__('The environment that is live, of those the repository deploys to. The audit also checks the lock file of the commit it runs, when that is another than the main branch\'s. Left empty, it is the first environment of the type Production; choose it when another one is live.')),
                 CheckboxList::make('review_stack')
@@ -217,8 +217,8 @@ class RepositoryResource extends Resource
                     ->formatStateUsing(fn (int $state): string => (string) $state)
                     ->url(fn (Repository $record): string => self::pullRequestsUrl($record)),
                 TextColumn::make('vulnerabilities_count')->label(__('Advisories'))
-                    // Only for a team that has its lock files audited, and empty until one was.
-                    ->visible(fn (): bool => in_array(ReviewSettings::defaults(CurrentTenant::get())->security_updates, [DependencyAudit::CHECK, DependencyAudit::FIX], true))
+                    // Only where a connection has its lock files audited, and empty until one was.
+                    ->visible(fn (): bool => self::connections()->get()->contains(fn (Connection $connection): bool => $connection->setting(DependencyAudit::SETTING) !== null))
                     ->state(fn (Repository $record): ?int => $record->audited_at === null ? null : (int) $record->getAttribute('vulnerabilities_count'))
                     ->badge()
                     ->color(fn (?int $state): string => $state > 0 ? 'danger' : 'gray')

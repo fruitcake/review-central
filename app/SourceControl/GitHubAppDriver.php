@@ -11,6 +11,7 @@ use App\Connections\OAuthApp;
 use App\Exceptions\ConnectionFailed;
 use App\Models\Connection;
 use App\Models\Repository;
+use App\Services\DependencyAudit;
 use App\Support\SetupGuide;
 use Filament\Forms\Components\TextInput;
 use Illuminate\Support\Facades\Http;
@@ -65,6 +66,7 @@ class GitHubAppDriver extends GitHubDriver implements ConnectsWithOAuth, NeedsSe
                     .'<li>'.__('Add the repositories under <strong>Repositories</strong>. No webhook to add: the app brings its own.').'</li>'
                     .'</ol>'
                 )),
+            DependencyAudit::field(),
         ];
     }
 

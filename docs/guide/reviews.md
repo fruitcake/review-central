@@ -177,12 +177,12 @@ An assistant registers itself under a name of its own choosing, so the consent s
 
 ## Security advisories on Composer packages
 
-Under **Review defaults → Security advisories on Composer packages** a team can have the `composer.lock` on the main branch of each repository checked against Packagist's advisories every night, as `composer audit --locked` would. An advisory published today then shows up for a repository nobody pushed to. It is off until set, and has two levels:
+A source control connection can have the `composer.lock` on the main branch of each of its repositories checked against Packagist's advisories every night, as `composer audit --locked` would: **Security advisories on Composer packages**, in the connection's settings under **Source control**. It is the connection's, since its token reads the lock files and pushes the updates. An advisory published today then shows up for a repository nobody pushed to. It is off until set, and has two levels:
 
 - **Check, and list what is affected.** The repository's page lists each advisory with its package, version and severity, and the list of repositories counts them. Nothing is written to the host.
 - **Check, and open a pull request with the updates.** As above, and one pull request per repository holds the fix.
 
-**Check for advisories now**, in a repository's menu in the list and on its page, does the same at once, and tries again what came to nothing before. `php artisan review:audit-dependencies` queues the check for every repository of the teams that have it on; the scheduler runs it every night.
+**Check for advisories now**, in a repository's menu in the list and on its page, does the same at once, and tries again what came to nothing before. `php artisan review:audit-dependencies` queues the check for every repository of the connections that have it on; the scheduler runs it every night.
 
 The audits and the updates wait on a queue of their own, `security`, which one process works: they go one after another, and no review waits behind them. Horizon runs that process by itself. Without Horizon, add the queue to the worker that runs the reviews: `php artisan queue:work --queue=reviews,security,default`.
 
@@ -206,7 +206,7 @@ There is one pull request at a time, on the branch `review-central/security-upda
 | A new advisory comes in, or the lock file on the main branch changes | Built again from the main branch and pushed over the branch, so the same pull request has the new updates and no conflict. |
 | It is merged, or the main branch gets the fix another way | Nothing is affected any more. Still open, it is closed with a comment. |
 | Someone closes it without a merge | Left closed, until the lock file or the advisories change. |
-| The team turns the pull requests off, or down to checking only | Still open, it is closed at the next audit. |
+| The connection turns the pull requests off, or down to checking only | Still open, it is closed at the next audit. |
 | No version without the advisory fits `composer.json` | None is opened, and one that is open is closed. The repository's page says so, with Composer's own explanation of what holds it back. |
 
 The repository's page always says which of these it is: a pull request that is open, with its link, that no update is possible and why, or that it could not be made, such as with a token that may not push. What could not be made for a reason that is not the project's, such as a registry that did not answer, closes nothing and is tried again by the next audit. The pull request is reviewed like any other.

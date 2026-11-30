@@ -10,6 +10,7 @@ use App\Connections\SourceControlDriver;
 use App\Exceptions\ConnectionFailed;
 use App\Models\Connection;
 use App\Models\Repository;
+use App\Services\DependencyAudit;
 use App\Support\SetupGuide;
 use Filament\Forms\Components\TextInput;
 use Illuminate\Http\Client\PendingRequest;
@@ -53,6 +54,7 @@ class GitHubDriver implements ExplainsSetup, SourceControlDriver
             TextInput::make('workspace')->label(__('Owner'))->rule('regex:/^[\w.-]+$/')
                 ->helperText(__('The user or organisation from the address: github.com/<owner>. Leave it empty, with no token, for any public repository.')),
             ReadOnlyClient::field(),
+            DependencyAudit::field(),
             CommitAuthor::field(),
         ];
     }

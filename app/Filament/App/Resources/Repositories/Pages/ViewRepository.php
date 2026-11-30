@@ -112,7 +112,7 @@ class ViewRepository extends ViewRecord
             'repository' => $this->record,
             'overview' => app(RepositoryOverview::class)->forRepository($this->record, $this->period()),
             'isAdmin' => TenantRole::isAdmin(),
-            // For a team that has it audited, once the lock file was, or something came of the updates.
+            // For a connection that has it audited, once the lock file was, or something came of the updates.
             'dependencies' => DependencyAudit::mode($this->record) === null || ($this->record->audited_at === null && $this->record->security_update_status === null) ? null : [
                 'update' => SecurityUpdate::describe($this->record),
                 // By where they are: the main branch, and production where it runs another lock file.
