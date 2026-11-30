@@ -492,7 +492,7 @@ it('tells Composer the affected versions, moves the named packages, and lets eve
     // A Composer that cannot resolve an update of named packages, and for one that names none does as the case says.
     File::put("{$directory}/bin/composer", <<<SH
         #!/bin/sh
-        case "\$1" in --version) echo "Composer version 2.11.2"; exit 0 ;; esac
+        case "\$1" in --version) echo "Composer version 2.11.2"; exit 0 ;; validate) exit 0 ;; esac
         echo "composer \$*" >> "\$CALLS"
         tr -d '\\n' < composer.json >> "\$CALLS.json"; echo >> "\$CALLS.json"
         case "\$2" in
@@ -561,7 +561,7 @@ it('gives the lock file the hash of the project\'s own composer.json, also when 
     File::put("{$directory}/security-update.conflicts.json", '{"acme/child":"<1.1"}');
     File::put("{$directory}/bin/composer", <<<'SH'
         #!/bin/sh
-        case "$1" in --version) echo "Composer version 2.11.2"; exit 0 ;; esac
+        case "$1" in --version) echo "Composer version 2.11.2"; exit 0 ;; validate) exit 0 ;; esac
         echo "composer $*" >> "$CALLS"
         printf '{\n    "content-hash": "%s",\n    "packages": [{"name":"acme/child","version":"1.1.0"}]\n}\n' bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > composer.lock
         SH);
@@ -945,8 +945,9 @@ it('filters the list on advisories on the main branch, on production, or on eith
     $live = Repository::factory()->create($connection + ['slug' => 'live', 'production_commit' => str_repeat('b', 40), 'production_differs' => true]);
     $advisory($live, 'production');
 
-    // Production runs the main branch's lock file: what was kept for it is not counted.
+    // Production runs the main branch's lock file: affected on both, though the list counts it once.
     $same = Repository::factory()->create($connection + ['slug' => 'same', 'production_commit' => str_repeat('b', 40), 'production_differs' => false]);
+    $advisory($same, 'main');
     $advisory($same, 'production');
 
     $clean = Repository::factory()->create($connection + ['slug' => 'clean']);
@@ -959,14 +960,14 @@ it('filters the list on advisories on the main branch, on production, or on eith
 
     livewire(ManageRepositories::class)
         ->filterTable('advisories', 'main')
-        ->assertCanSeeTableRecords([$main])
-        ->assertCanNotSeeTableRecords([$live, $same, $clean, $off])
+        ->assertCanSeeTableRecords([$main, $same])
+        ->assertCanNotSeeTableRecords([$live, $clean, $off])
         ->filterTable('advisories', 'production')
-        ->assertCanSeeTableRecords([$live])
-        ->assertCanNotSeeTableRecords([$main, $same, $clean, $off])
+        ->assertCanSeeTableRecords([$live, $same])
+        ->assertCanNotSeeTableRecords([$main, $clean, $off])
         ->filterTable('advisories', 'any')
-        ->assertCanSeeTableRecords([$main, $live])
-        ->assertCanNotSeeTableRecords([$same, $clean, $off]);
+        ->assertCanSeeTableRecords([$main, $live, $same])
+        ->assertCanNotSeeTableRecords([$clean, $off]);
 });
 
 it('says the pull request in a word in the list, and warns when only production is still affected', function () {

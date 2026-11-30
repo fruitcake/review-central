@@ -245,7 +245,7 @@ class RepositoryResource extends Resource
                 TextColumn::make('cost_this_month')->label(__('Cost this month'))->state(fn (Repository $record): string => Currency::show($record->getAttribute('cost_this_month'))),
             ])
             ->filters([
-                // What the Advisories column counts, so a row it shows nothing for is not found either.
+                // Only where the Advisories column says something: not a repository whose connection has the audit off.
                 SelectFilter::make('advisories')
                     ->label(__('Open advisories'))
                     ->visible(fn (): bool => self::auditedConnections() !== [])
@@ -294,7 +294,8 @@ class RepositoryResource extends Resource
 
     /**
      * The repositories with an advisory on the main branch, on what production
-     * runs where that is told apart, or on either: the ones the list counts them for.
+     * runs, or on either. Production that runs the main branch's lock file is as
+     * affected as one with its own: the list only does not count it twice.
      *
      * @param  Builder<Repository>  $query
      * @return Builder<Repository>
@@ -309,7 +310,6 @@ class RepositoryResource extends Resource
                     ->whereHas('vulnerabilities', fn (Builder $on) => $on->where('target', RepositoryVulnerability::MAIN))))
                 ->when($production, fn (Builder $found) => $found->orWhere(fn (Builder $repository) => $repository
                     ->whereNotNull('production_commit')
-                    ->where(fn (Builder $differs) => $differs->whereNull('production_differs')->orWhere('production_differs', true))
                     ->whereHas('vulnerabilities', fn (Builder $on) => $on->where('target', RepositoryVulnerability::PRODUCTION)))));
     }
 
