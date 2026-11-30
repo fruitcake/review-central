@@ -224,7 +224,7 @@ class RepositoryResource extends Resource
                     ->color(fn (?int $state): string => $state > 0 ? 'danger' : 'gray')
                     // What production runs counts apart, unless it is known to run the main branch's lock file.
                     ->description(fn (Repository $record): ?string => collect([
-                        $record->listsProduction() ? __(':count on production', ['count' => (int) $record->getAttribute('live_vulnerabilities_count')]) : null,
+                        self::onProduction($record, (int) $record->getAttribute('live_vulnerabilities_count')),
                         SecurityUpdate::label($record),
                     ])->filter()->implode(' · ') ?: null)
                     ->placeholder('—'),
@@ -248,6 +248,23 @@ class RepositoryResource extends Resource
                         ->modalDescription(__('Nothing is reviewed on it any more, and it leaves this list. Its reviews, questions and pull requests are kept, and adding it again brings it back with them.')),
                 ]),
             ]);
+    }
+
+    /**
+     * What the list says of production beside the main branch's count: how many
+     * advisories affect it, where that is told apart. A commit whose lock file
+     * could not be read, and for which nothing was found before, has no count:
+     * none found is not the same as none there.
+     */
+    protected static function onProduction(Repository $repository, int $found): ?string
+    {
+        if (! $repository->listsProduction()) {
+            return null;
+        }
+
+        return $repository->production_differs === null && $found === 0
+            ? __('production not read')
+            : __(':count on production', ['count' => $found]);
     }
 
     public static function getPages(): array

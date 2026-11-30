@@ -51,6 +51,12 @@ return new class extends Migration
             $table->string('security_update_key', 64)->nullable();
             $table->timestamp('security_update_at')->nullable();
         });
+
+        Schema::table('review_settings', function (Blueprint $table) {
+            // Off, check or fix: whether the lock files are audited every day, and
+            // whether a pull request with the updates is opened.
+            $table->string('security_updates', 8)->nullable();
+        });
     }
 
     public function down(): void
@@ -59,6 +65,10 @@ return new class extends Migration
 
         Schema::table('repositories', function (Blueprint $table) {
             $table->dropColumn(['audited_at', 'production_environment', 'production_commit', 'production_deployed_at', 'production_differs', 'security_update_status', 'security_update_pull_request', 'security_update_note', 'security_update_key', 'security_update_at']);
+        });
+
+        Schema::table('review_settings', function (Blueprint $table) {
+            $table->dropColumn('security_updates');
         });
     }
 };

@@ -19,10 +19,12 @@ use Filament\Facades\Filament;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Client\Request;
 use Illuminate\Http\Client\RequestException;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Schema;
 
 use function Pest\Livewire\livewire;
 
@@ -741,6 +743,48 @@ it('audits now from the repository\'s page, and tries again what was impossible 
         ->assertNotified('1 advisory affects this repository');
 
     Queue::assertPushed(RunSecurityUpdate::class);
+});
+
+it('says in the list how many advisories production has, and that it was not read rather than none', function (?bool $differs, int $found, ?string $said) {
+    $this->repository->forceFill(['audited_at' => now(), 'production_commit' => str_repeat('b', 40), 'production_differs' => $differs])->save();
+
+    for ($number = 0; $number < $found; $number++) {
+        $this->repository->vulnerabilities()->create(['target' => 'production', 'package' => 'acme/http', 'version' => '2.4.4', 'advisory_id' => "PKSA-{$number}", 'title' => 'Old', 'affected_versions' => '<2.4.5']);
+    }
+
+    ($this->actingAsAdmin)();
+    $list = livewire(ManageRepositories::class)->assertOk();
+
+    foreach (['2 on production', '0 on production', 'production not read'] as $text) {
+        $text === $said ? $list->assertSee($text) : $list->assertDontSee($text);
+    }
+})->with([
+    'another lock file' => [true, 2, '2 on production'],
+    'another lock file, nothing found' => [true, 0, '0 on production'],
+    // Kept from the last time this commit could be read.
+    'not read, with what was found before' => [null, 2, '2 on production'],
+    'not read, and nothing known' => [null, 0, 'production not read'],
+    'the same lock file as the main branch' => [false, 2, null],
+]);
+
+it('takes what a team had set to its source control connections', function () {
+    $migration = require database_path('migrations/2026_11_30_140000_move_security_updates_to_connections.php');
+    $migration->down();
+
+    ($this->mode)(null);
+    $own = Connection::factory()->create(['tenant_id' => $this->repository->tenant_id, 'settings' => ['workspace' => 'acme', 'security_updates' => 'check']]);
+    $llm = Connection::factory()->anthropic()->create(['tenant_id' => $this->repository->tenant_id]);
+    $elsewhere = Connection::factory()->create();
+    DB::table('review_settings')->insert(['tenant_id' => $this->repository->tenant_id, 'security_updates' => 'fix']);
+
+    $migration->up();
+
+    expect($this->repository->integration->fresh()->settings)->toBe(['workspace' => 'acme', 'security_updates' => 'fix'])
+        // One that chose for itself keeps its choice, and no other kind or team gets one.
+        ->and($own->fresh()->setting('security_updates'))->toBe('check')
+        ->and($llm->fresh()->setting('security_updates'))->toBeNull()
+        ->and($elsewhere->fresh()->setting('security_updates'))->toBeNull()
+        ->and(Schema::hasColumn('review_settings', 'security_updates'))->toBeFalse();
 });
 
 it('audits now from the list of repositories too', function () {
