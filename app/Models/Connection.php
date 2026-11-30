@@ -28,6 +28,8 @@ use Illuminate\Database\Eloquent\SoftDeletes;
  * @property string|null $webhook_key
  * @property string|null $webhook_secret
  * @property CarbonInterface|null $webhook_received_at
+ * @property CarbonInterface|null $security_digest_at When a notification connection last posted the security overview
+ * @property array<string, array{repository: int, package: string, advisory: string, title: string, main: bool, production: bool}>|null $security_digest_known The advisories that overview found
  * @property CarbonInterface|null $deleted_at
  */
 class Connection extends Model
@@ -55,6 +57,8 @@ class Connection extends Model
             'settings' => 'array',
             'webhook_secret' => 'encrypted',
             'webhook_received_at' => 'datetime',
+            'security_digest_at' => 'datetime',
+            'security_digest_known' => 'array',
         ];
     }
 

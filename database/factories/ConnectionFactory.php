@@ -63,6 +63,20 @@ class ConnectionFactory extends Factory
         ]);
     }
 
+    /**
+     * A Slack channel the team's app posts the security overview in.
+     */
+    public function slack(): static
+    {
+        return $this->state([
+            'kind' => ConnectionKind::Notifications,
+            'driver' => 'slack',
+            'name' => 'Slack',
+            'credentials' => ['bot_token' => 'xoxb-1-2-secret'],
+            'settings' => ['channel' => '#security', 'security_digest' => true],
+        ]);
+    }
+
     public function jira(): static
     {
         return $this->state([

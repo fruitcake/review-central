@@ -1,12 +1,16 @@
 <?php
 
-use App\Filament\App\Pages\ReviewDefaults;
+use App\Chat\SlackDriver;
+use App\Enums\ConnectionKind;
+use App\Filament\App\Resources\Notifications\Pages\ManageNotifications;
 use App\Models\Connection;
 use App\Models\Repository;
 use App\Models\Tenant;
 use App\Models\User;
 use App\Runners\Security\SecurityUpdate;
 use App\Services\DependencyAudit;
+use App\Services\SecurityDigest;
+use Filament\Actions\Testing\TestAction;
 use Filament\Facades\Filament;
 use Filament\Notifications\Notification;
 use Illuminate\Http\Client\Request;
@@ -14,10 +18,11 @@ use Illuminate\Support\Facades\Http;
 
 use function Pest\Livewire\livewire;
 
-const SLACK_API = 'https://slack.com/api/chat.postMessage';
+const SLACK_API = SlackDriver::POST_MESSAGE;
 
 beforeEach(function () {
-    $this->tenant = Tenant::factory()->create(['name' => 'Acme', 'slug' => 'acme', 'timezone' => 'Europe/Amsterdam', 'slack_enabled' => true, 'slack_bot_token' => 'xoxb-1-2-secret', 'slack_channel' => '#security']);
+    $this->tenant = Tenant::factory()->create(['name' => 'Acme', 'slug' => 'acme', 'timezone' => 'Europe/Amsterdam']);
+    $this->slack = Connection::factory()->slack()->create(['tenant_id' => $this->tenant->id]);
     $connection = Connection::factory()->create(['tenant_id' => $this->tenant->id, 'settings' => ['workspace' => 'acme', 'security_updates' => DependencyAudit::CHECK]]);
     $this->repository = Repository::factory()->create(['tenant_id' => $this->tenant->id, 'connection_id' => $connection->id, 'workspace' => 'acme', 'slug' => 'shop', 'audited_at' => '2026-12-01 04:10:00']);
 
@@ -42,7 +47,7 @@ it('posts the new advisories at nine in the team\'s time zone', function () {
 
     expect(($this->posted)())->toHaveCount(1)
         ->and(($this->posted)()[0])->toContain('Affected now', 'acme/http: Header injection', 'acme/shop', 'Open advisories: 1 in 1 repositories (1 high)');
-    expect($this->tenant->fresh()->security_digest_known)->toHaveKey("{$this->repository->id}|acme/http|PKSA-1");
+    expect($this->slack->fresh()->security_digest_known)->toHaveKey("{$this->repository->id}|acme/http|PKSA-1");
 });
 
 it('does not post before nine, nor twice on a day', function () {
@@ -91,13 +96,13 @@ it('posts nothing on a morning with nothing new, resolved or wrong, and counts i
     $this->artisan('review:send-security-digests')->assertSuccessful();
 
     Http::assertSentCount(1);
-    expect($this->tenant->fresh()->security_digest_at->toDateTimeString())->toBe('2026-12-01 08:05:00');
+    expect($this->slack->fresh()->security_digest_at->toDateTimeString())->toBe('2026-12-01 08:05:00');
 });
 
 it('posts a pull request with the updates that failed and an audit that stopped, with nothing new', function () {
     Http::preventStrayRequests();
     Http::fake([SLACK_API => Http::response(['ok' => true])]);
-    $this->tenant->update(['security_digest_known' => []]);
+    $this->slack->update(['security_digest_known' => []]);
     $this->repository->update(['security_update_status' => SecurityUpdate::FAILED, 'security_update_note' => 'The host refused the push.']);
     $stale = Repository::factory()->create(['tenant_id' => $this->tenant->id, 'connection_id' => $this->repository->connection_id, 'workspace' => 'acme', 'slug' => 'blog', 'audited_at' => '2026-11-27 04:10:00']);
     $this->travelTo('2026-12-01 08:05:00');
@@ -130,7 +135,7 @@ it('does not call a production advisory resolved while production\'s lock file c
     expect(($this->posted)()[1])
         ->not->toContain('Resolved since the last overview')
         ->toContain("|acme/shop> · on the main branch; production's lock file could not be read");
-    expect($this->tenant->fresh()->security_digest_known)->toHaveKey("{$this->repository->id}|acme/http|PKSA-1");
+    expect($this->slack->fresh()->security_digest_known)->toHaveKey("{$this->repository->id}|acme/http|PKSA-1");
 
     $this->repository->update(['production_differs' => false]);
     $this->travelTo('2026-12-02 08:05:00');
@@ -160,7 +165,7 @@ it('remembers that production had an advisory while it stays on the main branch 
     $this->artisan('review:send-security-digests');
 
     expect(collect(($this->posted)())->last())->not->toContain('Resolved since the last overview');
-    expect($this->tenant->fresh()->security_digest_known)->toHaveKey("{$this->repository->id}|acme/http|PKSA-1");
+    expect($this->slack->fresh()->security_digest_known)->toHaveKey("{$this->repository->id}|acme/http|PKSA-1");
 });
 
 it('keeps the header within Slack\'s 150 characters for a long team name', function () {
@@ -175,10 +180,10 @@ it('keeps the header within Slack\'s 150 characters for a long team name', funct
     Http::assertSent(fn (Request $request): bool => mb_strlen($request['blocks'][0]['text']['text']) <= 150);
 });
 
-it('posts nothing for a team that turned Slack off', function () {
+it('posts nothing in a channel that has the overview off', function () {
     Http::preventStrayRequests();
     Http::fake([SLACK_API => Http::response(['ok' => true])]);
-    $this->tenant->update(['slack_enabled' => false]);
+    $this->slack->update(['settings' => ['channel' => '#security', 'security_digest' => false]]);
     ($this->advisory)('PKSA-1', 'Header injection');
     $this->travelTo('2026-12-01 08:05:00');
 
@@ -209,7 +214,7 @@ it('remembers nothing when Slack refuses the overview, so the next hour tries ag
 
     $this->artisan('review:send-security-digests')->assertSuccessful();
 
-    expect($this->tenant->fresh())->security_digest_at->toBeNull()->security_digest_known->toBeNull();
+    expect($this->slack->fresh())->security_digest_at->toBeNull()->security_digest_known->toBeNull();
 
     $this->travelTo('2026-12-01 09:05:00');
     $this->artisan('review:send-security-digests');
@@ -230,10 +235,10 @@ it('shows an advisory\'s title as text, not as Slack markup', function () {
         ->not->toContain('<!channel>');
 });
 
-it('writes the overview in the team\'s language', function () {
+it('writes the overview in the channel\'s language', function () {
     Http::preventStrayRequests();
     Http::fake([SLACK_API => Http::response(['ok' => true])]);
-    $this->tenant->update(['slack_language' => 'nl']);
+    $this->slack->update(['settings' => ['channel' => '#security', 'language' => 'nl']]);
     ($this->advisory)('PKSA-1', 'Header injection');
     $this->travelTo('2026-12-01 08:05:00');
 
@@ -243,7 +248,22 @@ it('writes the overview in the team\'s language', function () {
     expect(app()->getLocale())->toBe('en');
 });
 
-describe('the review defaults page', function () {
+it('tells each channel what changed since its own last overview', function () {
+    Http::preventStrayRequests();
+    Http::fake([SLACK_API => Http::response(['ok' => true])]);
+    ($this->advisory)('PKSA-1', 'Header injection');
+    $this->travelTo('2026-11-30 08:05:00');
+    $this->artisan('review:send-security-digests');
+    Connection::factory()->slack()->create(['tenant_id' => $this->tenant->id, 'settings' => ['channel' => 'C0123456789']]);
+    $this->travelTo('2026-12-01 08:05:00');
+
+    $this->artisan('review:send-security-digests')->assertSuccessful();
+
+    Http::assertSentCount(2);
+    Http::assertSent(fn (Request $request): bool => $request['channel'] === 'C0123456789' && str_contains(json_encode($request['blocks']), 'Affected now'));
+});
+
+describe('the notifications page', function () {
     beforeEach(function () {
         $this->user = User::factory()->create();
         $this->user->tenants()->attach($this->tenant, ['role' => 'admin']);
@@ -254,47 +274,64 @@ describe('the review defaults page', function () {
         Filament::bootCurrentPanel();
     });
 
-    it('saves Slack on, with its token, channel and language', function () {
-        $this->tenant->update(['slack_enabled' => false, 'slack_bot_token' => null, 'slack_channel' => null]);
+    it('adds a Slack channel with its token, channel and language, the overview on', function () {
+        $this->slack->forceDelete();
 
-        livewire(ReviewDefaults::class)
-            ->fillForm(['slack_enabled' => true, 'slack_bot_token' => 'xoxb-9-8-other', 'slack_channel' => 'C0123456789', 'slack_language' => 'nl'])
-            ->call('save')
+        livewire(ManageNotifications::class)
+            ->callAction('create', [
+                'kind' => ConnectionKind::Notifications->value,
+                'driver' => 'slack',
+                'name' => 'Security channel',
+                'credentials' => ['bot_token' => 'xoxb-9-8-other'],
+                'settings' => ['channel' => 'C0123456789', 'language' => 'nl'],
+            ])
             ->assertHasNoFormErrors();
 
-        expect($this->tenant->fresh())
-            ->slack_enabled->toBeTrue()
-            ->slack_bot_token->toBe('xoxb-9-8-other')
-            ->slack_channel->toBe('C0123456789')
-            ->slack_language->toBe('nl');
+        $connection = Connection::query()->where('kind', ConnectionKind::Notifications)->sole();
+
+        expect($connection)
+            ->tenant_id->toBe($this->tenant->id)
+            ->kind->toBe(ConnectionKind::Notifications)
+            ->and($connection->credential('bot_token'))->toBe('xoxb-9-8-other')
+            ->and($connection->getRawOriginal('credentials'))->not->toContain('xoxb-9-8-other')
+            ->and($connection->setting('channel'))->toBe('C0123456789')
+            ->and(SecurityDigest::wanted($connection))->toBeTrue();
     });
 
-    it('asks for a token and a channel when Slack is turned on', function () {
-        $this->tenant->update(['slack_enabled' => false, 'slack_bot_token' => null, 'slack_channel' => null]);
+    it('asks for a token and a channel, and rejects a token that is not a bot token', function () {
+        $this->slack->forceDelete();
 
-        livewire(ReviewDefaults::class)
-            ->fillForm(['slack_enabled' => true, 'slack_bot_token' => '', 'slack_channel' => ''])
-            ->call('save')
-            ->assertHasFormErrors(['slack_bot_token' => 'required', 'slack_channel' => 'required']);
+        livewire(ManageNotifications::class)
+            ->callAction('create', ['kind' => ConnectionKind::Notifications->value, 'driver' => 'slack', 'name' => 'Slack', 'credentials' => ['bot_token' => ''], 'settings' => ['channel' => '']])
+            ->assertHasFormErrors(['credentials.bot_token' => 'required', 'settings.channel' => 'required']);
 
-        expect($this->tenant->fresh()->slack_enabled)->toBeFalse();
+        livewire(ManageNotifications::class)
+            ->callAction('create', ['kind' => ConnectionKind::Notifications->value, 'driver' => 'slack', 'name' => 'Slack', 'credentials' => ['bot_token' => 'xoxp-1-2-user'], 'settings' => ['channel' => '#security']])
+            ->assertHasFormErrors(['credentials.bot_token' => 'regex']);
+
+        expect(Connection::query()->where('kind', ConnectionKind::Notifications)->exists())->toBeFalse();
     });
 
-    it('rejects a token that is not a bot token', function () {
-        livewire(ReviewDefaults::class)
-            ->fillForm(['slack_bot_token' => 'xoxp-1-2-user'])
-            ->call('save')
-            ->assertHasFormErrors(['slack_bot_token' => 'regex']);
+    it('tests the bot token with Slack', function () {
+        Http::preventStrayRequests();
+        Http::fake([SlackDriver::AUTH_TEST => Http::response(['ok' => false, 'error' => 'invalid_auth'])]);
 
-        expect($this->tenant->fresh()->slack_bot_token)->toBe('xoxb-1-2-secret');
+        livewire(ManageNotifications::class)
+            ->callAction(TestAction::make('test')->table($this->slack))
+            ->assertNotified(Notification::make()->title('The connection failed')
+                ->body('Slack does not take the bot token. Copy it again from the app\'s OAuth & Permissions page; it starts with xoxb-.')->danger());
+
+        Http::assertSent(fn (Request $request): bool => $request->hasHeader('Authorization', 'Bearer xoxb-1-2-secret') && $request->body() === '');
     });
 
     it('posts the overview on request in the chosen channel, also with nothing to tell', function () {
         Http::preventStrayRequests();
         Http::fake([SLACK_API => Http::response(['ok' => true])]);
-        $this->tenant->update(['security_digest_known' => []]);
+        $this->slack->update(['security_digest_known' => []]);
 
-        livewire(ReviewDefaults::class)->call('sendSecurityDigest')->assertNotified('The overview was posted');
+        livewire(ManageNotifications::class)
+            ->callAction(TestAction::make('sendSecurityDigest')->table($this->slack))
+            ->assertNotified('The overview was posted');
 
         Http::assertSent(fn (Request $request): bool => $request->hasHeader('Authorization', 'Bearer xoxb-1-2-secret')
             && $request['channel'] === 'security'
@@ -305,10 +342,11 @@ describe('the review defaults page', function () {
         Http::preventStrayRequests();
         Http::fake([SLACK_API => Http::response(['ok' => false, 'error' => 'not_in_channel'])]);
 
-        livewire(ReviewDefaults::class)->call('sendSecurityDigest')
-            ->assertNotified(Notification::make()->title('Slack did not take the overview')
+        livewire(ManageNotifications::class)
+            ->callAction(TestAction::make('sendSecurityDigest')->table($this->slack))
+            ->assertNotified(Notification::make()->title('The overview was not taken')
                 ->body('The app is not in the channel. In Slack, open the channel and type /invite @ followed by the app\'s name.')->danger()->persistent());
 
-        expect($this->tenant->fresh()->security_digest_at)->toBeNull();
+        expect($this->slack->fresh()->security_digest_at)->toBeNull();
     });
 });
