@@ -186,6 +186,9 @@
     .rc-activity a > span:last-child { display: flex; flex-direction: column; gap: 2px; }
     .rc-activity .rc-muted { font-size: 12px; font-weight: 400; }
     .rc-update { display: flex; flex-direction: column; gap: 6px; border-bottom: 1px solid var(--rc-border); font-size: 14px; }
+    .rc-filters { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 24px; border-bottom: 1px solid var(--rc-border); }
+    .rc-filters button { cursor: pointer; }
+    .rc-filters button[aria-pressed="true"] { outline: 2px solid var(--rc-ink); outline-offset: 1px; }
     .rc-update-note { font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
     .rc-column { display: flex; flex-direction: column; gap: 16px; }

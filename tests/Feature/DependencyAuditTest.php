@@ -652,6 +652,31 @@ it('shows what production runs apart on the page, and what only waits for a depl
         ->assertSee('Production runs the same lock file as the main branch.');
 });
 
+it('lists the worst first on the page, counts each severity and narrows to the one that is picked', function () {
+    foreach (['Quiet one' => 'low', 'Unrated one' => null, 'Worst one' => 'critical', 'Bad one' => 'high'] as $title => $severity) {
+        $this->repository->vulnerabilities()->create(['package' => 'acme/http', 'version' => '2.4.4', 'advisory_id' => $title, 'title' => $title, 'severity' => $severity, 'affected_versions' => '<2.4.5']);
+    }
+
+    $this->repository->forceFill(['audited_at' => now()])->save();
+    ($this->actingAsAdmin)();
+
+    livewire(ViewRepository::class, ['record' => $this->repository->id])
+        // One that names no severity is not called low.
+        ->assertSeeInOrder(['All 4', 'Critical 1', 'High 1', 'Low 1', 'Unknown 1', 'Worst one', 'Bad one', 'Quiet one', 'Unrated one'])
+        ->set('severity', 'high')
+        ->assertSee('Bad one')
+        ->assertDontSee('Worst one')
+        ->assertDontSee('Unrated one')
+        // The counts stay those of all of them.
+        ->assertSee('Critical 1')
+        ->set('severity', 'medium')
+        ->assertSee('None of this severity.')
+        // Anything else is no severity, and shows them all.
+        ->set('severity', 'nonsense')
+        ->assertSee('Worst one')
+        ->assertSee('Quiet one');
+});
+
 it('says nothing about packages on the page of a repository that was never audited', function () {
     ($this->actingAsAdmin)();
     ($this->mode)(null);
