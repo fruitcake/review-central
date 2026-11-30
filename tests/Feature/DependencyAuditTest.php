@@ -13,12 +13,14 @@ use App\Runners\Container\Sandboxes;
 use App\Runners\Runners;
 use App\Runners\Security\SecurityUpdate;
 use App\Services\DependencyAudit;
+use App\Services\PlatformSettings;
 use App\SourceControl\BitbucketDriver;
 use Filament\Actions\Testing\TestAction;
 use Filament\Facades\Filament;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Client\Request;
 use Illuminate\Http\Client\RequestException;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
@@ -78,10 +80,10 @@ beforeEach(function () {
      * Fakes git, the copy of the clone and Docker. The clone has the vulnerable
      * lock file, and Composer leaves what it is given here in the sandbox.
      */
-    $this->composer = function (?string $lock, int $exit = 0, string $said = "Updating dependencies\n", bool $pushRefused = false): ArrayObject {
+    $this->composer = function (?string $lock, int $exit = 0, string $said = "Updating dependencies\n", bool $pushRefused = false, ?string $result = null): ArrayObject {
         $steps = new ArrayObject;
 
-        Process::fake(function ($process) use ($steps, $lock, $exit, $said, $pushRefused) {
+        Process::fake(function ($process) use ($steps, $lock, $exit, $said, $pushRefused, $result) {
             $command = (array) $process->command;
             $steps[] = $command;
 
@@ -110,7 +112,14 @@ beforeEach(function () {
             if ($command[1] === 'run') {
                 $steps['environment'] = $process->environment;
                 $work = explode(':', $command[array_search('--volume', $command, true) + 1])[0];
+                $steps['conflicts'] = json_decode((string) File::get("{$work}/security-update.conflicts.json"), true);
                 File::put("{$work}/security-update.log", $said);
+                // The script's own word for how its last try ended.
+                File::put("{$work}/security-update.result", $result ?? match (true) {
+                    $lock !== null && $exit === 0 => 'resolved',
+                    str_contains($said, 'Your requirements could not be resolved') => 'unresolvable',
+                    default => 'failed',
+                });
 
                 if ($lock !== null) {
                     File::put("{$work}/security-update.lock", $lock);
@@ -372,6 +381,8 @@ it('opens one pull request with the lock file Composer wrote, pushed from a clon
         ->and(implode(' ', $container))->toContain('sh .review/skill/security-update.sh')
         // Named, so nothing else moves: not a package that follows a branch either.
         ->and($steps['environment']['SECURITY_UPDATE_PACKAGES'])->toBe('acme/http')
+        // And told which versions are affected, so it keeps none of them whether it knows the advisory or not.
+        ->and($steps['conflicts'])->toBe(['acme/http' => '>=2,<2.4.5'])
         ->and(array_slice($push, -4))->toBe(['push', '--force', 'origin', 'HEAD:refs/heads/review-central/security-updates'])
         ->and($steps['pushed'])->toBe($this->updated)
         ->and(File::exists(storage_path("framework/testing/review-work/{$this->repository->id}-security-update")))->toBeFalse();
@@ -422,67 +433,111 @@ it('says so in the pull request when a package moved to another commit of the sa
         && str_contains($request['description'], '| `acme/guidelines` | dev-main (1111111) | dev-main (2222222) |'));
 });
 
-it('names no package to Composer that does not read as one', function () {
-    $this->vulnerable = ($this->lock)(['acme/http' => '2.4.4', 'acme/log' => '1.1.0']);
-    $this->advisory = ['packageName' => '--working-dir=/etc'] + $this->advisory;
+it('hands Composer no package or constraint that does not read as one', function () {
     ($this->hosts)($this->vulnerable);
     $steps = ($this->composer)($this->updated);
 
     $update = new class(app(DependencyAudit::class), app(Checkout::class), app(Sandbox::class), app(Sandboxes::class), app(Runners::class)) extends SecurityUpdate
     {
-        public function names(Repository $repository, string $directory, array $packages): void
+        public function hand(Repository $repository, string $directory, array $found): void
         {
             $said = '';
             File::ensureDirectoryExists("{$directory}/clone");
-            $this->update($repository, "{$directory}/clone", "{$directory}/work", $packages, $said);
+            $this->update($repository, "{$directory}/clone", "{$directory}/work", $found, $said);
         }
     };
 
-    $update->names($this->repository, storage_path('framework/testing/review-work/names'), ['acme/http', '--working-dir=/etc', 'acme/http', 'Acme/Upper', 'acme/log; rm -rf /', 42]);
+    $update->hand($this->repository, storage_path('framework/testing/review-work/names'), [
+        ['package' => 'acme/http', 'affected_versions' => '>=2,<2.4.5'],
+        // A second advisory on the same package: either range is one to stay out of.
+        ['package' => 'acme/http', 'affected_versions' => '<1.9.1'],
+        ['package' => '--working-dir=/etc', 'affected_versions' => '<1.0'],
+        ['package' => 'Acme/Upper', 'affected_versions' => '<1.0'],
+        ['package' => 'acme/log; rm -rf /', 'affected_versions' => '<1.0'],
+        ['package' => 'acme/quoted', 'affected_versions' => '<1.0"; rm -rf /'],
+        ['package' => 42, 'affected_versions' => '<1.0'],
+    ]);
 
-    expect($steps['environment']['SECURITY_UPDATE_PACKAGES'])->toBe('acme/http');
+    expect($steps['environment']['SECURITY_UPDATE_PACKAGES'])->toBe('acme/http')
+        ->and($steps['conflicts'])->toBe(['acme/http' => '>=2,<2.4.5 || <1.9.1']);
 });
 
-it('lets every package move as far as it must when the named ones alone cannot, as a parent that holds one back', function (bool $secondWorks, int $exit, bool $lock) {
+it('tries again rather than calling it impossible when the last try failed for a reason that is not the project\'s', function () {
+    ($this->hosts)($this->vulnerable, [['id' => 27]]);
+    $this->repository->forceFill(['security_update_status' => SecurityUpdate::QUEUED, 'security_update_pull_request' => 27])->save();
+    // The first try found no way out; the second never got to try: the registry did not answer.
+    ($this->composer)(null, 1, "Your requirements could not be resolved to an installable set of packages.\n  Problem 1\n\nTrying again.\ncurl error 6 while downloading https://repo.packagist.org/packages.json\n", result: 'failed');
+
+    app(SecurityUpdate::class)->run($this->repository);
+    $this->repository->refresh();
+
+    expect($this->repository->security_update_status)->toBe(SecurityUpdate::FAILED)
+        ->and($this->repository->security_update_pull_request)->toBe(27);
+
+    Http::assertNotSent(fn (Request $request): bool => str_contains($request->url(), '/decline'));
+
+    // Not left as it is by the next audit, as what is impossible would be.
+    Queue::fake([RunSecurityUpdate::class]);
+    app(SecurityUpdate::class)->after($this->repository, app(DependencyAudit::class)->audit($this->repository));
+    Queue::assertPushed(RunSecurityUpdate::class);
+});
+
+it('tells Composer the affected versions, moves the named packages, and lets every package move when those alone cannot', function (string $second, int $exit, string $result, int $calls) {
     $directory = storage_path('framework/testing/review-work/script');
     File::ensureDirectoryExists("{$directory}/bin");
-    File::put("{$directory}/composer.json", '{}');
+    File::put("{$directory}/composer.json", '{"require":{"acme/parent":"^1.0"},"conflict":{"acme/child":"<0.5","acme/other":"<1.0"}}');
     File::put("{$directory}/composer.lock", '{"packages":[]}');
-    // A Composer that cannot resolve an update of named packages, and writes a lock file for one that names none.
+    File::put("{$directory}/security-update.conflicts.json", '{"acme/child":">=1.0,<1.1","acme/new":"<2.0"}');
+    // A Composer that cannot resolve an update of named packages, and for one that names none does as the case says.
     File::put("{$directory}/bin/composer", <<<SH
         #!/bin/sh
         case "\$1" in --version) echo "Composer version 2.11.2"; exit 0 ;; esac
         echo "composer \$*" >> "\$CALLS"
+        tr -d '\\n' < composer.json >> "\$CALLS.json"; echo >> "\$CALLS.json"
         case "\$2" in
           acme/*) echo "Your requirements could not be resolved to an installable set of packages."; exit 2 ;;
+          --lock) exit 0 ;;
         esac
-        [ "{$secondWorks}" = "1" ] || { echo "Your requirements could not be resolved to an installable set of packages."; echo "  Problem 1: second try"; exit 2; }
-        echo '{"packages":[{"name":"acme/parent","version":"1.1.0"}]}' > composer.lock
+        case "{$second}" in
+          resolves) echo '{"packages":[{"name":"acme/parent","version":"1.1.0"}]}' > composer.lock ;;
+          unresolvable) echo "Your requirements could not be resolved to an installable set of packages."; echo "  Problem 1: second try"; exit 2 ;;
+          offline) echo "curl error 6 while downloading https://repo.packagist.org/packages.json"; exit 1 ;;
+        esac
         SH);
     chmod("{$directory}/bin/composer", 0755);
 
-    $result = Process::path($directory)->env([
+    $run = Process::path($directory)->env([
         'PATH' => "{$directory}/bin:".getenv('PATH'), 'HOME' => "{$directory}/home", 'CALLS' => "{$directory}/calls",
         'SECURITY_UPDATE_PACKAGES' => 'acme/child --working-dir=/etc',
     ])->run('mkdir -p "$HOME" && sh '.escapeshellarg(resource_path('review/skill/security-update.sh')));
 
-    $calls = explode("\n", trim((string) File::get("{$directory}/calls")));
+    $made = explode("\n", trim((string) File::get("{$directory}/calls")));
+    $seen = array_map(fn (string $json): array => json_decode($json, true), explode("\n", trim((string) File::get("{$directory}/calls.json"))));
 
-    expect($result->exitCode())->toBe($exit)
+    expect($run->exitCode())->toBe($exit)
+        ->and(trim((string) File::get("{$directory}/security-update.result")))->toBe($result)
+        ->and($made)->toHaveCount($calls)
         // First the affected package by name and nothing that does not read as one, then no name at all.
-        ->and($calls)->toHaveCount(2)
-        ->and($calls[0])->toStartWith('composer update acme/child --with-all-dependencies --minimal-changes')
-        ->and($calls[1])->toStartWith('composer update --minimal-changes')
-        ->and(File::exists("{$directory}/security-update.lock"))->toBe($lock)
+        ->and($made[0])->toStartWith('composer update acme/child --with-all-dependencies --minimal-changes')
+        ->and($made[1])->toStartWith('composer update --minimal-changes')
+        // Both with the affected versions as conflicts, beside the project's own.
+        ->and($seen[0]['conflict'])->toBe(['acme/child' => '<0.5 || >=1.0,<1.1', 'acme/other' => '<1.0', 'acme/new' => '<2.0'])
+        ->and($seen[1]['conflict'])->toBe($seen[0]['conflict'])
+        // And composer.json is the project's own again afterwards.
+        ->and(json_decode((string) File::get("{$directory}/composer.json"), true)['conflict'])->toBe(['acme/child' => '<0.5', 'acme/other' => '<1.0'])
+        ->and(File::exists("{$directory}/security-update.lock"))->toBe($result === 'resolved')
         ->and(File::get("{$directory}/security-update.log"))->toContain('Trying again with every package free to move');
 
-    if (! $secondWorks) {
-        // What the worker reads as the reason is the last try's, and the lock file is as it was.
-        expect(File::get("{$directory}/composer.lock"))->toBe('{"packages":[]}');
+    if ($result === 'resolved') {
+        // The lock file's hash is written again for the project's own composer.json.
+        expect($made[2])->toStartWith('composer update --lock')
+            ->and($seen[2]['conflict'])->toBe(['acme/child' => '<0.5', 'acme/other' => '<1.0']);
     }
 })->with([
-    'the second try finds a way' => [true, 0, true],
-    'neither does' => [false, 2, false],
+    'the second try finds a way' => ['resolves', 0, 'resolved', 3],
+    'neither does' => ['unresolvable', 2, 'unresolvable', 2],
+    // Not called unresolvable for what the first try said.
+    'the second try never got to try' => ['offline', 1, 'failed', 2],
 ]);
 
 it('gives the last try\'s reason when no update fits', function () {
@@ -867,6 +922,26 @@ it('takes what a team had set to its source control connections', function () {
         ->and($llm->fresh()->setting('security_updates'))->toBeNull()
         ->and($elsewhere->fresh()->setting('security_updates'))->toBeNull()
         ->and(Schema::hasColumn('review_settings', 'security_updates'))->toBeFalse();
+});
+
+it('reads what the followed repositories published again when a person asks for a check now', function () {
+    Queue::fake([RunSecurityUpdate::class]);
+    app(PlatformSettings::class)->save([PlatformSettings::ADVISORY_REPOSITORIES => 'acme/http']);
+    // What was kept from the night's audit has nothing; since then the repository published one.
+    Cache::put('review.advisories.acme/http', [], 3600);
+    ($this->hosts)(($this->lock)(['acme/http' => '2.4.5']), first: [
+        'api.github.com/repos/acme/http/security-advisories*' => Http::response([[
+            'ghsa_id' => 'GHSA-aaaa-bbbb-cccc', 'summary' => 'Published an hour ago', 'severity' => 'high', 'withdrawn_at' => null,
+            'vulnerabilities' => [['package' => ['ecosystem' => 'composer', 'name' => 'acme/http'], 'vulnerable_version_range' => '< 2.4.6']],
+        ]]),
+    ]);
+    ($this->actingAsAdmin)();
+
+    livewire(ViewRepository::class, ['record' => $this->repository->id])
+        ->callAction('auditDependencies')
+        ->assertNotified('1 advisory affects this repository');
+
+    expect($this->repository->vulnerabilities()->sole()->advisory_id)->toBe('GHSA-aaaa-bbbb-cccc');
 });
 
 it('audits now from the list of repositories too', function () {

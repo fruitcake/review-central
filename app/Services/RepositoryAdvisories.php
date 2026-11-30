@@ -51,6 +51,17 @@ class RepositoryAdvisories
     }
 
     /**
+     * Forgets what the followed repositories answered, so the next audit asks
+     * them again: for a person who asks for a check now, and means now.
+     */
+    public function forget(): void
+    {
+        foreach ($this->settings->advisoryRepositories() as $repository) {
+            Cache::forget('review.advisories.'.strtolower($repository));
+        }
+    }
+
+    /**
      * @return array<string, list<array<string, mixed>>>
      *
      * @throws RequestException|ConnectionException

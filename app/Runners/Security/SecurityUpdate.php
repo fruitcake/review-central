@@ -52,6 +52,9 @@ class SecurityUpdate
     /** A package's name as Composer takes one: vendor/name, in lower case. */
     protected const PACKAGE_NAME = '#^[a-z0-9]([_.-]?[a-z0-9]+)*/[a-z0-9](([_.]|-{1,2})?[a-z0-9]+)*$#';
 
+    /** A version constraint as an advisory writes one: versions, comparisons, and their combinations. */
+    protected const CONSTRAINT = '/^[0-9A-Za-z.,<>=|!~^*@+_ -]{1,2000}$/';
+
     /** What Composer says when no set of versions fits the project's requirements. */
     protected const UNRESOLVABLE = 'Your requirements could not be resolved';
 
@@ -164,13 +167,14 @@ class SecurityUpdate
 
             $key = $this->audit->key($before, $found);
             $said = '';
-            $after = $this->update($repository, "{$directory}/clone", "{$directory}/work", array_column($found, 'package'), $said);
+            $unresolvable = false;
+            $after = $this->update($repository, "{$directory}/clone", "{$directory}/work", $found, $said, $unresolvable);
 
             // Composer said the project's requirements leave no way out: that is the
             // project's, and stays so until its lock file or the advisories change.
             // Anything else that went wrong, such as a registry that did not answer
             // or a Composer too old, is tried again and closes nothing.
-            if ($after === null && ! str_contains($said, self::UNRESOLVABLE)) {
+            if ($after === null && ! $unresolvable) {
                 $this->settle($repository, self::FAILED, $this->reason($said), $key, $repository->security_update_pull_request);
 
                 return;
@@ -188,7 +192,7 @@ class SecurityUpdate
 
             if ($resolved === []) {
                 $this->close($host, $branch, 'No update is possible any more for the lock file as it is on the main branch now, so this pull request is closed. Review Central lists why on the repository\'s page.');
-                $this->settle($repository, self::IMPOSSIBLE, 'Composer changed no package an advisory names: composer.json allows no version without the advisory, or the project turns off blocking of versions with one, or ignores these.', $key);
+                $this->settle($repository, self::IMPOSSIBLE, 'Composer changed no package an advisory names.', $key);
 
                 return;
             }
@@ -347,38 +351,71 @@ class SecurityUpdate
      * advisory names and no other, and returns the lock file it wrote; null when
      * it wrote none.
      *
-     * @param  array<int, mixed>  $packages
+     * Composer is told the versions each advisory names, as conflicts for the
+     * time of the update: it then keeps and picks none of them, whether it knows
+     * the advisory itself or not.
+     *
+     * @param  list<array<string, mixed>>  $found
+     * @param  bool  $unresolvable  set when Composer's last try said no set of versions fits, which nothing else that goes wrong is taken for
      */
-    protected function update(Repository $repository, string $clone, string $work, array $packages, string &$said): ?string
+    protected function update(Repository $repository, string $clone, string $work, array $found, string &$said, bool &$unresolvable = false): ?string
     {
-        // Only names Composer itself would take: they come from the project's lock
-        // file, and end up on a command line in the sandbox.
-        $packages = array_values(array_unique(array_filter($packages, fn (mixed $package): bool => is_string($package) && preg_match(self::PACKAGE_NAME, $package) === 1)));
+        $conflicts = $this->conflicts($found);
 
         $this->checkout->export($clone, $work);
 
-        // The worker's own scripts, whatever the project has in their place.
-        foreach (["{$work}/.review", "{$work}/.review/skill"] as $path) {
-            if (is_link($path)) {
+        // The worker's own scripts and files, whatever the project has in their place.
+        foreach (["{$work}/.review", "{$work}/.review/skill", "{$work}/security-update.conflicts.json", "{$work}/security-update.result"] as $path) {
+            if (is_link($path) || is_file($path)) {
                 unlink($path);
             }
         }
 
         File::ensureDirectoryExists("{$work}/.review/skill");
+        File::put("{$work}/security-update.conflicts.json", (string) json_encode((object) $conflicts));
 
         $result = $this->sandboxes->for(null, $repository, $this->sandbox)->run(
             "review-{$repository->getKey()}-security-update",
             'sh .review/skill/security-update.sh',
             $work,
-            ['CI' => 'true', 'SECURITY_UPDATE_PACKAGES' => implode(' ', $packages)],
+            ['CI' => 'true', 'SECURITY_UPDATE_PACKAGES' => implode(' ', array_keys($conflicts))],
             trusted: false,
             timeout: (int) config('review.security_updates.timeout'),
         );
 
         $said = $this->plain("{$work}/security-update.log", 500_000) ?? trim($result->output().$result->errorOutput());
-        $lock = $result->successful() ? $this->plain("{$work}/security-update.lock") : null;
+        // The script's own word for how its last try ended, not a reading of all it printed.
+        $ended = trim((string) $this->plain("{$work}/security-update.result", 100));
+        $unresolvable = $ended === 'unresolvable';
+        $lock = $result->successful() && $ended === 'resolved' ? $this->plain("{$work}/security-update.lock") : null;
 
         return $lock !== null && $this->audit->lockedPackages($lock) !== [] ? $lock : null;
+    }
+
+    /**
+     * The versions the advisories name, by package, as a constraint Composer
+     * reads. Only names and constraints Composer itself would take: they come
+     * from a lock file and from advisories, and end up in a composer.json and on
+     * a command line in the sandbox.
+     *
+     * @param  list<array<string, mixed>>  $found
+     * @return array<string, string>
+     */
+    protected function conflicts(array $found): array
+    {
+        $conflicts = [];
+
+        foreach ($found as $advisory) {
+            $package = $advisory['package'] ?? null;
+            $versions = $advisory['affected_versions'] ?? null;
+
+            if (is_string($package) && preg_match(self::PACKAGE_NAME, $package) === 1
+                && is_string($versions) && preg_match(self::CONSTRAINT, $versions) === 1) {
+                $conflicts[$package][] = $versions;
+            }
+        }
+
+        return array_map(fn (array $versions): string => implode(' || ', array_unique($versions)), $conflicts);
     }
 
     /**

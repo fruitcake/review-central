@@ -20,6 +20,7 @@ use App\Runners\Security\SecurityUpdate;
 use App\Services\Currency;
 use App\Services\DependencyAudit;
 use App\Services\PullRequestSync;
+use App\Services\RepositoryAdvisories;
 use App\Services\RepositoryReadiness;
 use App\Services\RepositorySetup;
 use App\Services\ReviewSettings;
@@ -341,6 +342,8 @@ class RepositoryResource extends Resource
             ->visible(fn (Repository $record): bool => TenantRole::isAdmin() && DependencyAudit::mode($record) !== null)
             ->action(function (Repository $record, DependencyAudit $audit, SecurityUpdate $update): void {
                 try {
+                    // Asked for now: what the followed repositories published is read again, not from what was kept.
+                    app(RepositoryAdvisories::class)->forget();
                     $found = $audit->audit($record);
 
                     if ($found !== null) {
