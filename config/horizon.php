@@ -233,6 +233,24 @@ return [
             'timeout' => ((int) env('REVIEW_CONTAINER_TIMEOUT', 1800) + 600) * 3 + 60,
             'nice' => 0,
         ],
+
+        // The audits of the lock files and the pull requests with their security
+        // updates: one process, so they go one after another, and on a queue of
+        // their own, so a night's worth of them holds up no review.
+        'security' => [
+            'connection' => 'reviews',
+            'queue' => [env('REVIEW_SECURITY_UPDATES_QUEUE', 'security')],
+            'balance' => 'simple',
+            'maxProcesses' => 1,
+            'maxTime' => 0,
+            'maxJobs' => 0,
+            'memory' => 256,
+            // Each job says how often it may be tried.
+            'tries' => 1,
+            // Above the update's own timeout (Composer's limit plus 600).
+            'timeout' => (int) env('REVIEW_SECURITY_UPDATES_TIMEOUT', 900) + 660,
+            'nice' => 0,
+        ],
     ],
 
     /*
@@ -246,6 +264,7 @@ return [
         'production' => [
             'application' => [],
             'reviews' => [],
+            'security' => [],
         ],
 
         'application' => [
@@ -254,11 +273,13 @@ return [
 
         'worker' => [
             'reviews' => [],
+            'security' => [],
         ],
 
         'local' => [
             'application' => [],
             'reviews' => [],
+            'security' => [],
         ],
     ],
 

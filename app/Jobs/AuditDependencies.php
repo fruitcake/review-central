@@ -29,10 +29,11 @@ class AuditDependencies implements ShouldQueue
 
     public function __construct(public int $repositoryId)
     {
-        // The reviews' queue, whose workers wait long enough for a slow host or a
-        // lock file with hundreds of packages.
+        // The queue of the audits and the updates, which one process works: one
+        // after another, on the reviews' connection, whose workers wait long
+        // enough for a slow host or a lock file with hundreds of packages.
         $this->onConnection(config('review.container.connection') ?: null)
-            ->onQueue(config('review.container.queue'));
+            ->onQueue(config('review.security_updates.queue'));
     }
 
     public function handle(DependencyAudit $audit, SecurityUpdate $update): void

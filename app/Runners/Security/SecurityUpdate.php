@@ -113,7 +113,8 @@ class SecurityUpdate
 
         RunSecurityUpdate::dispatch((int) $repository->getKey())
             ->onConnection(config('review.container.connection') ?: null)
-            ->onQueue(config('review.container.queue'));
+            // Behind the audits, on the queue they share: one at a time.
+            ->onQueue(config('review.security_updates.queue'));
     }
 
     /**

@@ -142,7 +142,7 @@ While this is on, the reviewer cannot write the clone's `.git` directory, becaus
 
 ## Horizon
 
-With Redis as the queue, Horizon runs the workers, and `/horizon` shows them to an administrator. Set `QUEUE_CONNECTION=redis`, `CACHE_STORE=redis` and `REVIEW_CONTAINER_CONNECTION=reviews`; that connection's `retry_after` already fits a review.
+With Redis as the queue, Horizon runs the workers, with one process of their own for the [audits and security updates](./reviews#security-advisories-on-composer-packages), and `/horizon` shows them to an administrator. Set `QUEUE_CONNECTION=redis`, `CACHE_STORE=redis` and `REVIEW_CONTAINER_CONNECTION=reviews`; that connection's `retry_after` already fits a review.
 
 `php artisan horizon` runs everything on one machine: the application's own jobs, and one process per review at a time, `REVIEW_CONTAINER_PROCESSES` of them (2 by default). Forge keeps it running; elsewhere use systemd or Supervisor. Run `php artisan horizon:terminate` after a deploy so it restarts on the new code. A review that is running is finished first.
 

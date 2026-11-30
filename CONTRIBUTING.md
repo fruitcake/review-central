@@ -18,7 +18,7 @@ Follow the [quick start](https://review-central.com/guide/quick-start). In short
 composer setup               # .env, an app key, SQLite and the tables
 php artisan review:install   # instructions, model prices, an admin account and a first tenant
 php artisan serve
-php artisan queue:work --queue=reviews,default   # in a second terminal
+php artisan queue:work --queue=reviews,security,default   # in a second terminal
 ```
 
 To look around with data, `php artisan migrate:fresh --seed --seeder=DemoSeeder` makes a team with a month of reviews; sign in as `demo@example.com` with the password `password`.

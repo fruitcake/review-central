@@ -184,6 +184,8 @@ Under **Review defaults → Security advisories on Composer packages** a team ca
 
 **Check for advisories now**, in a repository's menu in the list and on its page, does the same at once, and tries again what came to nothing before. `php artisan review:audit-dependencies` queues the check for every repository of the teams that have it on; the scheduler runs it every night.
 
+The audits and the updates wait on a queue of their own, `security`, which one process works: they go one after another, and no review waits behind them. Horizon runs that process by itself. Without Horizon, add the queue to the worker that runs the reviews: `php artisan queue:work --queue=reviews,security,default`.
+
 ### What production runs
 
 A fix on the main branch helps nobody until it is deployed. Where the host says which commit production runs, and that commit has another `composer.lock` than the main branch, the audit checks that lock file too. The repository's page then lists both: what affects the main branch, and what affects production, with the commit that is live and when it was deployed. An advisory that only production still has reads *resolved on the main branch, not deployed yet*. When both have the same lock file the page says so in a line, and lists it once.

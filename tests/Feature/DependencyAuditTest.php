@@ -244,6 +244,8 @@ it('queues an audit for the repositories of the teams that have it done, and no 
 
     $this->artisan('review:audit-dependencies')->assertSuccessful();
 
+    // On the queue of their own, which one process works.
+    Queue::assertPushedOn('security', AuditDependencies::class);
     Queue::assertPushed(AuditDependencies::class, 1);
     Queue::assertPushed(AuditDependencies::class, fn (AuditDependencies $job): bool => $job->repositoryId === $this->repository->id);
     expect($other->id)->not->toBe($this->repository->id);
@@ -258,7 +260,7 @@ it('queues the update when an advisory affects the main branch, and only lists i
 
     expect($this->repository->vulnerabilities()->count())->toBe(1)
         ->and($this->repository->refresh()->security_update_status)->toBe($queued ? SecurityUpdate::QUEUED : null);
-    $queued ? Queue::assertPushedOn('reviews', RunSecurityUpdate::class) : Queue::assertNotPushed(RunSecurityUpdate::class);
+    $queued ? Queue::assertPushedOn('security', RunSecurityUpdate::class) : Queue::assertNotPushed(RunSecurityUpdate::class);
 })->with([
     'pull request' => [DependencyAudit::FIX, true],
     'list only' => [DependencyAudit::CHECK, false],

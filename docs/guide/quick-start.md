@@ -12,7 +12,7 @@ php artisan serve
 And in a second terminal, the queue the reviews run on:
 
 ```sh
-php artisan queue:work --queue=reviews,default   # or, with Redis: php artisan horizon
+php artisan queue:work --queue=reviews,security,default   # or, with Redis: php artisan horizon
 ```
 
 Then, at http://127.0.0.1:8000:
