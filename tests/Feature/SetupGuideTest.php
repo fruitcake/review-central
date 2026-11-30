@@ -53,7 +53,7 @@ it('says for every driver where its key is made, and how', function () {
             ->and($guide->title)->not->toBe('');
     }
 
-    expect(everyDriver())->toHaveCount(15);
+    expect(everyDriver())->toHaveCount(16);
 });
 
 it('asks of a GitHub token the permissions the review calls GitHub with, and no more', function () {

@@ -1,5 +1,6 @@
 <?php
 
+use App\Chat\SlackDriver;
 use App\Enums\ConnectionKind;
 use App\Llm\AnthropicDriver;
 use App\Llm\DeepSeekDriver;
@@ -50,6 +51,10 @@ return [
             'deepseek' => DeepSeekDriver::class,
             'xai' => XaiDriver::class,
             'openrouter' => OpenRouterDriver::class,
+        ],
+        // Where the team is told what needs it, such as the daily security overview.
+        ConnectionKind::Notifications->value => [
+            'slack' => SlackDriver::class,
         ],
     ],
 

@@ -62,6 +62,11 @@ class TicketResource extends Resource
         return __('tickets');
     }
 
+    public static function getNavigationGroup(): string
+    {
+        return __('Connections');
+    }
+
     public static function getNavigationLabel(): string
     {
         return __('Tickets');

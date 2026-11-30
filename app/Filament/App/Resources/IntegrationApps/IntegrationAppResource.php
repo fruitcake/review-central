@@ -30,7 +30,12 @@ class IntegrationAppResource extends Resource
 
     protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedPuzzlePiece;
 
-    protected static ?int $navigationSort = 31;
+    protected static ?int $navigationSort = 32;
+
+    public static function getNavigationGroup(): string
+    {
+        return __('Connections');
+    }
 
     public static function getNavigationLabel(): string
     {

@@ -12,12 +12,15 @@ enum ConnectionKind: string
 
     case Llm = 'llm';
 
+    case Notifications = 'notifications';
+
     public function text(): string
     {
         return match ($this) {
             self::SourceControl => __('Source control'),
             self::Tickets => __('Tickets'),
             self::Llm => __('AI provider'),
+            self::Notifications => __('Notifications'),
         };
     }
 }

@@ -4,28 +4,30 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use App\Connections\NotificationDriver;
+use App\Enums\ConnectionKind;
 use App\Exceptions\ConnectionFailed;
 use App\Filament\App\Resources\Repositories\Pages\ViewRepository;
 use App\Filament\App\Resources\Repositories\RepositoryResource;
 use App\Filament\LocalTime;
+use App\Models\Connection;
 use App\Models\Repository;
 use App\Models\RepositoryVulnerability;
 use App\Models\Tenant;
 use App\Runners\Security\SecurityUpdate;
-use App\Support\SetupGuide;
 use Carbon\CarbonInterface;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Collection;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 
 /**
- * The daily overview of a team's security advisories, posted to the Slack channel
- * the team chose, by its own Slack app, in the morning rather than a message for every advisory the night's audit finds:
- * what is new and what was resolved since the last overview, what stands open per
- * repository, and what needs someone, such as a pull request with the updates that
- * could not be made or a repository that has not been audited for days.
+ * The daily overview of a team's security advisories, posted in the morning to
+ * each of its notification connections that wants it, such as a Slack channel,
+ * rather than a message for every advisory the night's audit finds: what is new
+ * and what was resolved since that connection's last overview, what stands open
+ * per repository, and what needs someone, such as a pull request with the
+ * updates that could not be made or a repository that has not been audited for days.
  *
  * Nothing is posted on a morning with nothing new, resolved or wrong.
  */
@@ -40,39 +42,37 @@ class SecurityDigest
     /** Lines a list holds before the rest is only counted. */
     public const MOST_LINES = 20;
 
-    /** Slack's method that posts a message, as the app's bot. */
-    public const POST_MESSAGE = 'https://slack.com/api/chat.postMessage';
-
     /** The most characters Slack takes in a header. */
     protected const HEADER_LENGTH = 150;
 
     /**
-     * Whether the team has Slack on, with a token and a channel to post in.
+     * Whether a connection posts the overview: one for notifications, with it on.
      */
-    public static function enabled(Tenant $tenant): bool
+    public static function wanted(Connection $connection): bool
     {
-        return $tenant->slack_enabled && filled($tenant->slack_bot_token) && filled($tenant->slack_channel);
+        return $connection->kind === ConnectionKind::Notifications
+            && ($connection->settings['security_digest'] ?? true) !== false;
     }
 
     /**
-     * Whether the team's overview is due: Slack is on, it is past the hour in its
-     * time zone, and none went out today. An hour that was missed is made up for
-     * by the next run.
+     * Whether the connection's overview is due: it wants one, it is past the hour
+     * in its team's time zone, and none went out today. An hour that was missed is
+     * made up for by the next run.
      */
-    public static function due(Tenant $tenant): bool
+    public static function due(Connection $connection): bool
     {
-        if (! self::enabled($tenant)) {
+        if (! self::wanted($connection)) {
             return false;
         }
 
-        $now = LocalTime::now($tenant);
+        $now = LocalTime::now($connection->tenant);
 
         if ($now->hour < self::HOUR) {
             return false;
         }
 
-        return $tenant->security_digest_at === null
-            || LocalTime::of($tenant->security_digest_at, $tenant)->toDateString() !== $now->toDateString();
+        return $connection->security_digest_at === null
+            || LocalTime::of($connection->security_digest_at, $connection->tenant)->toDateString() !== $now->toDateString();
     }
 
     /**
@@ -81,67 +81,32 @@ class SecurityDigest
      *
      * @return bool whether a message was posted
      *
-     * @throws ConnectionFailed when Slack does not take it, with what to do about it: nothing is remembered, and the next run tries again
-     * @throws RequestException|ConnectionException when Slack does not answer
+     * @throws ConnectionFailed when the service does not take it, with what to do about it: nothing is remembered, and the next run tries again
+     * @throws RequestException|ConnectionException when the service does not answer
      */
-    public function send(Tenant $tenant, bool $always = false): bool
+    public function send(Connection $connection, bool $always = false): bool
     {
-        $digest = $this->compose($tenant);
+        $driver = $connection->driver();
+
+        if (! $driver instanceof NotificationDriver) {
+            throw new ConnectionFailed('This connection posts no messages.');
+        }
+
+        $digest = $this->compose($connection, $driver->language($connection));
         $posted = false;
 
         if ($always || $digest['worth_sending']) {
-            $this->post($tenant, $digest['text'], $digest['blocks']);
+            $driver->post($connection, $digest['text'], $digest['blocks']);
 
             $posted = true;
         }
 
-        $tenant->forceFill([
+        $connection->forceFill([
             'security_digest_at' => now(),
             'security_digest_known' => $digest['known'],
         ])->save();
 
         return $posted;
-    }
-
-    /**
-     * Posts a message in the team's channel as its app's bot. Slack answers 200
-     * also when it refuses, with ok false and why.
-     *
-     * @param  list<array<string, mixed>>  $blocks
-     *
-     * @throws ConnectionFailed|RequestException|ConnectionException
-     */
-    protected function post(Tenant $tenant, string $text, array $blocks): void
-    {
-        $response = Http::timeout(15)
-            ->withToken((string) $tenant->slack_bot_token)
-            ->post(self::POST_MESSAGE, [
-                'channel' => ltrim(trim((string) $tenant->slack_channel), '#'),
-                'text' => $text,
-                'blocks' => $blocks,
-                'unfurl_links' => false,
-                'unfurl_media' => false,
-            ])
-            ->throw();
-
-        if ($response->json('ok') !== true) {
-            throw new ConnectionFailed(self::explain((string) $response->json('error', 'unknown_error')));
-        }
-    }
-
-    /**
-     * What Slack's refusal means, and what to do about it.
-     */
-    public static function explain(string $error): string
-    {
-        return match ($error) {
-            'not_in_channel' => __('The app is not in the channel. In Slack, open the channel and type /invite @ followed by the app\'s name.'),
-            'channel_not_found' => __('Slack knows no such channel. Use the channel\'s ID, found under the channel\'s name → About, or invite the app to it first when it is private.'),
-            'is_archived' => __('The channel is archived. Choose another one.'),
-            'invalid_auth', 'not_authed', 'token_revoked', 'account_inactive' => __('Slack does not take the bot token. Copy it again from the app\'s OAuth & Permissions page; it starts with xoxb-.'),
-            'missing_scope' => __('The app may not post. Add the chat:write scope under OAuth & Permissions, reinstall the app, and paste the new token.'),
-            default => __('Slack refused the message: :error.', ['error' => $error]),
-        };
     }
 
     /**
@@ -154,45 +119,18 @@ class SecurityDigest
     }
 
     /**
-     * How to make the Slack app whose bot posts the overview.
-     */
-    public static function setupGuide(): SetupGuide
-    {
-        return new SetupGuide(
-            title: __('A Slack app for the security overview'),
-            url: 'https://api.slack.com/apps?new_app=1',
-            linkLabel: __('Slack\'s app page'),
-            steps: [
-                __('Open Slack\'s app page, choose **Create New App** → **From scratch**, name it (for instance *Security overview*) and pick your workspace.'),
-                __('Under **OAuth & Permissions** → **Scopes** → **Bot Token Scopes**, add `chat:write`.'),
-                __('At the top of that page, choose **Install to Workspace** and allow it.'),
-                __('Copy the **Bot User OAuth Token**, which starts with `xoxb-`, and paste it here.'),
-                __('In Slack, open the channel the overview should go to and type `/invite @` followed by the app\'s name. A private channel needs this; for a public one it is the surest way too.'),
-                __('Fill in the channel: its ID is under the channel\'s name → **About**, at the bottom, and starts with `C`. A public channel\'s name, such as `#security`, works too, but breaks when it is renamed.'),
-                __('Turn the overview on, save, and use **Post the security overview now** to see it arrive.'),
-            ],
-            permissions: [
-                '`chat:write`' => __('to post the overview in the channels the app was invited to. It reads nothing.'),
-            ],
-            notes: [
-                __('The token is kept encrypted, and only used to post this overview.'),
-            ],
-        );
-    }
-
-    /**
      * The message, as Slack's blocks with a plain text for its notification, and
      * what it found.
      *
      * @return array{text: string, blocks: list<array<string, mixed>>, worth_sending: bool, known: array<string, array{repository: int, package: string, advisory: string, title: string, main: bool, production: bool}>}
      */
-    public function compose(Tenant $tenant): array
+    public function compose(Connection $connection, ?string $language = null): array
     {
         $locale = app()->getLocale();
-        app()->setLocale($tenant->slack_language ?? config('app.locale'));
+        app()->setLocale($language ?? config('app.locale'));
 
         try {
-            return $this->build($tenant);
+            return $this->build($connection);
         } finally {
             app()->setLocale($locale);
         }
@@ -201,11 +139,12 @@ class SecurityDigest
     /**
      * @return array{text: string, blocks: list<array<string, mixed>>, worth_sending: bool, known: array<string, array{repository: int, package: string, advisory: string, title: string, main: bool, production: bool}>}
      */
-    protected function build(Tenant $tenant): array
+    protected function build(Connection $connection): array
     {
+        $tenant = $connection->tenant;
         $repositories = $this->repositories($tenant);
         $current = $this->advisories($repositories);
-        $known = $tenant->security_digest_known;
+        $known = $connection->security_digest_known;
         $first = $known === null;
 
         $new = $first ? $current : $current->diffKeys($known);
