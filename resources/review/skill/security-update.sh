@@ -99,11 +99,13 @@ fi
 echo "Updating:$PACKAGES" >> "$LOG"
 
 # Composer's own word on composer.json and whether the lock file belongs to it:
-# no network, nothing solved and nothing of the project run. Asked before the
-# update too, so what the project already had wrong is not held against it.
+# no network, nothing solved and nothing of the project run: without --no-scripts
+# a script composer.json hangs on `command` or `pre-command-run` would. Asked
+# before the update too, so what the project already had wrong is not held
+# against it.
 VALID="$HOME/security-update.valid"
 validate() {
-  composer validate --no-check-all --no-check-publish --no-check-version --no-plugins --no-interaction > "$VALID" 2>&1
+  composer validate --no-check-all --no-check-publish --no-check-version --no-plugins --no-scripts --no-interaction > "$VALID" 2>&1
 }
 validate
 VALID_BEFORE=$?

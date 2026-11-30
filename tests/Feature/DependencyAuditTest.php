@@ -615,6 +615,45 @@ it('hands no lock file over that Composer finds invalid after the update, unless
     'invalid before as well' => [2, 0, 'resolved', 'fails after the update as it did before it'],
 ]);
 
+it('runs none of the project\'s scripts when Composer validates the lock file', function () {
+    $composer = (new ExecutableFinder)->find('composer');
+
+    if ($composer === null) {
+        $this->markTestSkipped('Composer is not installed here.');
+    }
+
+    $directory = storage_path('framework/testing/review-work/validate-scripts');
+    File::deleteDirectory($directory);
+    File::ensureDirectoryExists("{$directory}/bin");
+    // Composer runs these for every command, validate too.
+    File::put("{$directory}/composer.json", '{"scripts":{"command":"touch ran-command","pre-command-run":"touch ran-pre-command"}}');
+    $lock = fn (string $hash): string => "{\n    \"content-hash\": \"{$hash}\",\n    \"packages\": [],\n    \"packages-dev\": []\n}\n";
+    File::put("{$directory}/composer.lock", $lock(str_repeat('a', 32)));
+    File::put("{$directory}/updated.lock", $lock(str_repeat('b', 32)));
+    // The update is played; validate is Composer's own, both times.
+    File::put("{$directory}/bin/composer", <<<'SH'
+        #!/bin/sh
+        case "$1" in
+          --version) echo "Composer version 2.11.2"; exit 0 ;;
+          validate) echo validate >> "$CALLS"; exec "$REAL_COMPOSER" "$@" ;;
+        esac
+        cp updated.lock composer.lock
+        SH);
+    chmod("{$directory}/bin/composer", 0755);
+
+    $run = Process::path($directory)->env([
+        'PATH' => "{$directory}/bin:".getenv('PATH'), 'HOME' => "{$directory}/home", 'CALLS' => "{$directory}/calls",
+        'REAL_COMPOSER' => $composer, 'SECURITY_UPDATE_PACKAGES' => 'acme/child',
+    ])->run('mkdir -p "$HOME" && sh '.escapeshellarg(resource_path('review/skill/security-update.sh')));
+
+    expect($run->exitCode())->toBe(0)
+        // Composer itself was asked twice, and said the lock file's hash is not composer.json's.
+        ->and(explode("\n", trim((string) File::get("{$directory}/calls"))))->toBe(['validate', 'validate'])
+        ->and(File::get("{$directory}/home/security-update.valid"))->toContain('lock file')
+        ->and(File::exists("{$directory}/ran-command"))->toBeFalse()
+        ->and(File::exists("{$directory}/ran-pre-command"))->toBeFalse();
+});
+
 it('gives the last try\'s reason when no update fits', function () {
     ($this->hosts)($this->vulnerable);
     ($this->composer)(null, 2, "Your requirements could not be resolved to an installable set of packages.\n  Problem 1: first try\n\nTrying again.\nYour requirements could not be resolved to an installable set of packages.\n  Problem 1: second try\n");
