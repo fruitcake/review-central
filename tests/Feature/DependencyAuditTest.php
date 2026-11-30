@@ -27,6 +27,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
+use Symfony\Component\Process\ExecutableFinder;
 
 use function Pest\Livewire\livewire;
 
@@ -529,8 +530,9 @@ it('tells Composer the affected versions, moves the named packages, and lets eve
         ->and(File::get("{$directory}/security-update.log"))->toContain('Trying again with every package free to move');
 
     if ($result === 'resolved') {
-        // The lock file has the hash it had, which is the project's own composer.json's, and what
-        // Composer resolved. Composer is not asked to solve it all again for that: it could refuse.
+        // Here Composer is a script and not its phar, so its own code cannot work the hash out: the
+        // lock file keeps the hash it came with, and what Composer resolved. Composer is not asked
+        // to solve it all again for that: it could refuse.
         expect(json_decode((string) File::get("{$directory}/security-update.lock"), true))
             ->toBe(['content-hash' => str_repeat('a', 32), 'packages' => [['name' => 'acme/parent', 'version' => '1.1.0']]]);
     }
@@ -540,6 +542,46 @@ it('tells Composer the affected versions, moves the named packages, and lets eve
     // Not called unresolvable for what the first try said.
     'the second try never got to try' => ['offline', 1, 'failed', 2],
 ]);
+
+it('gives the lock file the hash of the project\'s own composer.json, also when it came with a stale one', function () {
+    $composer = realpath((string) (new ExecutableFinder)->find('composer'));
+    // Composer's own code works the hash out, read from its phar. Asked in a process of its own:
+    // its classes are not this application's to load.
+    $hash = fn (string $json): string => $composer === false ? '' : Process::run(['php', '-r', 'try { Phar::loadPhar($argv[1]); require "phar://{$argv[1]}/vendor/autoload.php"; echo Composer\\Package\\Locker::getContentHash((string) file_get_contents($argv[2])); } catch (Throwable $e) { exit(1); }', $composer, $json])->output();
+
+    if (preg_match('/^[0-9a-f]{32}$/', $hash(base_path('composer.json'))) !== 1) {
+        $this->markTestSkipped('Composer is not installed as a phar here.');
+    }
+
+    $directory = storage_path('framework/testing/review-work/hash');
+    File::ensureDirectoryExists("{$directory}/bin");
+    // `extra` changed after the lock file was written: its hash is no longer composer.json's.
+    File::put("{$directory}/composer.json", '{"require":{"acme/parent":"^1.0"},"extra":{"changed":"since the lock"}}');
+    File::put("{$directory}/composer.lock", "{\n    \"content-hash\": \"".str_repeat('a', 32)."\",\n    \"packages\": []\n}\n");
+    File::put("{$directory}/security-update.conflicts.json", '{"acme/child":"<1.1"}');
+    File::put("{$directory}/bin/composer", <<<'SH'
+        #!/bin/sh
+        case "$1" in --version) echo "Composer version 2.11.2"; exit 0 ;; esac
+        echo "composer $*" >> "$CALLS"
+        printf '{\n    "content-hash": "%s",\n    "packages": [{"name":"acme/child","version":"1.1.0"}]\n}\n' bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > composer.lock
+        SH);
+    chmod("{$directory}/bin/composer", 0755);
+
+    $run = Process::path($directory)->env([
+        'PATH' => "{$directory}/bin:".getenv('PATH'), 'HOME' => "{$directory}/home", 'CALLS' => "{$directory}/calls",
+        'SECURITY_UPDATE_PACKAGES' => 'acme/child', 'COMPOSER_PHAR' => $composer,
+    ])->run('mkdir -p "$HOME" && sh '.escapeshellarg(resource_path('review/skill/security-update.sh')));
+
+    $lock = json_decode((string) File::get("{$directory}/security-update.lock"), true);
+    $expected = $hash("{$directory}/composer.json");
+
+    expect($run->exitCode())->toBe(0)
+        // Neither the stale hash it came with, nor the one of the composer.json with the conflicts in it.
+        ->and($lock['content-hash'])->toBe($expected)->not->toBe(str_repeat('a', 32))->not->toBe(str_repeat('b', 32))
+        ->and($lock['packages'])->toBe([['name' => 'acme/child', 'version' => '1.1.0']])
+        // One update, and no second solve for the hash.
+        ->and(explode("\n", trim((string) File::get("{$directory}/calls"))))->toHaveCount(1);
+});
 
 it('gives the last try\'s reason when no update fits', function () {
     ($this->hosts)($this->vulnerable);
