@@ -40,8 +40,16 @@ class AuditDependencies implements ShouldQueue
     {
         $repository = Repository::query()->find($this->repositoryId);
 
-        // Removed, or turned off for its team, while the job waited.
-        if ($repository === null || DependencyAudit::mode($repository) === null) {
+        // Removed while the job waited.
+        if ($repository === null) {
+            return;
+        }
+
+        // Turned off for its team: nothing is audited, and a pull request with
+        // the updates that is still open is closed.
+        if (DependencyAudit::mode($repository) === null) {
+            $update->after($repository, ['lock' => null, 'found' => []]);
+
             return;
         }
 

@@ -436,21 +436,26 @@ class BitbucketClient implements FiltersSecrets, OpensPullRequests, ReadsDeploym
      */
     public function lastDeployment(string $id): ?array
     {
-        $deployments = $this->request(15)
-            ->get($this->url('deployments/'), ['environment' => $id, 'sort' => '-state.started_on', 'pagelen' => 30])
-            ->throw()
-            ->json('values');
+        $url = $this->url('deployments/').'?'.http_build_query(['environment' => $id, 'sort' => '-state.started_on', 'pagelen' => 50]);
 
-        foreach (is_array($deployments) ? $deployments : [] as $deployment) {
-            $commit = $deployment['deployable']['commit']['hash'] ?? $deployment['release']['commit']['hash'] ?? null;
+        // Page after page: after a run of failed or waiting deployments the one
+        // that still runs there is further back.
+        for ($page = 0; $url !== '' && $page < self::MAX_PAGES; $page++) {
+            $response = $this->request(15)->get($url)->throw();
 
-            if (($deployment['state']['name'] ?? null) === 'COMPLETED'
-                && ($deployment['state']['status']['name'] ?? null) === 'SUCCESSFUL'
-                && is_string($commit) && preg_match('/^[0-9a-f]{40}$/', $commit) === 1) {
-                $at = $deployment['state']['completed_on'] ?? $deployment['state']['started_on'] ?? null;
+            foreach ((array) $response->json('values') as $deployment) {
+                $commit = $deployment['deployable']['commit']['hash'] ?? $deployment['release']['commit']['hash'] ?? null;
 
-                return ['commit' => $commit, 'deployed_at' => is_string($at) ? $at : null];
+                if (($deployment['state']['name'] ?? null) === 'COMPLETED'
+                    && ($deployment['state']['status']['name'] ?? null) === 'SUCCESSFUL'
+                    && is_string($commit) && preg_match('/^[0-9a-f]{40}$/', $commit) === 1) {
+                    $at = $deployment['state']['completed_on'] ?? $deployment['state']['started_on'] ?? null;
+
+                    return ['commit' => $commit, 'deployed_at' => is_string($at) ? $at : null];
+                }
             }
+
+            $url = (string) $response->json('next');
         }
 
         return null;

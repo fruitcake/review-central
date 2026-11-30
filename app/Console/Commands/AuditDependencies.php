@@ -9,6 +9,7 @@ use App\Models\Repository;
 use App\Models\ReviewSetting;
 use App\Services\DependencyAudit;
 use Illuminate\Console\Command;
+use Illuminate\Database\Eloquent\Builder;
 
 /**
  * Has the lock file on every repository's main branch checked against
@@ -29,7 +30,13 @@ class AuditDependencies extends Command
 
         $queued = 0;
 
-        foreach (Repository::query()->whereIn('tenant_id', $tenants)->pluck('id') as $id) {
+        // Also one whose team turned it off while a pull request with the updates
+        // was open: the job closes that, and audits nothing.
+        $repositories = Repository::query()
+            ->where(fn (Builder $query) => $query->whereIn('tenant_id', $tenants)->orWhereNotNull('security_update_status'))
+            ->pluck('id');
+
+        foreach ($repositories as $id) {
             AuditJob::dispatch((int) $id);
             $queued++;
         }

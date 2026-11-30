@@ -228,6 +228,38 @@ it('takes the environment the repository names when the host has several for pro
     'another type' => ['acceptance', '{acc}'],
 ]);
 
+it('keeps what was found on production when the host will not show the deployed lock file', function () {
+    $this->repository->vulnerabilities()->create(['target' => 'production', 'package' => 'acme/http', 'version' => '2.4.4', 'advisory_id' => 'PKSA-1', 'title' => 'Old', 'affected_versions' => '<2.4.5']);
+    $this->repository->vulnerabilities()->create(['target' => 'main', 'package' => 'acme/gone', 'version' => '1.0.0', 'advisory_id' => 'PKSA-2', 'title' => 'Gone', 'affected_versions' => '<1.0.1']);
+    $this->repository->forceFill(['production_commit' => str_repeat('a', 40), 'production_differs' => true])->save();
+    ($this->hosts)(($this->lock)(['acme/http' => '2.4.5']), first: [
+        'api.bitbucket.org/2.0/repositories/acme/shop/src/'.str_repeat('b', 40).'/composer.lock' => Http::response([], 403),
+    ] + ($this->deployments)($this->vulnerable));
+
+    $found = app(DependencyAudit::class)->audit($this->repository);
+    $this->repository->refresh();
+
+    // The main branch is audited as ever; of production nothing is claimed.
+    expect($found['production'])->toBeNull()
+        ->and($this->repository->vulnerabilities()->pluck('target', 'package')->all())->toBe(['acme/http' => 'production'])
+        ->and($this->repository->production_commit)->toBe(str_repeat('a', 40))
+        ->and($this->repository->production_differs)->toBeTrue();
+});
+
+it('looks past a page of deployments that failed for the one that still runs', function () {
+    $failed = array_fill(0, 50, ['state' => ['name' => 'COMPLETED', 'status' => ['name' => 'FAILED']], 'deployable' => ['commit' => ['hash' => str_repeat('d', 40)]]]);
+    $next = 'https://api.bitbucket.org/2.0/repositories/acme/shop/deployments/?page=2';
+
+    ($this->hosts)(($this->lock)(['acme/http' => '2.4.5']), first: [
+        $next => Http::response(['values' => [['state' => ['name' => 'COMPLETED', 'status' => ['name' => 'SUCCESSFUL']], 'deployable' => ['commit' => ['hash' => str_repeat('b', 40)]]]]]),
+        'api.bitbucket.org/2.0/repositories/acme/shop/deployments/*' => Http::response(['values' => $failed, 'next' => $next]),
+    ] + ($this->deployments)($this->vulnerable));
+
+    app(DependencyAudit::class)->audit($this->repository);
+
+    expect($this->repository->refresh()->production_commit)->toBe(str_repeat('b', 40));
+});
+
 it('audits the main branch alone with a token that may not read the deployments', function () {
     ($this->hosts)($this->vulnerable, first: ['api.bitbucket.org/2.0/repositories/acme/shop/environments/*' => Http::response([], 403)]);
 
@@ -387,6 +419,28 @@ it('closes the pull request when the team no longer has them opened', function (
     Http::assertSent(fn (Request $request): bool => str_ends_with($request->url(), '/pullrequests/27/decline'));
 });
 
+it('closes the pull request and audits nothing once the team turned it off', function () {
+    Queue::fake([AuditDependencies::class]);
+    $this->repository->forceFill(['security_update_status' => SecurityUpdate::OPEN, 'security_update_pull_request' => 27])->save();
+    ReviewSettings::saveDefaults($this->repository->tenant, ['security_updates' => null]);
+    ($this->hosts)($this->vulnerable, [['id' => 27]]);
+
+    // Still queued for it, though its team no longer has it audited.
+    $this->artisan('review:audit-dependencies')->assertSuccessful();
+    Queue::assertPushed(AuditDependencies::class, fn (AuditDependencies $job): bool => $job->repositoryId === $this->repository->id);
+
+    (new AuditDependencies($this->repository->id))->handle(app(DependencyAudit::class), app(SecurityUpdate::class));
+
+    expect($this->repository->refresh()->only(['security_update_status', 'audited_at']))->toBe(['security_update_status' => null, 'audited_at' => null]);
+    Http::assertSent(fn (Request $request): bool => str_ends_with($request->url(), '/pullrequests/27/decline'));
+    Http::assertNotSent(fn (Request $request): bool => str_contains($request->url(), 'packagist.org'));
+
+    // And not again the night after.
+    Queue::fake([AuditDependencies::class]);
+    $this->artisan('review:audit-dependencies')->assertSuccessful();
+    Queue::assertNotPushed(AuditDependencies::class);
+});
+
 it('keeps what there is to tell when the host refuses to close the pull request', function () {
     $this->repository->forceFill(['security_update_status' => SecurityUpdate::OPEN, 'security_update_pull_request' => 27])->save();
     ($this->hosts)(($this->lock)(['acme/http' => '2.4.5']), [['id' => 27]], ['api.bitbucket.org/2.0/repositories/acme/shop/pullrequests/27/decline' => Http::response([], 502)]);
@@ -470,6 +524,8 @@ it('builds the pull request again for a new advisory, a lock file that moved on,
 })->with([
     'a new advisory' => [fn (array $audit): array => [['found' => [...$audit['found'], ['package' => 'acme/log', 'version' => '1.1.0', 'advisory_id' => 'PKSA-9']]] + $audit, false]],
     'another lock file' => [fn (array $audit): array => [['lock' => $audit['lock'].' '] + $audit, false]],
+    // The same advisory, corrected to name the version the pull request moves to as well.
+    'a corrected range' => [fn (array $audit): array => [['found' => [['affected_versions' => '>=2,<2.4.6'] + $audit['found'][0]]] + $audit, false]],
     'asked to' => [fn (array $audit): array => [$audit, true]],
 ]);
 

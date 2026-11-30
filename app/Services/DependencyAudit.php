@@ -94,32 +94,43 @@ class DependencyAudit
         }
 
         $deployedLock = $deployed === null ? null : self::deployments($repository)?->fileAtCommit($deployed['commit'], 'composer.lock');
+        // A commit is deployed and the host would not show its lock file: nothing
+        // is known of production now, which is not the same as nothing being
+        // wrong there. What was found before stays, and no claim is made.
+        $unread = $deployed !== null && $deployedLock === null;
         $differs = is_string($deployedLock) && $deployedLock !== $lock;
         $live = $differs ? $this->advisories($deployedLock) : [];
 
-        DB::transaction(function () use ($repository, $found, $live, $deployed, $differs): void {
-            $repository->vulnerabilities()->delete();
+        DB::transaction(function () use ($repository, $found, $live, $deployed, $differs, $unread): void {
+            $repository->vulnerabilities()->where('target', RepositoryVulnerability::MAIN)->delete();
 
             foreach ($found as $attributes) {
                 $repository->vulnerabilities()->create($attributes + ['target' => RepositoryVulnerability::MAIN]);
             }
 
-            foreach ($live as $attributes) {
-                $repository->vulnerabilities()->create($attributes + ['target' => RepositoryVulnerability::PRODUCTION]);
+            $repository->forceFill(['audited_at' => now()]);
+
+            if (! $unread) {
+                $repository->vulnerabilities()->where('target', RepositoryVulnerability::PRODUCTION)->delete();
+
+                foreach ($live as $attributes) {
+                    $repository->vulnerabilities()->create($attributes + ['target' => RepositoryVulnerability::PRODUCTION]);
+                }
+
+                $repository->forceFill([
+                    'production_commit' => $deployed['commit'] ?? null,
+                    'production_deployed_at' => $deployed['deployed_at'] ?? null,
+                    'production_differs' => $differs,
+                ]);
             }
 
-            $repository->forceFill([
-                'audited_at' => now(),
-                'production_commit' => $deployed['commit'] ?? null,
-                'production_deployed_at' => $deployed['deployed_at'] ?? null,
-                'production_differs' => $differs,
-            ])->save();
+            $repository->save();
         });
 
         return [
             'lock' => $lock === false ? null : $lock,
             'found' => $found,
-            'production' => $deployed === null ? null : ['commit' => $deployed['commit'], 'differs' => $differs, 'found' => $live],
+            'production' => $deployed === null || $unread ? null : ['commit' => $deployed['commit'], 'differs' => $differs, 'found' => $live],
         ];
     }
 
@@ -225,14 +236,16 @@ class DependencyAudit
 
     /**
      * What an attempt at the updates was made for: this lock file and these
-     * advisories. Another lock or another advisory is a reason to try again; the
-     * same ones are not.
+     * advisories, with the versions each one names. Another lock, another
+     * advisory or one whose range was corrected is a reason to try again, since
+     * the version an open pull request moves to may be affected by now; the same
+     * ones are not.
      *
      * @param  list<array<string, mixed>>  $found
      */
     public function key(string $lock, array $found): string
     {
-        $advisories = collect($found)->map(fn (array $advisory): string => "{$advisory['package']}@{$advisory['version']}:{$advisory['advisory_id']}")->sort()->values()->all();
+        $advisories = collect($found)->map(fn (array $advisory): string => "{$advisory['package']}@{$advisory['version']}:{$advisory['advisory_id']}:".($advisory['affected_versions'] ?? ''))->sort()->values()->all();
 
         return hash('sha256', hash('sha256', $lock).'|'.implode('|', $advisories));
     }
