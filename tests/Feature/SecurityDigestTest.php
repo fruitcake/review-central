@@ -321,7 +321,7 @@ describe('the notifications page', function () {
             ->assertNotified(Notification::make()->title('The connection failed')
                 ->body('Slack does not take the bot token. Copy it again from the app\'s OAuth & Permissions page; it starts with xoxb-.')->danger());
 
-        Http::assertSent(fn (Request $request): bool => $request->hasHeader('Authorization', 'Bearer xoxb-1-2-secret'));
+        Http::assertSent(fn (Request $request): bool => $request->hasHeader('Authorization', 'Bearer xoxb-1-2-secret') && $request->body() === '');
     });
 
     it('posts the overview on request in the chosen channel, also with nothing to tell', function () {

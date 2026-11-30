@@ -68,7 +68,12 @@ class SlackDriver implements ExplainsSetup, NotificationDriver
 
     public function test(Connection $connection): void
     {
-        $this->refuses($this->call($connection, self::AUTH_TEST, []));
+        // Without a body: an empty JSON one is [], which Slack refuses as not an object.
+        $this->refuses(Http::timeout(15)
+            ->withToken((string) $connection->credential('bot_token'))
+            ->asForm()
+            ->post(self::AUTH_TEST)
+            ->throw());
     }
 
     public function post(Connection $connection, string $text, array $blocks): void
