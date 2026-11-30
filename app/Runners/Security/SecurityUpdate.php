@@ -299,6 +299,24 @@ class SecurityUpdate
     }
 
     /**
+     * The same in a word or two, for a column of a list.
+     */
+    public static function shortLabel(Repository $repository): ?string
+    {
+        if ($repository->security_update_status === null) {
+            return null;
+        }
+
+        return match ($repository->security_update_status) {
+            self::QUEUED => __('PR queued'),
+            self::OPEN => __('PR open'),
+            self::IMPOSSIBLE => __('no update fits'),
+            self::CLOSED => __('PR closed'),
+            default => __('PR failed'),
+        };
+    }
+
+    /**
      * Whether what was done for this same lock file and these same advisories is
      * left as it is.
      */

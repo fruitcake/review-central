@@ -43,6 +43,7 @@ use Filament\Schemas\Schema;
 use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Columns\ToggleColumn;
+use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
 use Illuminate\Auth\Access\Response;
 use Illuminate\Database\Eloquent\Builder;
@@ -205,7 +206,8 @@ class RepositoryResource extends Resource
                         return $record->reviews_from === ReviewsFrom::Trusted ? trim($record->name.' · '.__('trusted accounts only'), ' ·') : $record->name;
                     })
                     ->searchable(['slug', 'workspace', 'name']),
-                TextColumn::make('integration.name')->label(__('Connection')),
+                // Nearly every repository of a team is on the same one.
+                TextColumn::make('integration.name')->label(__('Connection'))->toggleable(isToggledHiddenByDefault: true),
                 ToggleColumn::make('reviews_enabled')
                     ->label(__('Reviewed'))
                     // Members see it; only an admin may change it, as in the edit form.
@@ -219,20 +221,45 @@ class RepositoryResource extends Resource
                     ->url(fn (Repository $record): string => self::pullRequestsUrl($record)),
                 TextColumn::make('vulnerabilities_count')->label(__('Advisories'))
                     // Only where a connection has its lock files audited, and empty until one was.
-                    ->visible(fn (): bool => self::connections()->get()->contains(fn (Connection $connection): bool => $connection->setting(DependencyAudit::SETTING) !== null))
+                    ->visible(fn (): bool => self::auditedConnections() !== [])
                     // Nothing for a repository whose own connection has it off: what was
                     // found before it was turned off is no longer kept up.
                     ->state(fn (Repository $record): ?int => $record->audited_at === null || DependencyAudit::mode($record) === null ? null : (int) $record->getAttribute('vulnerabilities_count'))
                     ->badge()
-                    ->color(fn (?int $state): string => $state > 0 ? 'danger' : 'gray')
+                    // Nothing left on the main branch is not done while production still runs
+                    // what an advisory affects: the fix waits for a deployment.
+                    ->color(fn (?int $state, Repository $record): string => match (true) {
+                        $state > 0 => 'danger',
+                        $record->listsProduction() && (int) $record->getAttribute('live_vulnerabilities_count') > 0 => 'warning',
+                        default => 'gray',
+                    })
                     // What production runs counts apart, unless it is known to run the main branch's lock file.
                     ->description(fn (Repository $record): ?string => DependencyAudit::mode($record) === null ? null : (collect([
                         self::onProduction($record, (int) $record->getAttribute('live_vulnerabilities_count')),
-                        SecurityUpdate::label($record),
+                        SecurityUpdate::shortLabel($record),
                     ])->filter()->implode(' · ') ?: null))
+                    // The few words of the pull request, in full.
+                    ->tooltip(fn (Repository $record): ?string => DependencyAudit::mode($record) === null ? null : SecurityUpdate::label($record))
                     ->placeholder('—'),
                 TextColumn::make('review_runs_max_started_at')->label(__('Last review'))->since()->placeholder(__('Never')),
                 TextColumn::make('cost_this_month')->label(__('Cost this month'))->state(fn (Repository $record): string => Currency::show($record->getAttribute('cost_this_month'))),
+            ])
+            ->filters([
+                // Only where the Advisories column says something: not a repository whose connection has the audit off.
+                SelectFilter::make('advisories')
+                    ->label(__('Open advisories'))
+                    ->visible(fn (): bool => self::auditedConnections() !== [])
+                    ->options([
+                        'any' => __('On the main branch or production'),
+                        RepositoryVulnerability::MAIN => __('On the main branch'),
+                        RepositoryVulnerability::PRODUCTION => __('On production'),
+                    ])
+                    ->query(fn (Builder $query, array $data): Builder => match ($data['value'] ?? null) {
+                        null, '' => $query,
+                        RepositoryVulnerability::MAIN => self::withAdvisories($query, main: true, production: false),
+                        RepositoryVulnerability::PRODUCTION => self::withAdvisories($query, main: false, production: true),
+                        default => self::withAdvisories($query, main: true, production: true),
+                    }),
             ])
             ->recordUrl(fn (Repository $record): string => self::getUrl('view', ['record' => $record]))
             ->recordActions([
@@ -251,6 +278,39 @@ class RepositoryResource extends Resource
                         ->modalDescription(__('Nothing is reviewed on it any more, and it leaves this list. Its reviews, questions and pull requests are kept, and adding it again brings it back with them.')),
                 ]),
             ]);
+    }
+
+    /**
+     * The ids of the team's connections that have their lock files audited.
+     *
+     * @return array<int, int>
+     */
+    protected static function auditedConnections(): array
+    {
+        return self::connections()->get()
+            ->filter(fn (Connection $connection): bool => in_array($connection->setting(DependencyAudit::SETTING), [DependencyAudit::CHECK, DependencyAudit::FIX], true))
+            ->modelKeys();
+    }
+
+    /**
+     * The repositories with an advisory on the main branch, on what production
+     * runs, or on either. Production that runs the main branch's lock file is as
+     * affected as one with its own: the list only does not count it twice.
+     *
+     * @param  Builder<Repository>  $query
+     * @return Builder<Repository>
+     */
+    protected static function withAdvisories(Builder $query, bool $main, bool $production): Builder
+    {
+        return $query
+            ->whereIn('connection_id', self::auditedConnections())
+            ->where(fn (Builder $either) => $either
+                ->when($main, fn (Builder $found) => $found->orWhere(fn (Builder $repository) => $repository
+                    ->whereNotNull('audited_at')
+                    ->whereHas('vulnerabilities', fn (Builder $on) => $on->where('target', RepositoryVulnerability::MAIN))))
+                ->when($production, fn (Builder $found) => $found->orWhere(fn (Builder $repository) => $repository
+                    ->whereNotNull('production_commit')
+                    ->whereHas('vulnerabilities', fn (Builder $on) => $on->where('target', RepositoryVulnerability::PRODUCTION)))));
     }
 
     /**

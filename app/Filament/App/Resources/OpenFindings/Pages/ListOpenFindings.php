@@ -6,6 +6,7 @@ namespace App\Filament\App\Resources\OpenFindings\Pages;
 
 use App\Filament\App\Resources\OpenFindings\OpenFindingResource;
 use App\Filament\Concerns\HasMyRepositoriesTab;
+use App\Filament\Concerns\HasWideContent;
 use App\Filament\CurrentTenant;
 use App\Models\OpenFinding;
 use Filament\Resources\Pages\ListRecords;
@@ -14,7 +15,7 @@ use Illuminate\Database\Eloquent\Builder;
 
 class ListOpenFindings extends ListRecords
 {
-    use HasMyRepositoriesTab;
+    use HasMyRepositoriesTab, HasWideContent;
 
     protected static string $resource = OpenFindingResource::class;
 

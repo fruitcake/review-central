@@ -492,7 +492,7 @@ it('tells Composer the affected versions, moves the named packages, and lets eve
     // A Composer that cannot resolve an update of named packages, and for one that names none does as the case says.
     File::put("{$directory}/bin/composer", <<<SH
         #!/bin/sh
-        case "\$1" in --version) echo "Composer version 2.11.2"; exit 0 ;; esac
+        case "\$1" in --version) echo "Composer version 2.11.2"; exit 0 ;; validate) exit 0 ;; esac
         echo "composer \$*" >> "\$CALLS"
         tr -d '\\n' < composer.json >> "\$CALLS.json"; echo >> "\$CALLS.json"
         case "\$2" in
@@ -561,7 +561,7 @@ it('gives the lock file the hash of the project\'s own composer.json, also when 
     File::put("{$directory}/security-update.conflicts.json", '{"acme/child":"<1.1"}');
     File::put("{$directory}/bin/composer", <<<'SH'
         #!/bin/sh
-        case "$1" in --version) echo "Composer version 2.11.2"; exit 0 ;; esac
+        case "$1" in --version) echo "Composer version 2.11.2"; exit 0 ;; validate) exit 0 ;; esac
         echo "composer $*" >> "$CALLS"
         printf '{\n    "content-hash": "%s",\n    "packages": [{"name":"acme/child","version":"1.1.0"}]\n}\n' bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > composer.lock
         SH);
@@ -581,6 +581,77 @@ it('gives the lock file the hash of the project\'s own composer.json, also when 
         ->and($lock['packages'])->toBe([['name' => 'acme/child', 'version' => '1.1.0']])
         // One update, and no second solve for the hash.
         ->and(explode("\n", trim((string) File::get("{$directory}/calls"))))->toHaveCount(1);
+});
+
+it('hands no lock file over that Composer finds invalid after the update, unless it was before it too', function (int $before, int $exit, string $result, string $said) {
+    $directory = storage_path('framework/testing/review-work/validate');
+    File::deleteDirectory($directory);
+    File::ensureDirectoryExists("{$directory}/bin");
+    File::put("{$directory}/composer.json", '{"require":{"acme/parent":"^1.0"}}');
+    File::put("{$directory}/composer.lock", "{\n    \"content-hash\": \"".str_repeat('a', 32)."\",\n    \"packages\": []\n}\n");
+    // A Composer that updates, and finds the lock file invalid afterwards.
+    File::put("{$directory}/bin/composer", <<<SH
+        #!/bin/sh
+        case "\$1" in
+          --version) echo "Composer version 2.11.2"; exit 0 ;;
+          validate) if [ -f updated ]; then echo "The lock file is not up to date"; exit 2; fi; exit {$before} ;;
+        esac
+        touch updated
+        printf '{\\n    "content-hash": "%s",\\n    "packages": []\\n}\\n' bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > composer.lock
+        SH);
+    chmod("{$directory}/bin/composer", 0755);
+
+    $run = Process::path($directory)->env([
+        'PATH' => "{$directory}/bin:".getenv('PATH'), 'HOME' => "{$directory}/home", 'SECURITY_UPDATE_PACKAGES' => 'acme/child',
+    ])->run('mkdir -p "$HOME" && sh '.escapeshellarg(resource_path('review/skill/security-update.sh')));
+
+    expect($run->exitCode())->toBe($exit)
+        ->and(trim((string) File::get("{$directory}/security-update.result")))->toBe($result)
+        ->and(File::exists("{$directory}/security-update.lock"))->toBe($result === 'resolved')
+        ->and(File::get("{$directory}/security-update.log"))->toContain($said);
+})->with([
+    'valid before, not after' => [0, 2, 'failed', 'The lock file is not up to date'],
+    // The project's own trouble, which the update did not make.
+    'invalid before as well' => [2, 0, 'resolved', 'fails after the update as it did before it'],
+]);
+
+it('runs none of the project\'s scripts when Composer validates the lock file', function () {
+    $composer = (new ExecutableFinder)->find('composer');
+
+    if ($composer === null) {
+        $this->markTestSkipped('Composer is not installed here.');
+    }
+
+    $directory = storage_path('framework/testing/review-work/validate-scripts');
+    File::deleteDirectory($directory);
+    File::ensureDirectoryExists("{$directory}/bin");
+    // Composer runs these for every command, validate too.
+    File::put("{$directory}/composer.json", '{"scripts":{"command":"touch ran-command","pre-command-run":"touch ran-pre-command"}}');
+    $lock = fn (string $hash): string => "{\n    \"content-hash\": \"{$hash}\",\n    \"packages\": [],\n    \"packages-dev\": []\n}\n";
+    File::put("{$directory}/composer.lock", $lock(str_repeat('a', 32)));
+    File::put("{$directory}/updated.lock", $lock(str_repeat('b', 32)));
+    // The update is played; validate is Composer's own, both times.
+    File::put("{$directory}/bin/composer", <<<'SH'
+        #!/bin/sh
+        case "$1" in
+          --version) echo "Composer version 2.11.2"; exit 0 ;;
+          validate) echo validate >> "$CALLS"; exec "$REAL_COMPOSER" "$@" ;;
+        esac
+        cp updated.lock composer.lock
+        SH);
+    chmod("{$directory}/bin/composer", 0755);
+
+    $run = Process::path($directory)->env([
+        'PATH' => "{$directory}/bin:".getenv('PATH'), 'HOME' => "{$directory}/home", 'CALLS' => "{$directory}/calls",
+        'REAL_COMPOSER' => $composer, 'SECURITY_UPDATE_PACKAGES' => 'acme/child',
+    ])->run('mkdir -p "$HOME" && sh '.escapeshellarg(resource_path('review/skill/security-update.sh')));
+
+    expect($run->exitCode())->toBe(0)
+        // Composer itself was asked twice, and said the lock file's hash is not composer.json's.
+        ->and(explode("\n", trim((string) File::get("{$directory}/calls"))))->toBe(['validate', 'validate'])
+        ->and(File::get("{$directory}/home/security-update.valid"))->toContain('lock file')
+        ->and(File::exists("{$directory}/ran-command"))->toBeFalse()
+        ->and(File::exists("{$directory}/ran-pre-command"))->toBeFalse();
 });
 
 it('gives the last try\'s reason when no update fits', function () {
@@ -932,6 +1003,52 @@ it('shows no count in the list for a repository whose own connection has the aud
         ->assertTableColumnStateSet('vulnerabilities_count', 0, $audited)
         ->assertDontSee('1 on production')
         ->assertDontSee('No update fits what the project requires');
+});
+
+it('filters the list on advisories on the main branch, on production, or on either', function () {
+    $advisory = fn (Repository $repository, string $target) => $repository->vulnerabilities()->create(['target' => $target, 'package' => 'acme/http', 'version' => '2.4.4', 'advisory_id' => 'PKSA-1', 'title' => 'Old', 'affected_versions' => '<2.4.5']);
+    $connection = ['connection_id' => $this->repository->connection_id, 'audited_at' => now()];
+
+    $main = $this->repository;
+    $main->forceFill(['audited_at' => now()])->save();
+    $advisory($main, 'main');
+
+    $live = Repository::factory()->create($connection + ['slug' => 'live', 'production_commit' => str_repeat('b', 40), 'production_differs' => true]);
+    $advisory($live, 'production');
+
+    // Production runs the main branch's lock file: affected on both, though the list counts it once.
+    $same = Repository::factory()->create($connection + ['slug' => 'same', 'production_commit' => str_repeat('b', 40), 'production_differs' => false]);
+    $advisory($same, 'main');
+    $advisory($same, 'production');
+
+    $clean = Repository::factory()->create($connection + ['slug' => 'clean']);
+
+    // Found before its connection turned the audit off.
+    $off = Repository::factory()->create(['connection_id' => Connection::factory()->create(['tenant_id' => $main->tenant_id, 'settings' => ['workspace' => 'acme']])->id, 'slug' => 'off', 'audited_at' => now()]);
+    $advisory($off, 'main');
+
+    ($this->actingAsAdmin)();
+
+    livewire(ManageRepositories::class)
+        ->filterTable('advisories', 'main')
+        ->assertCanSeeTableRecords([$main, $same])
+        ->assertCanNotSeeTableRecords([$live, $clean, $off])
+        ->filterTable('advisories', 'production')
+        ->assertCanSeeTableRecords([$live, $same])
+        ->assertCanNotSeeTableRecords([$main, $clean, $off])
+        ->filterTable('advisories', 'any')
+        ->assertCanSeeTableRecords([$main, $live, $same])
+        ->assertCanNotSeeTableRecords([$clean, $off]);
+});
+
+it('says the pull request in a word in the list, and warns when only production is still affected', function () {
+    $this->repository->vulnerabilities()->create(['target' => 'production', 'package' => 'acme/http', 'version' => '2.4.4', 'advisory_id' => 'PKSA-1', 'title' => 'Old', 'affected_versions' => '<2.4.5']);
+    $this->repository->forceFill(['audited_at' => now(), 'production_commit' => str_repeat('b', 40), 'production_differs' => true, 'security_update_status' => SecurityUpdate::OPEN])->save();
+    ($this->actingAsAdmin)();
+
+    livewire(ManageRepositories::class)
+        ->assertSee('1 on production · PR open')
+        ->assertTableColumnExists('vulnerabilities_count', fn ($column): bool => $column->getColor(0) === 'warning', $this->repository);
 });
 
 it('does not call an advisory resolved on the main branch because the main branch\'s copy is filtered away', function () {

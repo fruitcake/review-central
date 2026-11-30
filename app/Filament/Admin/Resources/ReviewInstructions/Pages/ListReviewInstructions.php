@@ -3,6 +3,7 @@
 namespace App\Filament\Admin\Resources\ReviewInstructions\Pages;
 
 use App\Filament\Admin\Resources\ReviewInstructions\ReviewInstructionResource;
+use App\Filament\Concerns\HasWideContent;
 use App\Services\ReviewInstructions;
 use Filament\Actions\Action;
 use Filament\Actions\CreateAction;
@@ -13,6 +14,8 @@ use Filament\Resources\Pages\ListRecords;
 
 class ListReviewInstructions extends ListRecords
 {
+    use HasWideContent;
+
     protected static string $resource = ReviewInstructionResource::class;
 
     protected function getHeaderActions(): array
