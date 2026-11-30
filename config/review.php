@@ -137,6 +137,19 @@ return [
     ],
 
     /*
+    | The pull request with the security updates of a repository's Composer
+    | packages, for a team that has them opened: the branch it is built on, which
+    | is overwritten each time, who its commit is by, and the seconds Composer may
+    | take in the sandbox.
+    */
+    'security_updates' => [
+        'branch' => env('REVIEW_SECURITY_UPDATES_BRANCH', 'review-central/security-updates'),
+        'author' => env('REVIEW_SECURITY_UPDATES_AUTHOR', 'Review Central'),
+        'email' => env('REVIEW_SECURITY_UPDATES_EMAIL', 'review-central@users.noreply.github.com'),
+        'timeout' => (int) env('REVIEW_SECURITY_UPDATES_TIMEOUT', 900),
+    ],
+
+    /*
     | The container runner: a queued job on this installation's own worker, which
     | clones the repository and runs the reviewer in a sandboxed container.
     */

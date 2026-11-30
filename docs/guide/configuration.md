@@ -80,6 +80,9 @@ See [`cloudflare/README.md`](https://github.com/fruitcake/review-central/blob/ma
 | `REVIEW_SECURITY_TIMEOUT` | `3600` | Seconds a security review of a whole branch may take. |
 | `SECURITY_REVIEW_MAX_BUDGET` | `20` | The most a security review may cost, in dollars. |
 | `SECURITY_REVIEW_MODEL`, `SECURITY_REVIEW_EFFORT` | the reviewer's own | The model and effort of a security review. |
+| `REVIEW_SECURITY_UPDATES_BRANCH` | `review-central/security-updates` | The branch the pull request with a repository's security updates is built on. It is overwritten each time. |
+| `REVIEW_SECURITY_UPDATES_AUTHOR`, `REVIEW_SECURITY_UPDATES_EMAIL` | `Review Central`, `review-central@users.noreply.github.com` | Who the commit with the updates is by. |
+| `REVIEW_SECURITY_UPDATES_TIMEOUT` | `900` | Seconds Composer may take to work out the updates. |
 
 ## Signing in and connecting
 

@@ -7,6 +7,7 @@ namespace App\Runners\Container;
 use App\Exceptions\CheckoutFailed;
 use App\Models\Repository;
 use App\SourceControl\PullRef;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Process;
 
 /**
@@ -198,6 +199,55 @@ class Checkout
         $this->git($repository, $directory, ['checkout', '--force', '--detach', $commit ?? "origin/{$branch}"], 'checkout');
         // Twice forced: also what is ignored, and directories with a repository of their own.
         $this->git($repository, $directory, ['clean', '-ffdx'], 'clean');
+
+        return trim($this->git($repository, $directory, ['rev-parse', 'HEAD'], 'rev-parse'));
+    }
+
+    /**
+     * A copy of a clone without its git directory, for a step whose result is
+     * pushed afterwards: git then runs with the host's credentials in a clone no
+     * sandbox ever wrote, and takes one file from the copy.
+     *
+     * @throws CheckoutFailed
+     */
+    public function export(string $directory, string $to): void
+    {
+        File::ensureDirectoryExists($to, 0700);
+
+        // Links stay links: followed, one could bring a file of this worker's own
+        // into what the sandbox reads.
+        $copied = Process::timeout(self::TIMEOUT)->run(['cp', '-a', rtrim($directory, '/').'/.', $to]);
+
+        if ($copied->failed()) {
+            throw CheckoutFailed::during('copy', $copied->errorOutput());
+        }
+
+        File::deleteDirectory("{$to}/.git");
+    }
+
+    /**
+     * Commits one changed file of a clone and puts the commit on a branch of the
+     * repository's host, over whatever that branch had: the branch is this
+     * application's own, built again from the main branch each time.
+     *
+     * @return string the commit that was pushed
+     *
+     * @throws CheckoutFailed when the host refuses the push, as it does a token that may only read
+     */
+    public function pushFile(Repository $repository, string $directory, string $branch, string $path, string $message): string
+    {
+        $this->guard($branch);
+        $this->guard($path);
+
+        $this->git($repository, $directory, ['add', '--', $path], 'add');
+        $this->git($repository, $directory, [
+            '-c', 'user.name='.config('review.security_updates.author'),
+            '-c', 'user.email='.config('review.security_updates.email'),
+            // The worker's own git settings must not ask for a signature it cannot give.
+            '-c', 'commit.gpgsign=false',
+            'commit', '--quiet', '--message', $message,
+        ], 'commit');
+        $this->git($repository, $directory, ['push', '--force', 'origin', "HEAD:refs/heads/{$branch}"], 'push');
 
         return trim($this->git($repository, $directory, ['rev-parse', 'HEAD'], 'rev-parse'));
     }

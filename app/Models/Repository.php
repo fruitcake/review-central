@@ -35,6 +35,16 @@ use Illuminate\Database\Eloquent\SoftDeletes;
  * @property array<int, string>|null $review_available_providers
  * @property CarbonInterface|null $review_available_at
  * @property CarbonInterface|null $webhook_received_at
+ * @property CarbonInterface|null $audited_at When the composer.lock on the main branch was last checked against the advisories.
+ * @property string|null $production_environment The environment that is live, by its slug on the host, where it is not found by itself.
+ * @property string|null $production_commit The commit production runs, as the host's deployments say.
+ * @property CarbonInterface|null $production_deployed_at
+ * @property bool $production_differs Whether that commit has another composer.lock than the main branch.
+ * @property string|null $security_update_status How the pull request with the security updates stands: see SecurityUpdate.
+ * @property int|null $security_update_pull_request
+ * @property string|null $security_update_note
+ * @property string|null $security_update_key The lock file and advisories the last attempt was made for.
+ * @property CarbonInterface|null $security_update_at
  * @property CarbonInterface|null $deleted_at
  */
 class Repository extends Model
@@ -67,6 +77,11 @@ class Repository extends Model
             'review_available_providers' => 'array',
             'review_available_at' => 'datetime',
             'webhook_received_at' => 'datetime',
+            'audited_at' => 'datetime',
+            'production_deployed_at' => 'datetime',
+            'production_differs' => 'boolean',
+            'security_update_pull_request' => 'integer',
+            'security_update_at' => 'datetime',
         ];
     }
 
@@ -125,6 +140,14 @@ class Repository extends Model
     public function openFindings(): HasMany
     {
         return $this->hasMany(OpenFinding::class);
+    }
+
+    /**
+     * @return HasMany<RepositoryVulnerability, $this>
+     */
+    public function vulnerabilities(): HasMany
+    {
+        return $this->hasMany(RepositoryVulnerability::class);
     }
 
     /**

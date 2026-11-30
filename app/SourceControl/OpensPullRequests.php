@@ -29,4 +29,11 @@ interface OpensPullRequests
      * @throws RequestException when the host refuses it
      */
     public function openPullRequest(string $branch, ?string $destination, string $title, string $description, bool $draft): array;
+
+    /**
+     * Closes an open pull request without merging it: declined, on Bitbucket.
+     *
+     * @throws RequestException when the host refuses it
+     */
+    public function closePullRequest(int $id): void;
 }

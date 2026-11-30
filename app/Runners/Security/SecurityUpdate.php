@@ -1,0 +1,532 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Runners\Security;
+
+use App\Exceptions\CheckoutFailed;
+use App\Jobs\RunSecurityUpdate;
+use App\Models\Repository;
+use App\Runners\Container\Checkout;
+use App\Runners\Container\Sandbox;
+use App\Runners\Container\Sandboxes;
+use App\Runners\Runners;
+use App\Services\DependencyAudit;
+use App\SourceControl\OpensPullRequests;
+use App\SourceControl\SourceControl;
+use Illuminate\Support\Facades\File;
+use Throwable;
+
+/**
+ * The pull request with a repository's security updates: every Composer package
+ * an advisory names moved to a version without one, and nothing else changed.
+ *
+ * There is one at a time, on a branch of this application's own. It is built
+ * from the main branch each time, so a new advisory or a main branch that moved
+ * on rewrites the same pull request rather than opening a second one, and it
+ * never conflicts for long. Once the main branch has no advisory left it is
+ * closed, where it was not merged.
+ *
+ * Composer runs in a sandbox, on a copy of the checkout without its git
+ * directory, and installs and runs nothing of the project. The worker takes the
+ * lock file it wrote, commits that in a clone no sandbox touched, and pushes.
+ * The host's token never enters the sandbox.
+ */
+class SecurityUpdate
+{
+    /** A job is making the pull request. */
+    public const QUEUED = 'queued';
+
+    /** The pull request is open, with the updates for the lock file as it is on the main branch. */
+    public const OPEN = 'open';
+
+    /** Composer finds no set of versions without an advisory that fits composer.json. */
+    public const IMPOSSIBLE = 'impossible';
+
+    /** Someone closed the pull request without merging it: left so until something changes. */
+    public const CLOSED = 'closed';
+
+    /** It could not be made or opened, for a reason that is not the project's: tried again by the next audit. */
+    public const FAILED = 'failed';
+
+    /** What Composer says when no set of versions fits the project's requirements. */
+    protected const UNRESOLVABLE = 'Your requirements could not be resolved';
+
+    /** Seconds a queued attempt is waited for before another is queued. */
+    protected const QUEUED_FOR = 7200;
+
+    /** The most of what Composer said that is kept as the reason. */
+    protected const NOTE_LENGTH = 1500;
+
+    public function __construct(
+        protected DependencyAudit $audit,
+        protected Checkout $checkout,
+        protected Sandbox $sandbox,
+        protected Sandboxes $sandboxes,
+        protected Runners $runners,
+    ) {}
+
+    /**
+     * Decides, after an audit, what becomes of the pull request: opened or built
+     * again when the lock file or the advisories changed, closed when nothing is
+     * affected any more, and left as it is otherwise.
+     *
+     * @param  array{lock: string|null, found: list<array<string, mixed>>, ...}  $audit  what the main branch has: the pull request is made from there, whatever production runs
+     * @param  bool  $force  tries again what was impossible, closed or failed for this same lock file
+     */
+    public function after(Repository $repository, array $audit, bool $force = false): void
+    {
+        $host = $this->host($repository);
+
+        // No longer asked for: what was open is closed, as when nothing is affected.
+        if (DependencyAudit::mode($repository) !== DependencyAudit::FIX) {
+            $this->retire($repository, $host);
+
+            return;
+        }
+
+        if ($audit['lock'] === null || $audit['found'] === []) {
+            $this->retire($repository, $host);
+
+            return;
+        }
+
+        $key = $this->audit->key($audit['lock'], $audit['found']);
+
+        if ($host === null) {
+            $this->settle($repository, self::FAILED, 'This connection opens no pull request: it only reads, or its host has none.', $key, $repository->security_update_pull_request);
+
+            return;
+        }
+
+        if (! $this->runners->containerFor($repository->runnerName())->available()) {
+            $this->settle($repository, self::FAILED, 'No runner that reads the code is set up. The update runs in a Cloudflare sandbox or in Docker.', $key, $repository->security_update_pull_request);
+
+            return;
+        }
+
+        if (! $force && $repository->security_update_key === $key && $this->stands($repository, $host)) {
+            return;
+        }
+
+        $this->settle($repository, self::QUEUED, null, $key, $repository->security_update_pull_request);
+
+        RunSecurityUpdate::dispatch((int) $repository->getKey())
+            ->onConnection(config('review.container.connection') ?: null)
+            ->onQueue(config('review.container.queue'));
+    }
+
+    /**
+     * Makes the lock file with the updates and puts it in the pull request.
+     */
+    public function run(Repository $repository): void
+    {
+        $directory = rtrim((string) config('review.container.work_directory'), '/')."/{$repository->getKey()}-security-update";
+        $branch = (string) config('review.security_updates.branch');
+
+        // Turned off while the job waited: nothing is pushed, and the next audit
+        // sees to a pull request that is still open.
+        if (DependencyAudit::mode($repository) !== DependencyAudit::FIX) {
+            $this->settle($repository, $repository->security_update_pull_request === null ? null : self::OPEN, null, $repository->security_update_key, $repository->security_update_pull_request);
+
+            return;
+        }
+
+        try {
+            File::deleteDirectory($directory);
+            File::ensureDirectoryExists($directory, 0700);
+
+            $host = $this->host($repository);
+            $main = $host?->getRepository()['mainbranch']['name'] ?? null;
+
+            if ($host === null || ! is_string($main) || $main === '') {
+                $this->settle($repository, self::FAILED, 'The repository\'s main branch could not be read from its host.', $repository->security_update_key, $repository->security_update_pull_request);
+
+                return;
+            }
+
+            $this->checkout->clone($repository, $main, null, "{$directory}/clone");
+
+            // The lock file as the clone has it: the main branch may have moved on
+            // since the audit that asked for this.
+            $before = $this->plain("{$directory}/clone/composer.lock");
+            $found = $before === null ? [] : $this->audit->advisories($before);
+
+            if ($before === null || $found === []) {
+                $this->retire($repository, $host);
+
+                return;
+            }
+
+            $key = $this->audit->key($before, $found);
+            $said = '';
+            $after = $this->update($repository, "{$directory}/clone", "{$directory}/work", $said);
+
+            // Composer said the project's requirements leave no way out: that is the
+            // project's, and stays so until its lock file or the advisories change.
+            // Anything else that went wrong, such as a registry that did not answer
+            // or a Composer too old, is tried again and closes nothing.
+            if ($after === null && ! str_contains($said, self::UNRESOLVABLE)) {
+                $this->settle($repository, self::FAILED, $this->reason($said), $key, $repository->security_update_pull_request);
+
+                return;
+            }
+
+            if ($after === null) {
+                $this->close($host, $branch, 'No update is possible any more for the lock file as it is on the main branch now, so this pull request is closed. Review Central lists why on the repository\'s page.');
+                $this->settle($repository, self::IMPOSSIBLE, $this->reason($said), $key);
+
+                return;
+            }
+
+            $remaining = $this->audit->advisories($after);
+            $resolved = array_values(array_filter($found, fn (array $advisory): bool => ! in_array($this->name($advisory), array_map($this->name(...), $remaining), true)));
+
+            if ($resolved === []) {
+                $this->close($host, $branch, 'No update is possible any more for the lock file as it is on the main branch now, so this pull request is closed. Review Central lists why on the repository\'s page.');
+                $this->settle($repository, self::IMPOSSIBLE, 'Composer changed no package an advisory names. The project\'s composer.json may turn off blocking of versions with an advisory, or ignore these.', $key);
+
+                return;
+            }
+
+            $changes = $this->changes($before, $after);
+            $title = $this->title($resolved);
+
+            File::put("{$directory}/clone/composer.lock", $after);
+
+            try {
+                $this->checkout->pushFile($repository, "{$directory}/clone", $branch, 'composer.lock', $title);
+            } catch (CheckoutFailed $exception) {
+                $this->settle($repository, self::FAILED, "The branch {$branch} could not be pushed. The connection's token needs write access to the repository's contents. ".$exception->getMessage(), $key, $repository->security_update_pull_request);
+
+                return;
+            }
+
+            $description = $this->description($changes, $resolved, $remaining, $main);
+            $open = $host->findOpenPullRequestFromBranch($branch);
+
+            if ($open !== null) {
+                $id = (int) $open['id'];
+                $status = $host->updatePullRequestDescription((string) $id, $title, $description);
+
+                // The branch has the new lock file by now, under the old words.
+                if ($status < 200 || $status >= 300) {
+                    $this->settle($repository, self::FAILED, "The branch was pushed, but the host refused the new title and description of the pull request ({$status}).", $key, $id);
+
+                    return;
+                }
+            } else {
+                $id = $host->openPullRequest($branch, $main, $title, $description, false)['id'];
+            }
+
+            $this->settle($repository, self::OPEN, $remaining === [] ? null : count($remaining).' advisory(ies) stay after this update: no version without them fits composer.json.', $key, $id);
+        } catch (Throwable $exception) {
+            report($exception);
+
+            $this->settle($repository, self::FAILED, class_basename($exception).': '.mb_substr($exception->getMessage(), 0, 500), $repository->security_update_key, $repository->security_update_pull_request);
+        } finally {
+            File::deleteDirectory($directory);
+        }
+    }
+
+    /**
+     * Closes the attempt of a job that died, so it does not stay queued.
+     */
+    public function abandon(Repository $repository): void
+    {
+        if ($repository->security_update_status === self::QUEUED) {
+            $this->settle($repository, self::FAILED, 'The update did not finish.', $repository->security_update_key, $repository->security_update_pull_request);
+        }
+    }
+
+    /**
+     * How the pull request stands, for a person: a label, a tone, the pull
+     * request where there is one, and what there is to say. Null where there is
+     * nothing to tell.
+     *
+     * @return array<string, mixed>|null label, tone, url, pull_request and note
+     */
+    public static function describe(Repository $repository): ?array
+    {
+        $status = $repository->security_update_status;
+
+        if ($status === null) {
+            return null;
+        }
+
+        $id = $repository->security_update_pull_request;
+
+        return [
+            'label' => self::label($repository),
+            'tone' => match ($status) {
+                self::OPEN => 'primary',
+                self::QUEUED, self::CLOSED => 'neutral',
+                default => 'danger',
+            },
+            'url' => $id === null ? null : rescue(fn (): string => $repository->sourceControl()->pullRequestUrl($id), null, false),
+            'pull_request' => $id,
+            'note' => match ($status) {
+                self::CLOSED => __('A new one is opened when the lock file on the main branch or the advisories change.'),
+                default => $repository->security_update_note,
+            },
+        ];
+    }
+
+    /**
+     * How the pull request stands, in a few words; null where there is nothing to tell.
+     */
+    public static function label(Repository $repository): ?string
+    {
+        if ($repository->security_update_status === null) {
+            return null;
+        }
+
+        return match ($repository->security_update_status) {
+            self::QUEUED => __('The pull request with the updates is being made'),
+            self::OPEN => __('A pull request with the updates is open'),
+            self::IMPOSSIBLE => __('No update fits what the project requires'),
+            self::CLOSED => __('The pull request was closed without a merge'),
+            default => __('The pull request could not be made'),
+        };
+    }
+
+    /**
+     * Whether what was done for this same lock file and these same advisories is
+     * left as it is.
+     */
+    protected function stands(Repository $repository, SourceControl&OpensPullRequests $host): bool
+    {
+        switch ($repository->security_update_status) {
+            case self::IMPOSSIBLE:
+            case self::CLOSED:
+                return true;
+
+            case self::QUEUED:
+                return $repository->security_update_at !== null && $repository->security_update_at->diffInSeconds(now()) < self::QUEUED_FOR;
+
+            case self::OPEN:
+                // Still open: nothing to do. Gone without the main branch having
+                // changed: someone closed it, and it is not opened again for the same.
+                if ($this->openOne($host, (string) config('review.security_updates.branch')) === null) {
+                    $this->settle($repository, self::CLOSED, null, $repository->security_update_key, $repository->security_update_pull_request);
+                }
+
+                return true;
+
+            default:
+                return false;
+        }
+    }
+
+    /**
+     * Nothing is affected any more, or the team no longer has the updates
+     * opened: the pull request is closed where it is still open, and there is
+     * nothing left to tell.
+     */
+    protected function retire(Repository $repository, (SourceControl&OpensPullRequests)|null $host): void
+    {
+        if ($repository->security_update_status === null) {
+            return;
+        }
+
+        // By its branch, not by a number that a failed attempt may have lost. A
+        // host that refuses throws, and what there is to tell stays for the next audit.
+        if ($host !== null) {
+            $this->close($host, (string) config('review.security_updates.branch'), 'The main branch needs no security update from Review Central any more, so this pull request is closed.');
+        }
+
+        $this->settle($repository, null, null, null);
+    }
+
+    /**
+     * Runs Composer in a sandbox on a copy of the clone, and returns the lock
+     * file it wrote; null when it wrote none.
+     */
+    protected function update(Repository $repository, string $clone, string $work, string &$said): ?string
+    {
+        $this->checkout->export($clone, $work);
+
+        // The worker's own scripts, whatever the project has in their place.
+        foreach (["{$work}/.review", "{$work}/.review/skill"] as $path) {
+            if (is_link($path)) {
+                unlink($path);
+            }
+        }
+
+        File::ensureDirectoryExists("{$work}/.review/skill");
+
+        $result = $this->sandboxes->for(null, $repository, $this->sandbox)->run(
+            "review-{$repository->getKey()}-security-update",
+            'sh .review/skill/security-update.sh',
+            $work,
+            ['CI' => 'true'],
+            trusted: false,
+            timeout: (int) config('review.security_updates.timeout'),
+        );
+
+        $said = $this->plain("{$work}/security-update.log", 500_000) ?? trim($result->output().$result->errorOutput());
+        $lock = $result->successful() ? $this->plain("{$work}/security-update.lock") : null;
+
+        return $lock !== null && $this->audit->lockedPackages($lock) !== [] ? $lock : null;
+    }
+
+    /**
+     * A file the sandbox may have written, read as data: never through a link,
+     * and not past a size no lock file has.
+     */
+    protected function plain(string $path, int $limit = 20_000_000): ?string
+    {
+        return is_file($path) && ! is_link($path) && filesize($path) <= $limit ? (string) File::get($path) : null;
+    }
+
+    /**
+     * Why Composer could not, in its own words: its problems where it lists them,
+     * else the end of what it said.
+     */
+    protected function reason(string $said): string
+    {
+        $said = trim($said);
+        $from = strpos($said, self::UNRESOLVABLE);
+        $said = $from === false ? mb_substr($said, -self::NOTE_LENGTH) : mb_substr(substr($said, $from), 0, self::NOTE_LENGTH);
+
+        return $said === '' ? 'Composer left no lock file and said nothing.' : $said;
+    }
+
+    /**
+     * Closes the branch's pull request where it is open, and says why on it.
+     */
+    protected function close(SourceControl&OpensPullRequests $host, string $branch, string $why): void
+    {
+        $id = $this->openOne($host, $branch);
+
+        if ($id !== null) {
+            $host->addPullRequestComment((string) $id, $why);
+            $host->closePullRequest($id);
+        }
+    }
+
+    /**
+     * The open pull request of the branch, by its number.
+     */
+    protected function openOne(SourceControl&OpensPullRequests $host, string $branch): ?int
+    {
+        $open = $host->findOpenPullRequestFromBranch($branch);
+
+        return $open === null ? null : (int) $open['id'];
+    }
+
+    /**
+     * The repository's host, where this application may open a pull request on it.
+     */
+    protected function host(Repository $repository): (SourceControl&OpensPullRequests)|null
+    {
+        $client = $repository->sourceControl();
+
+        return $client instanceof OpensPullRequests && $client->publishes() ? $client : null;
+    }
+
+    protected function settle(Repository $repository, ?string $status, ?string $note, ?string $key, ?int $pullRequest = null): void
+    {
+        $repository->forceFill([
+            'security_update_status' => $status,
+            'security_update_note' => $note,
+            'security_update_key' => $key,
+            'security_update_pull_request' => $pullRequest,
+            'security_update_at' => $status === null ? null : now(),
+        ])->save();
+    }
+
+    /**
+     * @param  array<string, mixed>  $advisory
+     */
+    protected function name(array $advisory): string
+    {
+        return "{$advisory['package']}:{$advisory['advisory_id']}";
+    }
+
+    /**
+     * What differs between two lock files, by package.
+     *
+     * @return array{updated: list<array{0: string, 1: string, 2: string}>, added: list<string>, removed: list<string>}
+     */
+    protected function changes(string $before, string $after): array
+    {
+        $from = $this->audit->lockedPackages($before);
+        $to = $this->audit->lockedPackages($after);
+        $updated = [];
+
+        foreach ($to as $package => ['version' => $version]) {
+            if (isset($from[$package]) && $from[$package]['version'] !== $version) {
+                $updated[] = [$package, $from[$package]['version'], $version];
+            }
+        }
+
+        return ['updated' => $updated, 'added' => array_keys(array_diff_key($to, $from)), 'removed' => array_keys(array_diff_key($from, $to))];
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $resolved
+     */
+    protected function title(array $resolved): string
+    {
+        $packages = array_values(array_unique(array_column($resolved, 'package')));
+
+        return count($packages) === 1 ? "Security update of {$packages[0]}" : 'Security updates of '.count($packages).' Composer packages';
+    }
+
+    /**
+     * @param  array{updated: list<array{0: string, 1: string, 2: string}>, added: list<string>, removed: list<string>}  $changes
+     * @param  list<array<string, mixed>>  $resolved
+     * @param  list<array<string, mixed>>  $remaining
+     */
+    protected function description(array $changes, array $resolved, array $remaining, string $main): string
+    {
+        $lines = [
+            'Moves the Composer packages that have a security advisory to a version without one. Only `composer.lock` changes, and every other package stays at the version it was locked at.',
+            '',
+            '| Package | From | To |',
+            '|---|---|---|',
+            ...array_map(fn (array $change): string => "| `{$this->plainText($change[0])}` | {$this->plainText($change[1])} | {$this->plainText($change[2])} |", $changes['updated']),
+            '',
+            '**Advisories this resolves**',
+            '',
+            ...array_map($this->advisoryLine(...), $resolved),
+        ];
+
+        if ($remaining !== []) {
+            array_push($lines, '', '**Still affected after this**, since no version without the advisory fits `composer.json`:', '', ...array_map($this->advisoryLine(...), $remaining));
+        }
+
+        foreach (['added' => 'Added, as a newer version requires them', 'removed' => 'Removed, as nothing requires them any more'] as $kind => $label) {
+            if ($changes[$kind] !== []) {
+                array_push($lines, '', "{$label}: ".implode(', ', array_map(fn (string $package): string => "`{$this->plainText($package)}`", $changes[$kind])).'.');
+            }
+        }
+
+        array_push($lines, '', '---', "Made by Review Central with `composer update --minimal-changes`, without installing or running anything of the project. It is built again from `{$this->plainText($main)}` when the lock file there or the advisories change. Closed without a merge, it stays closed until then.");
+
+        return implode("\n", $lines);
+    }
+
+    /**
+     * @param  array<string, mixed>  $advisory
+     */
+    protected function advisoryLine(array $advisory): string
+    {
+        $title = $this->plainText((string) $advisory['title']);
+        $details = implode(', ', array_filter([$advisory['cve'] ?? null, $advisory['severity'] ?? null]));
+
+        return "- `{$this->plainText((string) $advisory['package'])}` {$this->plainText((string) $advisory['version'])}: "
+            .(is_string($advisory['link'] ?? null) && preg_match('#^https://[^\s()<>]+$#', $advisory['link']) === 1 ? "[{$title}]({$advisory['link']})" : $title)
+            .($details === '' ? '' : " ({$this->plainText($details)})");
+    }
+
+    /**
+     * Text from a lock file or an advisory, without what Markdown would read as
+     * a table cell, a link or code.
+     */
+    protected function plainText(string $text): string
+    {
+        return trim(str_replace(['|', '[', ']', '`', '<', '>', "\r", "\n"], ['/', '(', ')', "'", '(', ')', ' ', ' '], $text));
+    }
+}

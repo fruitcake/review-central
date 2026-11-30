@@ -157,6 +157,71 @@
             </section>
         </div>
 
+        @if ($dependencies !== null)
+            <div class="rc-row">
+                <section class="rc-card rc-grow-1" aria-labelledby="rc-dependencies">
+                    <div class="rc-card-bar">
+                        <h2 id="rc-dependencies">{{ __('Composer packages with a security advisory') }}</h2>
+                        @if ($repository->audited_at !== null)
+                            <span class="rc-muted">{{ __('Checked :when', ['when' => $repository->audited_at->diffForHumans()]) }}</span>
+                        @endif
+                    </div>
+                    @if ($dependencies['update'] !== null)
+                        <div class="rc-pad rc-update">
+                            <strong class="rc-tone-{{ $dependencies['update']['tone'] }}">
+                                {{ $dependencies['update']['label'] }}
+                                @if ($dependencies['update']['url'] !== null)
+                                    · <a href="{{ $dependencies['update']['url'] }}" target="_blank" rel="noopener">#{{ $dependencies['update']['pull_request'] }} →</a>
+                                @endif
+                            </strong>
+                            @if (filled($dependencies['update']['note']))
+                                <span class="rc-muted rc-update-note">{{ $dependencies['update']['note'] }}</span>
+                            @endif
+                        </div>
+                    @endif
+                    {{-- One statement each: a block here would be read together with the short forms above it. --}}
+                    @php($onMain = $dependencies['vulnerabilities']->get('main', collect()))
+                    @php($onProduction = $dependencies['vulnerabilities']->get('production', collect()))
+                    @php($deployed = collect([$repository->production_commit ? substr($repository->production_commit, 0, 7) : null, $repository->production_deployed_at ? __('deployed :when', ['when' => $repository->production_deployed_at->diffForHumans()]) : null])->filter()->implode(' · '))
+                    @foreach ($repository->production_differs ? ['main' => $onMain, 'production' => $onProduction] : ['main' => $onMain] as $target => $vulnerabilities)
+                        @if ($repository->production_differs)
+                            <div class="rc-pad rc-update">
+                                <strong>{{ $target === 'main' ? __('On the main branch') : __('On production') }}</strong>
+                                @if ($target === 'production')
+                                    <span class="rc-muted">
+                                        {{ __('Production runs another lock file than the main branch.') }}
+                                        @if ($dependencies['commitUrl'] !== null)<a href="{{ $dependencies['commitUrl'] }}" target="_blank" rel="noopener">{{ $deployed }}</a>@else{{ $deployed }}@endif
+                                    </span>
+                                @endif
+                            </div>
+                        @endif
+                        <div class="rc-activity">
+                            @forelse ($vulnerabilities as $vulnerability)
+                                @php($severity = strtolower((string) ($vulnerability->severity ?? 'low')))
+                                <a href="{{ $vulnerability->link ?? 'https://packagist.org/packages/'.$vulnerability->package.'/advisories' }}" target="_blank" rel="noopener">
+                                    <span class="rc-chip rc-chip-{{ in_array($severity, ['high', 'medium', 'low'], true) ? $severity : ($severity === 'critical' ? 'high' : 'low') }}">{{ $severityLabel($severity) }}</span>
+                                    <span>
+                                        <strong>{{ $vulnerability->title }}</strong>
+                                        <span class="rc-muted rc-mono">{{ $vulnerability->package }} {{ $vulnerability->version }}</span>
+                                        <span class="rc-muted">{{ collect([
+                                            $vulnerability->cve,
+                                            $vulnerability->is_dev ? __('only for development') : null,
+                                            $target === 'production' && ! $onMain->contains('advisory_id', $vulnerability->advisory_id) ? __('resolved on the main branch, not deployed yet') : null,
+                                        ])->filter()->implode(' · ') }}</span>
+                                    </span>
+                                </a>
+                            @empty
+                                <span class="rc-muted rc-pad">{{ $target === 'main' ? __('No package on the main branch has a security advisory.') : __('No package on production has a security advisory.') }}</span>
+                            @endforelse
+                        </div>
+                    @endforeach
+                    @if (! $repository->production_differs && $repository->production_commit !== null)
+                        <span class="rc-muted rc-pad">{{ __('Production runs the same lock file as the main branch.') }} {{ $deployed }}</span>
+                    @endif
+                </section>
+            </div>
+        @endif
+
         <div class="rc-row">
             <section class="rc-card rc-grow-1" aria-labelledby="rc-open-findings">
                 <div class="rc-card-bar">

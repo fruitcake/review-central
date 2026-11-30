@@ -15,6 +15,8 @@ Schedule::command('review:refresh-sandbox')->hourly();
 // Whose turn the open pull requests are, where a delivery was missed.
 Schedule::command('review:sync-pull-requests')->dailyAt('04:50');
 Schedule::command('review:check-open-findings')->dailyAt('05:00');
+// The lock files against today's advisories, and the pull request with the updates.
+Schedule::command('review:audit-dependencies')->dailyAt('05:10');
 // The numbers behind Horizon's metrics page.
 Schedule::command('horizon:snapshot')->everyFiveMinutes();
 // What the installation is doing, for the admin panel's capacity figures.

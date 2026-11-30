@@ -1,0 +1,295 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services;
+
+use App\Models\Repository;
+use App\Models\RepositoryVulnerability;
+use App\SourceControl\ReadOnlyClient;
+use App\SourceControl\ReadsDeployments;
+use Composer\Semver\Semver;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\RequestException;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Throwable;
+
+/**
+ * Checks the composer.lock on a repository's main branch against Packagist's
+ * security advisories, as `composer audit --locked` would, so an advisory
+ * published today shows up for a repository nobody pushed to. Where the host
+ * says which commit production runs and that has another lock file, that one is
+ * checked too.
+ *
+ * The lock file is read from the host each time and not kept: the audit is a
+ * request to the host and one to Packagist, and nothing of the repository is
+ * stored here but what the advisories say about it.
+ */
+class DependencyAudit
+{
+    public const ADVISORIES_URL = 'https://packagist.org/api/security-advisories/';
+
+    /** A team's setting: the lock files are audited, and listed where they are affected. */
+    public const CHECK = 'check';
+
+    /** As CHECK, and a pull request with the updates is opened. */
+    public const FIX = 'fix';
+
+    /** Packages per request to Packagist. */
+    protected const BATCH_SIZE = 100;
+
+    /**
+     * The advisories already fetched, by package, so a run over every repository
+     * asks for a shared package once.
+     *
+     * @var array<string, list<array<string, mixed>>>
+     */
+    protected array $advisories = [];
+
+    /**
+     * What the repository's team has set: CHECK, FIX, or null for neither.
+     */
+    public static function mode(Repository $repository): ?string
+    {
+        $mode = ReviewSettings::defaults($repository->tenant)->security_updates;
+
+        return in_array($mode, [self::CHECK, self::FIX], true) ? $mode : null;
+    }
+
+    /**
+     * Replaces the repository's vulnerabilities with what the advisories say about
+     * the lock file on its main branch, and about the one production runs where
+     * that is another: what is live is what an advisory can hurt, and a fix on
+     * the main branch helps nobody until it is deployed.
+     *
+     * @return array{lock: string|null, found: list<array<string, mixed>>, production: array{commit: string, differs: bool, found: list<array<string, mixed>>}|null}|null null when the host would not show the file: what was found before stays
+     *
+     * @throws RequestException|ConnectionException when the host or Packagist does not answer; what was found before stays
+     */
+    public function audit(Repository $repository): ?array
+    {
+        $lock = $repository->sourceControl()->fileOnMainBranch('composer.lock');
+
+        if ($lock === null) {
+            return null;
+        }
+
+        // A repository without a lock file has nothing to audit, and that is an answer too.
+        $found = $lock === false ? [] : $this->advisories($lock);
+
+        // A token that may not read the deployments audits the main branch alone.
+        // A host that fails for another reason throws: what was known of
+        // production stays, and the audit is tried again.
+        try {
+            $deployed = $this->deployed($repository);
+        } catch (RequestException $exception) {
+            if (! in_array($exception->response->status(), [401, 403, 404], true)) {
+                throw $exception;
+            }
+
+            $deployed = null;
+        }
+
+        $deployedLock = $deployed === null ? null : self::deployments($repository)?->fileAtCommit($deployed['commit'], 'composer.lock');
+        $differs = is_string($deployedLock) && $deployedLock !== $lock;
+        $live = $differs ? $this->advisories($deployedLock) : [];
+
+        DB::transaction(function () use ($repository, $found, $live, $deployed, $differs): void {
+            $repository->vulnerabilities()->delete();
+
+            foreach ($found as $attributes) {
+                $repository->vulnerabilities()->create($attributes + ['target' => RepositoryVulnerability::MAIN]);
+            }
+
+            foreach ($live as $attributes) {
+                $repository->vulnerabilities()->create($attributes + ['target' => RepositoryVulnerability::PRODUCTION]);
+            }
+
+            $repository->forceFill([
+                'audited_at' => now(),
+                'production_commit' => $deployed['commit'] ?? null,
+                'production_deployed_at' => $deployed['deployed_at'] ?? null,
+                'production_differs' => $differs,
+            ])->save();
+        });
+
+        return [
+            'lock' => $lock === false ? null : $lock,
+            'found' => $found,
+            'production' => $deployed === null ? null : ['commit' => $deployed['commit'], 'differs' => $differs, 'found' => $live],
+        ];
+    }
+
+    /**
+     * The repository's host, where it says what was deployed. Also through a
+     * connection that only reads: this is reading.
+     */
+    public static function deployments(Repository $repository): ?ReadsDeployments
+    {
+        $client = $repository->sourceControl();
+        $client = $client instanceof ReadOnlyClient ? $client->inner() : $client;
+
+        return $client instanceof ReadsDeployments ? $client : null;
+    }
+
+    /**
+     * The environments to choose the live one from, by slug, kept for a few
+     * minutes: a form asks for them on every render.
+     *
+     * @return array<string, string>
+     */
+    public static function environmentOptions(Repository $repository): array
+    {
+        return Cache::remember("review.environments.{$repository->getKey()}", 300, fn (): array => rescue(
+            fn (): array => collect(self::deployments($repository)?->environments() ?? [])->pluck('name', 'slug')->all(), [], false,
+        ));
+    }
+
+    /**
+     * The environment that is live: the one the repository names, else the first
+     * the host calls production, in the order the host lists them. With several
+     * of those the first may not be the live one, and someone can choose.
+     *
+     * @param  list<array{id: string, slug: string, name: string, production: bool}>  $environments
+     * @return array{id: string, slug: string, name: string, production: bool}|null
+     */
+    public static function liveEnvironment(Repository $repository, array $environments): ?array
+    {
+        if (filled($repository->production_environment)) {
+            return collect($environments)->firstWhere('slug', $repository->production_environment);
+        }
+
+        return collect($environments)->firstWhere('production', true);
+    }
+
+    /**
+     * The commit production runs, as the host's deployments say; null where the
+     * host keeps none, or nothing was deployed to the live environment yet.
+     *
+     * @return array{commit: string, deployed_at: Carbon|null}|null
+     *
+     * @throws RequestException|ConnectionException
+     */
+    public function deployed(Repository $repository): ?array
+    {
+        $host = self::deployments($repository);
+        $environment = $host === null ? null : self::liveEnvironment($repository, $host->environments());
+        $deployment = $host === null || $environment === null ? null : $host->lastDeployment($environment['id']);
+
+        return $deployment === null ? null : [
+            'commit' => $deployment['commit'],
+            'deployed_at' => rescue(fn (): ?Carbon => $deployment['deployed_at'] === null ? null : Carbon::parse($deployment['deployed_at']), null, false),
+        ];
+    }
+
+    /**
+     * The advisories that affect a lock file's packages at the versions it installs.
+     *
+     * @return list<array<string, mixed>>
+     *
+     * @throws RequestException|ConnectionException
+     */
+    public function advisories(string $lock): array
+    {
+        $packages = $this->lockedPackages($lock);
+        $this->fetch(array_keys($packages));
+
+        $found = [];
+
+        foreach ($packages as $name => ['version' => $version, 'is_dev' => $isDev]) {
+            foreach ($this->advisories[$name] ?? [] as $advisory) {
+                if (! isset($advisory['advisoryId']) || ! $this->affects($version, (string) ($advisory['affectedVersions'] ?? ''))) {
+                    continue;
+                }
+
+                $found[] = [
+                    'package' => $name,
+                    'version' => $version,
+                    'is_dev' => $isDev,
+                    'advisory_id' => (string) $advisory['advisoryId'],
+                    'cve' => is_string($advisory['cve'] ?? null) ? $advisory['cve'] : null,
+                    'title' => (string) ($advisory['title'] ?? $advisory['advisoryId']),
+                    'severity' => is_string($advisory['severity'] ?? null) ? strtolower($advisory['severity']) : null,
+                    'link' => is_string($advisory['link'] ?? null) && str_starts_with($advisory['link'], 'https://') ? $advisory['link'] : null,
+                    'affected_versions' => (string) $advisory['affectedVersions'],
+                    'reported_at' => rescue(fn (): ?Carbon => isset($advisory['reportedAt']) ? Carbon::parse((string) $advisory['reportedAt']) : null, null, false),
+                ];
+            }
+        }
+
+        return $found;
+    }
+
+    /**
+     * What an attempt at the updates was made for: this lock file and these
+     * advisories. Another lock or another advisory is a reason to try again; the
+     * same ones are not.
+     *
+     * @param  list<array<string, mixed>>  $found
+     */
+    public function key(string $lock, array $found): string
+    {
+        $advisories = collect($found)->map(fn (array $advisory): string => "{$advisory['package']}@{$advisory['version']}:{$advisory['advisory_id']}")->sort()->values()->all();
+
+        return hash('sha256', hash('sha256', $lock).'|'.implode('|', $advisories));
+    }
+
+    /**
+     * The packages in a lock file with their version, and whether they are only
+     * required for development.
+     *
+     * @return array<string, array{version: string, is_dev: bool}>
+     */
+    public function lockedPackages(string $lock): array
+    {
+        $data = json_decode($lock, true);
+        $packages = [];
+
+        foreach (['packages' => false, 'packages-dev' => true] as $key => $isDev) {
+            foreach (is_array($data) && is_array($data[$key] ?? null) ? $data[$key] : [] as $package) {
+                if (is_array($package) && is_string($package['name'] ?? null) && is_string($package['version'] ?? null)) {
+                    $packages[$package['name']] = ['version' => $package['version'], 'is_dev' => $isDev];
+                }
+            }
+        }
+
+        return $packages;
+    }
+
+    /**
+     * Whether the version falls in an advisory's affected range. A version that
+     * does not parse, such as a branch, is not matched, as composer audit does.
+     */
+    public function affects(string $version, string $affectedVersions): bool
+    {
+        try {
+            return $affectedVersions !== '' && Semver::satisfies($version, $affectedVersions);
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
+    /**
+     * @param  list<string>  $packages
+     *
+     * @throws RequestException|ConnectionException
+     */
+    protected function fetch(array $packages): void
+    {
+        $missing = array_values(array_diff($packages, array_keys($this->advisories)));
+
+        foreach (array_chunk($missing, self::BATCH_SIZE) as $batch) {
+            $advisories = Http::asForm()->timeout(20)->connectTimeout(5)
+                ->post(self::ADVISORIES_URL, ['packages' => $batch])
+                ->throw()
+                ->json('advisories');
+
+            foreach ($batch as $package) {
+                $this->advisories[$package] = is_array($advisories) && is_array($advisories[$package] ?? null) ? array_values($advisories[$package]) : [];
+            }
+        }
+    }
+}

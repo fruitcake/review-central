@@ -85,6 +85,7 @@ class BitbucketDriver implements ExplainsSetup, SourceControlDriver
             permissions: [
                 'pullrequest:write' => __('reads the pull requests and their diff, comments, adds and resolves tasks, approves or requests changes, and writes the description. Bitbucket ticks the repository scopes it implies, which clone the repository and put the status and report on the commit.'),
                 'webhook' => __('only to have "Add it for me" add the webhook for every repository of the workspace: Bitbucket has no screen for that, only its API.'),
+                'pipeline' => __('only to read which commit production runs, so its lock file is audited too where it differs from the main branch. Optional: without it the main branch alone is audited.'),
             ],
             notes: [
                 __('Workspace access tokens come with Bitbucket\'s Premium plan. Without it, make an API token with scopes for a user account of its own at [id.atlassian.com](https://id.atlassian.com/manage-profile/security/api-tokens), with the same access to repositories, pull requests and webhooks, and fill in that account\'s email under Settings.'),

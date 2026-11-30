@@ -12,6 +12,8 @@ use App\Filament\App\Resources\ReviewRuns\ReviewRunResource;
 use App\Filament\Concerns\RefreshesOnBroadcast;
 use App\Filament\TenantRole;
 use App\Models\Repository;
+use App\Runners\Security\SecurityUpdate;
+use App\Services\DependencyAudit;
 use App\Services\RepositoryOverview;
 use App\Services\RepositorySetup;
 use Filament\Actions\Action;
@@ -83,6 +85,7 @@ class ViewRepository extends ViewRecord
             ActionGroup::make([
                 RepositoryResource::fetchPullRequestsAction(),
                 RepositoryResource::readinessAction()->label(__('Can it be reviewed?')),
+                RepositoryResource::auditAction(),
                 RepositoryResource::reviewSettingsAction(),
                 EditAction::make()
                     ->using(fn (Repository $record, array $data, RepositorySetup $setup): Repository => $setup->update($record, $data)),
@@ -109,6 +112,17 @@ class ViewRepository extends ViewRecord
             'repository' => $this->record,
             'overview' => app(RepositoryOverview::class)->forRepository($this->record, $this->period()),
             'isAdmin' => TenantRole::isAdmin(),
+            // For a team that has it audited, once the lock file was, or something came of the updates.
+            'dependencies' => DependencyAudit::mode($this->record) === null || ($this->record->audited_at === null && $this->record->security_update_status === null) ? null : [
+                'update' => SecurityUpdate::describe($this->record),
+                // By where they are: the main branch, and production where it runs another lock file.
+                'vulnerabilities' => $this->record->vulnerabilities()
+                    ->orderByRaw("case severity when 'critical' then 0 when 'high' then 1 when 'medium' then 2 else 3 end")
+                    ->orderBy('package')
+                    ->get()
+                    ->groupBy('target'),
+                'commitUrl' => $this->record->production_commit === null ? null : rescue(fn (): string => $this->record->sourceControl()->commitUrl($this->record->production_commit), null, false),
+            ],
             'targets' => [
                 'reviews' => ReviewRunResource::getUrl('index', ['filters' => ['repository_id' => ['value' => $id]]]),
                 'pullRequests' => RepositoryResource::pullRequestsUrl($this->record),
