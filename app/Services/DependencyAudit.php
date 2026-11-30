@@ -275,10 +275,11 @@ class DependencyAudit
     }
 
     /**
-     * The packages in a lock file with their version, and whether they are only
-     * required for development.
+     * The packages in a lock file with their version, the commit that version is
+     * locked at where the lock file names one, and whether they are only required
+     * for development.
      *
-     * @return array<string, array{version: string, is_dev: bool}>
+     * @return array<string, array{version: string, is_dev: bool, reference: string|null}>
      */
     public function lockedPackages(string $lock): array
     {
@@ -288,7 +289,9 @@ class DependencyAudit
         foreach (['packages' => false, 'packages-dev' => true] as $key => $isDev) {
             foreach (is_array($data) && is_array($data[$key] ?? null) ? $data[$key] : [] as $package) {
                 if (is_array($package) && is_string($package['name'] ?? null) && is_string($package['version'] ?? null)) {
-                    $packages[$package['name']] = ['version' => $package['version'], 'is_dev' => $isDev];
+                    $reference = $package['source']['reference'] ?? $package['dist']['reference'] ?? null;
+
+                    $packages[$package['name']] = ['version' => $package['version'], 'is_dev' => $isDev, 'reference' => is_string($reference) && $reference !== '' ? $reference : null];
                 }
             }
         }

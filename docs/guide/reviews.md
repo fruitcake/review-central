@@ -196,7 +196,7 @@ The pull request with the updates is always made from the main branch, whatever 
 
 ### The pull request with the updates
 
-Composer makes it, in the sandbox a review runs in: `composer update --minimal-changes`, which since Composer 2.9 refuses any version an advisory names and keeps every other package at the version it was locked at. So only what is affected moves, direct or not, to the newest version without an advisory that `composer.json` allows. Nothing is installed and no script or plugin of the project runs. Only `composer.lock` changes.
+Composer makes it, in the sandbox a review runs in: `composer update --minimal-changes` for the affected packages by name, direct or not. Each moves to the newest version `composer.json` allows, which since Composer 2.9 is never one an advisory names, and what they need moves only as far as it has to. Every other package stays exactly as it was locked, also one that follows a branch such as `dev-main`: a full update would move that to the branch's newest commit. Where a package does move to another commit of the same version, the pull request says so. Nothing is installed and no script or plugin of the project runs. Only `composer.lock` changes.
 
 There is one pull request at a time, on the branch `review-central/security-updates`, which is Review Central's own and overwritten each time:
 

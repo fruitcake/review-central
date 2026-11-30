@@ -7,6 +7,10 @@ use App\Jobs\RunSecurityUpdate;
 use App\Models\Connection;
 use App\Models\Repository;
 use App\Models\User;
+use App\Runners\Container\Checkout;
+use App\Runners\Container\Sandbox;
+use App\Runners\Container\Sandboxes;
+use App\Runners\Runners;
 use App\Runners\Security\SecurityUpdate;
 use App\Services\DependencyAudit;
 use App\SourceControl\BitbucketDriver;
@@ -102,6 +106,7 @@ beforeEach(function () {
             }
 
             if ($command[1] === 'run') {
+                $steps['environment'] = $process->environment;
                 $work = explode(':', $command[array_search('--volume', $command, true) + 1])[0];
                 File::put("{$work}/security-update.log", $said);
 
@@ -363,6 +368,8 @@ it('opens one pull request with the lock file Composer wrote, pushed from a clon
         // Composer ran in the copy, and git pushed from the clone beside it.
         ->and($work)->toEndWith("/{$this->repository->id}-security-update/work")
         ->and(implode(' ', $container))->toContain('sh .review/skill/security-update.sh')
+        // Named, so nothing else moves: not a package that follows a branch either.
+        ->and($steps['environment']['SECURITY_UPDATE_PACKAGES'])->toBe('acme/http')
         ->and(array_slice($push, -4))->toBe(['push', '--force', 'origin', 'HEAD:refs/heads/review-central/security-updates'])
         ->and($steps['pushed'])->toBe($this->updated)
         ->and(File::exists(storage_path("framework/testing/review-work/{$this->repository->id}-security-update")))->toBeFalse();
@@ -397,6 +404,42 @@ it('commits under the connection\'s own address, and the installation\'s where i
     'the connection\'s' => ['abc123@bots.bitbucket.org', 'abc123@bots.bitbucket.org'],
     'the installation\'s' => [null, 'review-central@users.noreply.github.com'],
 ]);
+
+it('says so in the pull request when a package moved to another commit of the same version', function () {
+    $branch = fn (string $commit): string => json_encode(['packages' => [
+        ['name' => 'acme/http', 'version' => $commit === 'old' ? '2.4.4' : '2.4.5'],
+        ['name' => 'acme/guidelines', 'version' => 'dev-main', 'source' => ['reference' => $commit === 'old' ? str_repeat('1', 40) : str_repeat('2', 40)]],
+    ]]);
+    $this->vulnerable = $branch('old');
+    ($this->hosts)($this->vulnerable);
+    ($this->composer)($branch('new'));
+
+    app(SecurityUpdate::class)->run($this->repository);
+
+    Http::assertSent(fn (Request $request): bool => $request->method() === 'POST' && str_ends_with($request->url(), '/acme/shop/pullrequests')
+        && str_contains($request['description'], '| `acme/guidelines` | dev-main (1111111) | dev-main (2222222) |'));
+});
+
+it('names no package to Composer that does not read as one', function () {
+    $this->vulnerable = ($this->lock)(['acme/http' => '2.4.4', 'acme/log' => '1.1.0']);
+    $this->advisory = ['packageName' => '--working-dir=/etc'] + $this->advisory;
+    ($this->hosts)($this->vulnerable);
+    $steps = ($this->composer)($this->updated);
+
+    $update = new class(app(DependencyAudit::class), app(Checkout::class), app(Sandbox::class), app(Sandboxes::class), app(Runners::class)) extends SecurityUpdate
+    {
+        public function names(Repository $repository, string $directory, array $packages): void
+        {
+            $said = '';
+            File::ensureDirectoryExists("{$directory}/clone");
+            $this->update($repository, "{$directory}/clone", "{$directory}/work", $packages, $said);
+        }
+    };
+
+    $update->names($this->repository, storage_path('framework/testing/review-work/names'), ['acme/http', '--working-dir=/etc', 'acme/http', 'Acme/Upper', 'acme/log; rm -rf /', 42]);
+
+    expect($steps['environment']['SECURITY_UPDATE_PACKAGES'])->toBe('acme/http');
+});
 
 it('rewrites the pull request that is open rather than opening a second one', function () {
     ($this->hosts)($this->vulnerable, [['id' => 27]]);

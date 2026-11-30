@@ -49,6 +49,9 @@ class SecurityUpdate
     /** It could not be made or opened, for a reason that is not the project's: tried again by the next audit. */
     public const FAILED = 'failed';
 
+    /** A package's name as Composer takes one: vendor/name, in lower case. */
+    protected const PACKAGE_NAME = '#^[a-z0-9]([_.-]?[a-z0-9]+)*/[a-z0-9](([_.]|-{1,2})?[a-z0-9]+)*$#';
+
     /** What Composer says when no set of versions fits the project's requirements. */
     protected const UNRESOLVABLE = 'Your requirements could not be resolved';
 
@@ -161,7 +164,7 @@ class SecurityUpdate
 
             $key = $this->audit->key($before, $found);
             $said = '';
-            $after = $this->update($repository, "{$directory}/clone", "{$directory}/work", $said);
+            $after = $this->update($repository, "{$directory}/clone", "{$directory}/work", array_column($found, 'package'), $said);
 
             // Composer said the project's requirements leave no way out: that is the
             // project's, and stays so until its lock file or the advisories change.
@@ -340,11 +343,18 @@ class SecurityUpdate
     }
 
     /**
-     * Runs Composer in a sandbox on a copy of the clone, and returns the lock
-     * file it wrote; null when it wrote none.
+     * Runs Composer in a sandbox on a copy of the clone, for the packages an
+     * advisory names and no other, and returns the lock file it wrote; null when
+     * it wrote none.
+     *
+     * @param  array<int, mixed>  $packages
      */
-    protected function update(Repository $repository, string $clone, string $work, string &$said): ?string
+    protected function update(Repository $repository, string $clone, string $work, array $packages, string &$said): ?string
     {
+        // Only names Composer itself would take: they come from the project's lock
+        // file, and end up on a command line in the sandbox.
+        $packages = array_values(array_unique(array_filter($packages, fn (mixed $package): bool => is_string($package) && preg_match(self::PACKAGE_NAME, $package) === 1)));
+
         $this->checkout->export($clone, $work);
 
         // The worker's own scripts, whatever the project has in their place.
@@ -360,7 +370,7 @@ class SecurityUpdate
             "review-{$repository->getKey()}-security-update",
             'sh .review/skill/security-update.sh',
             $work,
-            ['CI' => 'true'],
+            ['CI' => 'true', 'SECURITY_UPDATE_PACKAGES' => implode(' ', $packages)],
             trusted: false,
             timeout: (int) config('review.security_updates.timeout'),
         );
@@ -456,9 +466,16 @@ class SecurityUpdate
         $to = $this->audit->lockedPackages($after);
         $updated = [];
 
-        foreach ($to as $package => ['version' => $version]) {
-            if (isset($from[$package]) && $from[$package]['version'] !== $version) {
+        foreach ($to as $package => ['version' => $version, 'reference' => $reference]) {
+            if (! isset($from[$package])) {
+                continue;
+            }
+
+            if ($from[$package]['version'] !== $version) {
                 $updated[] = [$package, $from[$package]['version'], $version];
+            } elseif ($from[$package]['reference'] !== $reference) {
+                // The same version at another commit, as a package that follows a branch: said too.
+                $updated[] = [$package, $version.' ('.substr((string) $from[$package]['reference'], 0, 7).')', $version.' ('.substr((string) $reference, 0, 7).')'];
             }
         }
 
@@ -483,7 +500,7 @@ class SecurityUpdate
     protected function description(array $changes, array $resolved, array $remaining, string $main): string
     {
         $lines = [
-            'Moves the Composer packages that have a security advisory to a version without one. Only `composer.lock` changes, and every other package stays at the version it was locked at.',
+            'Moves the Composer packages that have a security advisory to a version without one. Only `composer.lock` changes, and every package the table does not name stays exactly as it was locked.',
             '',
             '| Package | From | To |',
             '|---|---|---|',
@@ -504,7 +521,7 @@ class SecurityUpdate
             }
         }
 
-        array_push($lines, '', '---', "Made by Review Central with `composer update --minimal-changes`, without installing or running anything of the project. It is built again from `{$this->plainText($main)}` when the lock file there or the advisories change. Closed without a merge, it stays closed until then.");
+        array_push($lines, '', '---', "Made by Review Central with `composer update --minimal-changes` for the packages above, without installing or running anything of the project. It is built again from `{$this->plainText($main)}` when the lock file there or the advisories change. Closed without a merge, it stays closed until then.");
 
         return implode("\n", $lines);
     }

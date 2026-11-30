@@ -3,11 +3,14 @@
 # package that has an advisory moved to a version without one, and nothing else
 # changed.
 #
-#   sh .review/skill/security-update.sh
+#   SECURITY_UPDATE_PACKAGES="vendor/one vendor/two" sh .review/skill/security-update.sh
 #
-# Composer does the work. Since 2.9 it refuses a version an advisory names, and
-# with --minimal-changes it keeps every package at its locked version unless that
-# version cannot stay. Together: what is affected moves, the rest stays.
+# Composer does the work, told which packages by name. Named, a package moves to
+# the newest version composer.json allows, which since Composer 2.9 is never one
+# an advisory names. With --minimal-changes whatever else they need moves only as
+# far as it has to, and every package that is not named stays exactly as it was
+# locked: also one that follows a branch, which a full update would move to the
+# branch's newest commit.
 #
 # Nothing is installed and nothing of the project runs: no vendor/, no scripts and
 # no plugins. The worker reads two files afterwards and nothing else:
@@ -61,9 +64,25 @@ if [ "${COMPOSER_VERSION%%.*}" -lt 2 ] 2> /dev/null || { [ "${COMPOSER_VERSION%%
   finish 3
 fi
 
+# The names are the worker's, checked there; here only that there are any, and
+# that none reads as an option.
+PACKAGES=""
+for PACKAGE in ${SECURITY_UPDATE_PACKAGES:-}; do
+  case "$PACKAGE" in
+    -* | *[!a-z0-9/_.-]*) ;;
+    */*) PACKAGES="$PACKAGES $PACKAGE" ;;
+  esac
+done
+if [ -z "$PACKAGES" ]; then
+  echo "No package was named to update." >> "$LOG"
+  finish 5
+fi
+echo "Updating:$PACKAGES" >> "$LOG"
+
 # Extensions and libraries are the server's, which this image does not mirror; the
 # PHP version is checked, as it decides which versions may be picked at all.
-composer update --minimal-changes --no-install --no-scripts --no-plugins --no-interaction --no-progress \
+# shellcheck disable=SC2086
+composer update $PACKAGES --with-all-dependencies --minimal-changes --no-install --no-scripts --no-plugins --no-interaction --no-progress \
   --ignore-platform-req='ext-*' --ignore-platform-req='lib-*' >> "$LOG" 2>&1
 STATUS=$?
 
