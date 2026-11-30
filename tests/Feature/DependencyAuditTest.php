@@ -301,6 +301,21 @@ it('opens one pull request with the lock file Composer wrote, pushed from a clon
     });
 });
 
+it('commits under the connection\'s own address, and the installation\'s where it names none', function (?string $own, string $expected) {
+    Connection::query()->whereKey($this->repository->connection_id)->sole()->update(['settings' => array_filter(['workspace' => 'acme', 'commit_email' => $own])]);
+    ($this->hosts)($this->vulnerable);
+    $steps = ($this->composer)($this->updated);
+
+    app(SecurityUpdate::class)->run($this->repository->fresh());
+
+    $commit = collect($steps)->first(fn ($step): bool => is_array($step) && in_array('commit', $step, true));
+
+    expect($commit)->toContain("user.email={$expected}", 'user.name=Review Central');
+})->with([
+    'the connection\'s' => ['abc123@bots.bitbucket.org', 'abc123@bots.bitbucket.org'],
+    'the installation\'s' => [null, 'review-central@users.noreply.github.com'],
+]);
+
 it('rewrites the pull request that is open rather than opening a second one', function () {
     ($this->hosts)($this->vulnerable, [['id' => 27]]);
     ($this->composer)($this->updated);

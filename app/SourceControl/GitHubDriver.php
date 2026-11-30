@@ -53,6 +53,7 @@ class GitHubDriver implements ExplainsSetup, SourceControlDriver
             TextInput::make('workspace')->label(__('Owner'))->rule('regex:/^[\w.-]+$/')
                 ->helperText(__('The user or organisation from the address: github.com/<owner>. Leave it empty, with no token, for any public repository.')),
             ReadOnlyClient::field(),
+            CommitAuthor::field(),
         ];
     }
 

@@ -213,6 +213,7 @@ It needs:
 
 - **A runner that reads the code**, a Cloudflare sandbox or Docker, with Composer 2.9 or later in it. An image or a sandbox snapshot from before that says so on the repository's page: build the image again, or prepare the sandbox again.
 - **A token that may write the repository's contents.** On GitHub that is read and write access to **Contents**, for a token and for the GitHub App alike. A Bitbucket access token that may write pull requests may push already. A connection set to keep its reviews in Review Central opens no pull request.
+- **An address for the commit**, to have the host show it under the token's own account: **Commit email** on the source control connection. For a Bitbucket access token that is the address ending in `@bots.bitbucket.org` on the token's page. Without it the installation's address is used (`REVIEW_SECURITY_UPDATES_EMAIL`), and the push works all the same.
 - **A branch nobody else pushes to.** A rule on the host that forbids a force push to `review-central/*` stops the second build.
 
 The token pushes from the worker, never from the sandbox: Composer runs on a copy of the checkout without its git directory, and the worker takes the lock file it wrote and commits that in a clone no sandbox touched. A project with packages from a private repository cannot be updated this way yet, as the sandbox has no credentials for it, and its page says that no update is possible.

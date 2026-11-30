@@ -61,6 +61,7 @@ class BitbucketDriver implements ExplainsSetup, SourceControlDriver
             TextInput::make('username')->label(__('Account email'))->email()
                 ->helperText(__('Only with an API token of a user account, which is sent with this address. Leave empty for a workspace access token.')),
             ReadOnlyClient::field(),
+            CommitAuthor::field(),
         ];
     }
 

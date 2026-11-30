@@ -6,6 +6,7 @@ namespace App\Runners\Container;
 
 use App\Exceptions\CheckoutFailed;
 use App\Models\Repository;
+use App\SourceControl\CommitAuthor;
 use App\SourceControl\PullRef;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Process;
@@ -241,8 +242,9 @@ class Checkout
 
         $this->git($repository, $directory, ['add', '--', $path], 'add');
         $this->git($repository, $directory, [
-            '-c', 'user.name='.config('review.security_updates.author'),
-            '-c', 'user.email='.config('review.security_updates.email'),
+            '-c', 'user.name='.CommitAuthor::name(),
+            // The connection's own address, so the host shows the commit under its token's account.
+            '-c', 'user.email='.CommitAuthor::email($repository),
             // The worker's own git settings must not ask for a signature it cannot give.
             '-c', 'commit.gpgsign=false',
             'commit', '--quiet', '--message', $message,
