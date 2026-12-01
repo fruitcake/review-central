@@ -228,11 +228,7 @@ class RepositoryResource extends Resource
                     ->badge()
                     // Nothing left on the main branch is not done while production still runs
                     // what an advisory affects: the fix waits for a deployment.
-                    ->color(fn (?int $state, Repository $record): string => match (true) {
-                        $state > 0 => 'danger',
-                        $record->listsProduction() && (int) $record->getAttribute('live_vulnerabilities_count') > 0 => 'warning',
-                        default => 'gray',
-                    })
+                    ->color(fn (Repository $record): string => self::advisories($record)['colour'] ?? 'gray')
                     // What production runs counts apart, unless it is known to run the main branch's lock file.
                     ->description(fn (Repository $record): ?string => DependencyAudit::mode($record) === null ? null : (collect([
                         self::onProduction($record, (int) $record->getAttribute('live_vulnerabilities_count')),
@@ -311,6 +307,34 @@ class RepositoryResource extends Resource
                 ->when($production, fn (Builder $found) => $found->orWhere(fn (Builder $repository) => $repository
                     ->whereNotNull('production_commit')
                     ->whereHas('vulnerabilities', fn (Builder $on) => $on->where('target', RepositoryVulnerability::PRODUCTION)))));
+    }
+
+    /**
+     * What a list says of a repository's advisories, from the counts its query
+     * read as vulnerabilities_count and live_vulnerabilities_count: how many the
+     * main branch has, what production adds to that, and the colour of the two.
+     * Null where nothing is said: never audited, or its connection has that off.
+     *
+     * @return array{count: int, colour: string, production: string|null}|null
+     */
+    public static function advisories(Repository $repository): ?array
+    {
+        if ($repository->audited_at === null || DependencyAudit::mode($repository) === null) {
+            return null;
+        }
+
+        $count = (int) $repository->getAttribute('vulnerabilities_count');
+        $live = (int) $repository->getAttribute('live_vulnerabilities_count');
+
+        return [
+            'count' => $count,
+            'colour' => match (true) {
+                $count > 0 => 'danger',
+                $repository->listsProduction() && $live > 0 => 'warning',
+                default => 'gray',
+            },
+            'production' => self::onProduction($repository, $live),
+        ];
     }
 
     /**

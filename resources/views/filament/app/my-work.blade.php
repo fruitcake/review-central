@@ -5,6 +5,9 @@
     use App\Filament\Auth\EditProfile;
     use App\Filament\RunPresenter;
 
+    // What is known of each repository's advisories; none where no connection has its lock files audited.
+    $advisories = $repositories->mapWithKeys(fn ($repository): array => [$repository->getKey() => RepositoryResource::advisories($repository)])->filter();
+
     $hostUrl = fn ($record): ?string => rescue(fn (): string => $record->repository->sourceControl()->pullRequestUrl($record->pull_request_id), null, false);
 @endphp
 
@@ -105,6 +108,9 @@
                                 <th scope="col">{{ __('Repository') }}</th>
                                 <th scope="col" class="rc-num">{{ __('Open PRs') }}</th>
                                 <th scope="col" class="rc-num">{{ __('Open findings') }}</th>
+                                @if ($advisories->isNotEmpty())
+                                    <th scope="col">{{ __('Advisories') }}</th>
+                                @endif
                             </tr>
                         </thead>
                         <tbody>
@@ -113,6 +119,18 @@
                                     <td><strong><a href="{{ RepositoryResource::getUrl('view', ['record' => $repository]) }}">{{ $repository->slug }}</a></strong></td>
                                     <td class="rc-num"><a href="{{ RepositoryResource::pullRequestsUrl($repository) }}">{{ $repository->open_count }}</a></td>
                                     <td class="rc-num">{{ $repository->findings_count }}</td>
+                                    @if ($advisories->isNotEmpty())
+                                        <td>
+                                            @if ($found = $advisories->get($repository->getKey()))
+                                                <a href="{{ RepositoryResource::getUrl('view', ['record' => $repository]) }}">{{ ReviewRunResource::chip((string) $found['count'], ['danger' => 'danger', 'warning' => 'warning'][$found['colour']] ?? 'neutral') }}</a>
+                                                @if ($found['production'])
+                                                    <span class="rc-muted">{{ $found['production'] }}</span>
+                                                @endif
+                                            @else
+                                                <span class="rc-muted">—</span>
+                                            @endif
+                                        </td>
+                                    @endif
                                 </tr>
                             @empty
                                 <tr><td colspan="3" class="rc-muted">{{ __('None yet: a repository is yours once you opened or reviewed one of its pull requests.') }}</td></tr>

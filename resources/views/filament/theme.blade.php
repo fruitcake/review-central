@@ -128,6 +128,7 @@
 
     .rc-chip { align-self: flex-start; display: inline-flex; align-items: center; font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 100px; white-space: nowrap; }
     .rc-chip-danger, .rc-chip-changes, .rc-chip-medium { background: var(--rc-danger-tint); color: var(--rc-danger-text); }
+    .rc-chip-warning { background: #fef3c7; color: #92400e; }
     .rc-chip-neutral, .rc-chip-low { background: var(--rc-soft); color: var(--rc-ink-soft); }
     .rc-chip-primary { background: var(--rc-ink); color: #fff; }
     .rc-chip-approved { background: var(--rc-approved-tint); color: var(--rc-accent-text); }
