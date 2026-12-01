@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Runners\Local;
 
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\File;
 use PharData;
 use Symfony\Component\Finder\Finder;
@@ -47,22 +48,32 @@ class SkillArchive
         }
 
         File::ensureDirectoryExists($directory);
-        // An archive of an older version is of no use to anyone.
-        File::delete(File::glob("{$directory}/skill-*"));
 
-        $tar = "{$directory}/skill-".self::version().'-'.bin2hex(random_bytes(4)).'.tar';
-        $archive = new PharData($tar);
+        // One at a time: two machines that ask at once would otherwise clear away
+        // each other's archive while it is being made.
+        return Cache::lock('review-skill-archive', 120)->block(60, function () use ($directory, $path): string {
+            if (is_file($path)) {
+                return $path;
+            }
 
-        foreach (self::files() as $relative => $file) {
-            $archive->addFile($file, $relative);
-        }
+            // An archive of an older version is of no use to anyone, nor is what a
+            // making that died left behind.
+            File::delete([...File::glob("{$directory}/skill-*"), ...File::glob("{$directory}/making-*")]);
 
-        $archive->compress(\Phar::GZ);
-        unset($archive);
-        File::delete($tar);
-        File::move("{$tar}.gz", $path);
+            $tar = "{$directory}/making-".bin2hex(random_bytes(4)).'.tar';
+            $archive = new PharData($tar);
 
-        return $path;
+            foreach (self::files() as $relative => $file) {
+                $archive->addFile($file, $relative);
+            }
+
+            $archive->compress(\Phar::GZ);
+            unset($archive);
+            File::delete($tar);
+            File::move("{$tar}.gz", $path);
+
+            return $path;
+        });
     }
 
     /**

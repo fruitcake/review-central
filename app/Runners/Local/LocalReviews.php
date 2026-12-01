@@ -16,6 +16,7 @@ use App\Runners\LocalRunner;
 use App\Runners\QueuedRuns;
 use App\Runners\RunConclusion;
 use App\Services\ReviewStops;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\File;
@@ -100,9 +101,7 @@ class LocalReviews
     public function heartbeat(RunnerMachine $machine, ReviewRun $run, ?string $output = null): array
     {
         $this->seen($machine);
-        $this->held($machine, $run);
-
-        $this->runner->hold($run->repository, (int) $run->build_number);
+        $this->keep($machine, $run);
         $this->write($run, $output);
 
         return ['stop' => $this->stops->requested($run->repository, (int) $run->build_number) !== null];
@@ -122,14 +121,13 @@ class LocalReviews
     public function report(RunnerMachine $machine, ReviewRun $run, string $commit, array $report, array $usage = [], ?int $seconds = null, ?string $output = null): array
     {
         $this->seen($machine);
-        $this->held($machine, $run);
-
-        $repository = $run->repository;
-        $build = (int) $run->build_number;
         // Filing can take longer than a machine may stay quiet: a review with many
         // comments on a slow host. It is this server's from here, not a machine's
         // that stopped answering.
-        $this->runner->hold($repository, $build, self::FILING_SECONDS);
+        $this->keep($machine, $run, self::FILING_SECONDS);
+
+        $repository = $run->repository;
+        $build = (int) $run->build_number;
         $this->write($run, $output);
 
         if (! hash_equals($run->commit, $commit)) {
@@ -177,7 +175,9 @@ class LocalReviews
     public function fail(RunnerMachine $machine, ReviewRun $run, string $reason, ?string $output = null): void
     {
         $this->seen($machine);
-        $this->held($machine, $run);
+        // Held until this server is done with it, so the sweep does not hand the
+        // same review on a second time.
+        $this->keep($machine, $run, self::FILING_SECONDS);
 
         $repository = $run->repository;
         $build = (int) $run->build_number;
@@ -206,7 +206,10 @@ class LocalReviews
         $handed = 0;
 
         // Waited out: closed here, and started again on the runner that is there.
-        if (($wait = $this->runner->wait()) !== null && $this->runner->fallback() !== null) {
+        // With the runner turned off no machine is answered, so nothing is waited for.
+        $wait = $this->runner->available() ? $this->runner->wait() : 0;
+
+        if ($wait !== null && $this->runner->fallback() !== null) {
             $waiting = ReviewRun::query()->with('repository')
                 ->where('runner', LocalRunner::NAME)
                 ->where('status', ReviewRun::STATUS_QUEUED)
@@ -243,18 +246,28 @@ class LocalReviews
                 continue;
             }
 
-            $this->log->writer((int) $run->repository_id, $build)?->note('The machine stopped answering; the review is given up.');
+            // Under the lock a machine's word is taken under, and looked at again in
+            // it: a report that came in as the lease ran out keeps the review, and is
+            // not filed next to a second review of the same commit.
+            $handed += (int) Cache::lock(self::lock($run), 120)->get(function () use ($run, $build): bool {
+                if ($run->refresh()->status !== ReviewRun::STATUS_RUNNING || $this->runner->isRunning($run->repository, (string) $build) !== false) {
+                    return false;
+                }
 
-            // Stopped by a person, on a machine that never heard of it: it stays stopped.
-            if (($by = $this->stops->requested($run->repository, $build)) !== null) {
-                $this->stops->stopped($run->repository, $build, $by);
+                $this->log->writer((int) $run->repository_id, $build)?->note('The machine stopped answering; the review is given up.');
+
+                // Stopped by a person, on a machine that never heard of it: it stays stopped.
+                if (($by = $this->stops->requested($run->repository, $build)) !== null) {
+                    $this->stops->stopped($run->repository, $build, $by);
+                    $this->end($run, reviewing: true);
+
+                    return false;
+                }
+
                 $this->end($run, reviewing: true);
 
-                continue;
-            }
-
-            $this->end($run, reviewing: true);
-            $handed += (int) $this->handOn($run);
+                return $this->handOn($run);
+            });
         }
 
         return $handed;
@@ -417,6 +430,26 @@ class LocalReviews
             report($exception);
 
             return false;
+        }
+    }
+
+    /**
+     * Takes a machine's word that it still has the review, and keeps the review
+     * its for the seconds given. Under the lock the sweep gives a review up under,
+     * and on the run as it is now: once the sweep gave it up, the machine is told
+     * so, and nothing of it is filed.
+     *
+     * @throws ActionRefused when the review is no longer this machine's
+     */
+    protected function keep(RunnerMachine $machine, ReviewRun $run, ?int $seconds = null): void
+    {
+        try {
+            Cache::lock(self::lock($run), 120)->block(15, function () use ($machine, $run, $seconds): void {
+                $this->held($machine, $run->refresh());
+                $this->runner->hold($run->repository, (int) $run->build_number, $seconds);
+            });
+        } catch (LockTimeoutException) {
+            throw new ActionRefused('This review is being handed on; try again in a moment.');
         }
     }
 

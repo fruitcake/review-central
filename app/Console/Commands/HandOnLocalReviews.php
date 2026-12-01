@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace App\Console\Commands;
 
 use App\Runners\Local\LocalReviews;
-use App\Runners\LocalRunner;
 use Illuminate\Console\Command;
 
 class HandOnLocalReviews extends Command
@@ -18,12 +17,10 @@ class HandOnLocalReviews extends Command
      * A machine of someone's own is not always there: a laptop is closed, or goes
      * to sleep halfway a review. Nothing tells this server, so it looks.
      */
-    public function handle(LocalRunner $runner, LocalReviews $reviews): int
+    public function handle(LocalReviews $reviews): int
     {
-        if (! $runner->available()) {
-            return self::SUCCESS;
-        }
-
+        // Also while the runner is turned off: what was queued or running when it
+        // was still has to reach another runner.
         $handed = $reviews->sweep();
 
         if ($handed > 0) {

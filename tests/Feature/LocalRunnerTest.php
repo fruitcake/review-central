@@ -372,6 +372,48 @@ it('takes no more reviews for a machine whose owner left the team', function () 
     expect(ReviewRun::query()->sole()->status)->toBe(ReviewRun::STATUS_QUEUED);
 });
 
+it('still hands on what waited or ran when the runner is turned off', function () {
+    $waiting = ($this->queue)();
+
+    app(PlatformSettings::class)->save([PlatformSettings::LOCAL_ENABLED => false]);
+    $this->travel(5)->seconds();
+
+    // No machine is answered any more, so the wait is not sat out.
+    $this->artisan('review:hand-on-local')->assertSuccessful();
+
+    expect($waiting->refresh()->status)->toBe(ReviewRun::STATUS_SKIPPED);
+    Queue::assertPushed(RunDiffReview::class, 1);
+});
+
+it('refuses a machine\'s word once the sweep gave its review up', function () {
+    $run = ($this->queue)();
+    $job = ($this->as)('POST', '/claim')->assertOk()->json();
+
+    $this->travel(4)->minutes();
+
+    expect(app(LocalReviews::class)->sweep())->toBe(1);
+
+    ($this->as)('POST', "/runs/{$job['id']}/heartbeat")->assertStatus(409);
+    ($this->as)('POST', "/runs/{$job['id']}/report", ['commit' => $this->sha, 'report' => ['findings' => []]])->assertStatus(409);
+
+    // Handed on once, and not again for the report that came too late.
+    Queue::assertPushed(RunDiffReview::class, 1);
+    expect($run->refresh()->status)->toBe(ReviewRun::STATUS_FAILED);
+});
+
+it('makes the scripts\' archive once, and clears what an earlier making left', function () {
+    $directory = storage_path('app/review/skill');
+    File::ensureDirectoryExists($directory);
+    File::delete(File::glob("{$directory}/*"));
+    File::put("{$directory}/making-deadbeef.tar", 'left behind');
+    File::put("{$directory}/skill-0000000000000000.tar.gz", 'an older version');
+
+    $path = SkillArchive::path();
+
+    expect(File::glob("{$directory}/*"))->toBe([$path])
+        ->and(SkillArchive::path())->toBe($path);
+});
+
 it('keeps a review that is being filed out of reach of the sweep', function () {
     $run = ($this->queue)();
     ($this->as)('POST', '/claim')->assertOk();

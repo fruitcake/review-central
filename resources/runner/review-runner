@@ -109,6 +109,22 @@ need_tools() {
   done
 }
 
+# A reviewer this machine says it has needs its login kept in sbx: a sandbox
+# starts logged out without it, and the review would fail before it began.
+need_logins() {
+  local kept reviewer service
+  kept=$(sbx secret ls 2> /dev/null)
+  for reviewer in $(printf '%s' "$REVIEWERS" | tr ',' ' '); do
+    case "$reviewer" in
+      claude-code) service=anthropic ;;
+      codex-cli) service=openai ;;
+      *) die "--reviewers takes claude-code, codex-cli or both" ;;
+    esac
+    printf '%s\n' "$kept" | grep -q "[[:space:]]$service[[:space:]]" \
+      || die "no login for $reviewer is kept in sbx. Sign in once: sbx secret set $service --oauth"
+  done
+}
+
 need_connection() {
   [ -n "${REVIEW_CENTRAL_URL:-}" ] && [ -n "${REVIEW_CENTRAL_TOKEN:-}" ] \
     || die "not connected yet: review-runner connect <url> <token>, with the token an admin gets under Local runners"
@@ -207,9 +223,11 @@ build_template() {
 # highest of its windows. Asked inside a sandbox, where sbx puts the login in; this
 # script never holds it. Prints nothing when it cannot be told.
 usage_percent() {
-  local cached="$STATE/tmp/usage" age name="rc-usage" answer
+  local cached="$STATE/tmp/usage" age changed name="rc-usage" answer
   if [ -f "$cached" ]; then
-    age=$(( $(date +%s) - $(stat -f %m "$cached" 2> /dev/null || stat -c %Y "$cached") ))
+    # GNU's stat first: its -f means something else, and prints before it fails.
+    changed=$(stat -c %Y "$cached" 2> /dev/null) || changed=$(stat -f %m "$cached" 2> /dev/null) || changed=0
+    age=$(( $(date +%s) - changed ))
     if [ "$age" -lt 300 ]; then cat "$cached"; return; fi
   fi
 
@@ -314,7 +332,7 @@ give_up() {
 }
 
 review_one() {
-  local job="$1" id branch commit destination url repo directory sandbox reviewer timeout lease started pid deadline beat stop host status
+  local job="$1" id branch commit destination url repo directory sandbox reviewer agent timeout lease started pid deadline beat stop host status
   TOUCH_PID=""
   id=$(jq -r '.id' "$job")
   case "$id" in ''|*[!a-f0-9-]*) say "A review without a usable id was handed over; left alone."; return 1 ;; esac
@@ -402,11 +420,16 @@ review_one() {
   jq -r '.environment | to_entries[] | select(.key | test("^[A-Z][A-Z0-9_]*$")) | select(.value | test("^[^\\n\\r]*$")) | "\(.key)=\(.value)"' "$job" > "$directory/env"
   echo "BITBUCKET_CLONE_DIR=$repo" >> "$directory/env"
   echo "REVIEW_AGENT=$reviewer" >> "$directory/env"
+  # No key comes with the review: the CLI is signed in by the sandbox, with the
+  # login this machine keeps in sbx.
+  echo "REVIEW_SIGNED_IN=true" >> "$directory/env"
+  # The sandbox of the reviewer's own kind, as sbx puts the login in per kind.
+  case "$reviewer" in codex-cli) agent=codex ;; *) agent=claude ;; esac
 
   # Without this machine's own skills for the CLI: the review runs with the
   # review's settings and nothing of whoever owns the machine.
   if ! sbx create --name "$sandbox" --template "$TEMPLATE" --pull never --cpus "$CPUS" --memory "$MEMORY" --skills off \
-        --no-progress --no-input claude "$repo" >> "$directory/review.log" 2>&1; then
+        --no-progress --no-input "$agent" "$repo" >> "$directory/review.log" 2>&1; then
     give_up "$id" "$directory" "The sandbox could not be started."
     sbx rm -f "$sandbox" --no-input > /dev/null 2>&1; rm -rf "$directory"; return 1
   fi
@@ -508,6 +531,7 @@ take_one() {
 
 ready() {
   need_tools
+  need_logins
   need_connection
   prepare_state
   local status

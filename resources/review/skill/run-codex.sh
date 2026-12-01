@@ -89,12 +89,18 @@ else
 
   # Logged in from the key rather than handed it in the environment, so the CLI can
   # start without it below. CODEX_API_KEY first, as the agent runtime reads them.
+  #
+  # REVIEW_SIGNED_IN=true is a sandbox on a machine of the team's own, which signs
+  # the CLI in itself: no key is handed to the review, and none is asked for.
   KEY="${CODEX_API_KEY:-${OPENAI_API_KEY:-}}"
-  if [ -z "$KEY" ]; then
+  if [ -n "$KEY" ]; then
+    printf '%s' "$KEY" | codex login --with-api-key > /dev/null || { echo "codex login failed."; exit 1; }
+  elif [ "${REVIEW_SIGNED_IN:-false}" = "true" ]; then
+    echo "Signed in by the sandbox."
+  else
     echo "Neither CODEX_API_KEY nor OPENAI_API_KEY is set; Codex cannot authenticate."
     exit 1
   fi
-  printf '%s' "$KEY" | codex login --with-api-key > /dev/null || { echo "codex login failed."; exit 1; }
   unset KEY
 
   # No sandbox and no approvals; see the comment above the review below. The keys

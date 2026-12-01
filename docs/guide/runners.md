@@ -144,7 +144,7 @@ Which runner that is, and after how long, is set under **Admin → Settings → 
 1. Turn it on under **Admin → Settings → Local runners**, and pick **A machine of your own team** as the platform's runner or under a repository's **Runs on**.
 2. In the tenant, under **Local runners**, an admin adds a machine: a name, and whose it is. Its token is shown once.
 3. On the machine (macOS on Apple silicon, Windows 11 or Ubuntu 24.04; `git`, `curl` and `jq`), install Docker's `sbx` and sign in: `brew install docker/tap/sbx && sbx login`.
-4. Log the reviewer in for sandboxes, once: `sbx run claude` in any directory, `/login`, and `/exit`. The login stays on the machine; a sandbox only ever holds a placeholder.
+4. Log the reviewer in for sandboxes, once: `sbx run claude` in any directory, `/login`, and `/exit`. For Codex: `sbx secret set openai --oauth`. The login stays on the machine; a sandbox only ever holds a placeholder. The script refuses to start for a reviewer whose login is not there.
 5. Fetch the script and connect it:
 
 ```bash
