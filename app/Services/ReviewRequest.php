@@ -206,6 +206,18 @@ class ReviewRequest
     }
 
     /**
+     * Whether the pull request is the one SecurityUpdate keeps: from its branch
+     * in this repository, which a fork's branch of the same name is not.
+     *
+     * @param  array<string, mixed>  $pullRequest
+     */
+    public static function isSecurityUpdate(array $pullRequest): bool
+    {
+        return ($pullRequest['from_fork'] ?? false) !== true
+            && ($pullRequest['source']['branch']['name'] ?? null) === config('review.security_updates.branch');
+    }
+
+    /**
      * Says under a comment why it started nothing: once, however often the host
      * delivers it.
      */
@@ -311,6 +323,12 @@ class ReviewRequest
         // A fork whose branch its host keeps nowhere in this repository, as on
         // Bitbucket, cannot be reviewed from it at all: there is nothing to wait for.
         if (! self::reviewable($data)) {
+            return;
+        }
+
+        // The pull request with the security updates is this application's own
+        // work, a lock file Composer wrote: listed, and reviewed when a person asks.
+        if (self::isSecurityUpdate($data)) {
             return;
         }
 

@@ -13,6 +13,7 @@ use App\Filament\Concerns\RefreshesOnBroadcast;
 use App\Filament\CurrentTenant;
 use App\Models\OpenFinding;
 use App\Models\OpenPullRequest;
+use App\Models\RepositoryVulnerability;
 use App\Models\ReviewRun;
 use App\Models\User;
 use App\Services\RelevantRepositories;
@@ -81,9 +82,13 @@ class MyWork extends Page
             'opened' => $opened,
             'repositories' => $tenant->repositories()
                 ->whereKey($repositoryIds)
+                // Whether its lock file is audited is its connection's to say.
+                ->with('integration')
                 ->withCount([
                     'openPullRequests as open_count' => fn ($query) => $query->where('draft', false),
                     'openFindings as findings_count' => fn ($query) => $query->whereIn('status', OpenFinding::ACTIVE),
+                    'vulnerabilities' => fn ($query) => $query->where('target', RepositoryVulnerability::MAIN),
+                    'vulnerabilities as live_vulnerabilities_count' => fn ($query) => $query->where('target', RepositoryVulnerability::PRODUCTION),
                 ])
                 ->orderBy('slug')
                 ->get(),

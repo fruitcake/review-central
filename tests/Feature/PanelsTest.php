@@ -62,7 +62,7 @@ it('opens a tenant only for its own users and for an administrator', function ()
 
 it('renders the tenant\'s pages', function (string $path) {
     $this->get("/app/acme/{$path}")->assertOk();
-})->with(['source-control', 'ai-providers', 'repositories', 'tickets', 'review-runs', 'review-instructions']);
+})->with(['source-control', 'ai-providers', 'notifications', 'repositories', 'tickets', 'review-runs', 'review-instructions']);
 
 it('creates a connection the way the form is filled in: the service first, its fields after', function () {
     livewire(ManageSourceControl::class)

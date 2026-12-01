@@ -6,6 +6,7 @@ namespace App\Filament\App\Resources\PullRequests\Pages;
 
 use App\Filament\App\Resources\PullRequests\PullRequestResource;
 use App\Filament\Concerns\HasMyRepositoriesTab;
+use App\Filament\Concerns\HasWideContent;
 use App\Models\OpenPullRequest;
 use App\Models\User;
 use Filament\Resources\Pages\ListRecords;
@@ -15,7 +16,7 @@ use Illuminate\Database\Eloquent\Builder;
 
 class ListPullRequests extends ListRecords
 {
-    use HasMyRepositoriesTab;
+    use HasMyRepositoriesTab, HasWideContent;
 
     protected static string $resource = PullRequestResource::class;
 

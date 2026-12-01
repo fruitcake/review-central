@@ -5,6 +5,7 @@ namespace App\Filament\App\Resources\ReviewRuns\Pages;
 use App\Exceptions\ReviewTrialRefused;
 use App\Filament\App\Resources\ReviewRuns\ReviewRunResource;
 use App\Filament\Concerns\HasMyRepositoriesTab;
+use App\Filament\Concerns\HasWideContent;
 use App\Filament\Concerns\RefreshesOnBroadcast;
 use App\Filament\CurrentTenant;
 use App\Models\OpenPullRequest;
@@ -33,7 +34,7 @@ use Throwable;
 
 class ListReviewRuns extends ListRecords
 {
-    use HasMyRepositoriesTab;
+    use HasMyRepositoriesTab, HasWideContent;
     use RefreshesOnBroadcast;
 
     protected static string $resource = ReviewRunResource::class;

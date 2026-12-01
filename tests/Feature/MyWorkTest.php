@@ -51,6 +51,29 @@ beforeEach(function () {
     };
 });
 
+it('says of the member\'s repositories how many advisories affect them, where their lock files are audited', function () {
+    ($this->openTenant)($this->member);
+
+    // No connection audits: the column is not there.
+    livewire(MyWork::class)->assertOk()->assertDontSee('Advisories');
+
+    $this->authored->integration->update(['settings' => ['security_updates' => 'check'] + ($this->authored->integration->settings ?? [])]);
+    $advisory = fn (Repository $repository, string $target, int $number) => $repository->vulnerabilities()->create(['target' => $target, 'package' => 'acme/http', 'version' => '2.4.4', 'advisory_id' => "PKSA-{$number}", 'title' => 'Old', 'affected_versions' => '<2.4.5']);
+
+    // The main branch is clean again, production not yet.
+    $this->authored->forceFill(['audited_at' => now(), 'production_commit' => str_repeat('b', 40), 'production_differs' => true])->save();
+    $advisory($this->authored, 'production', 1);
+    $advisory($this->authored, 'production', 2);
+    $this->reviewed->forceFill(['audited_at' => now()])->save();
+    $advisory($this->reviewed, 'main', 1);
+
+    livewire(MyWork::class)
+        ->assertSee('Advisories')
+        ->assertSeeHtml('<span class="rc-chip rc-chip-warning">0</span>')
+        ->assertSee('2 on production')
+        ->assertSeeHtml('<span class="rc-chip rc-chip-danger">1</span>');
+});
+
 it('shows a member what waits for them, from the repositories they opened or reviewed a pull request of', function () {
     ($this->openTenant)($this->member);
 

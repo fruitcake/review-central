@@ -6,6 +6,7 @@ namespace App\Filament\App\Resources\ReviewQuestions\Pages;
 
 use App\Filament\App\Resources\ReviewQuestions\ReviewQuestionResource;
 use App\Filament\Concerns\HasMyRepositoriesTab;
+use App\Filament\Concerns\HasWideContent;
 use App\Filament\CurrentTenant;
 use App\Models\ReviewQuestion;
 use Filament\Resources\Pages\ListRecords;
@@ -15,7 +16,7 @@ use Illuminate\Database\Eloquent\Builder;
 
 class ListReviewQuestions extends ListRecords
 {
-    use HasMyRepositoriesTab;
+    use HasMyRepositoriesTab, HasWideContent;
 
     protected static string $resource = ReviewQuestionResource::class;
 

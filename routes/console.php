@@ -17,6 +17,8 @@ Schedule::command('review:sync-pull-requests')->dailyAt('04:50');
 Schedule::command('review:check-open-findings')->dailyAt('05:00');
 // The lock files against today's advisories, and the pull request with the updates.
 Schedule::command('review:audit-dependencies')->dailyAt('05:10');
+// Each team's morning overview of those advisories, at nine in its own time zone.
+Schedule::command('review:send-security-digests')->hourlyAt(5);
 // The numbers behind Horizon's metrics page.
 Schedule::command('horizon:snapshot')->everyFiveMinutes();
 // What the installation is doing, for the admin panel's capacity figures.

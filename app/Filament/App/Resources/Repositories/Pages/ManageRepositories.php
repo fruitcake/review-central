@@ -4,6 +4,7 @@ namespace App\Filament\App\Resources\Repositories\Pages;
 
 use App\Filament\App\Resources\Repositories\RepositoryResource;
 use App\Filament\Concerns\HasMyRepositoriesTab;
+use App\Filament\Concerns\HasWideContent;
 use App\Filament\CurrentTenant;
 use App\Models\Repository;
 use App\Services\RepositorySetup;
@@ -14,7 +15,7 @@ use Illuminate\Database\Eloquent\Builder;
 
 class ManageRepositories extends ManageRecords
 {
-    use HasMyRepositoriesTab;
+    use HasMyRepositoriesTab, HasWideContent;
 
     protected static string $resource = RepositoryResource::class;
 

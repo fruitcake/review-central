@@ -44,8 +44,9 @@ use Illuminate\Database\Eloquent\Model;
 use LogicException;
 
 /**
- * A tenant's connections to a service, one kind to a page: where its repositories
- * are (SourceControlResource) and whose AI reviews run on (AiProviderResource).
+ * A tenant's connections to a service, one kind to a page, all under Connections:
+ * where its repositories are (SourceControlResource), whose AI reviews run on
+ * (AiProviderResource) and where it is told what needs it (NotificationResource).
  * Where its tickets are is on Tickets. This page itself keeps what none of them
  * shows.
  */
@@ -59,7 +60,7 @@ class ConnectionResource extends Resource
 
     protected static ?string $recordTitleAttribute = 'name';
 
-    protected static ?int $navigationSort = 30;
+    protected static ?int $navigationSort = 31;
 
     /** The kind of connection a page of them is for; null for the ones no other page shows. */
     protected static ?ConnectionKind $kind = null;
@@ -67,6 +68,14 @@ class ConnectionResource extends Resource
     public static function getNavigationLabel(): string
     {
         return __('Other connections');
+    }
+
+    /**
+     * Every kind of connection under one heading, with the apps they sign in through.
+     */
+    public static function getNavigationGroup(): string
+    {
+        return __('Connections');
     }
 
     public static function getModelLabel(): string
@@ -342,6 +351,7 @@ class ConnectionResource extends Resource
                             Notification::make()->title(__('The webhook could not be added'))->body($exception->getMessage())->danger()->send();
                         }
                     }),
+                ...static::extraActions(),
                 static::editAction(),
                 DeleteAction::make()
                     ->before(function (Connection $record, DeleteAction $action): void {
@@ -365,6 +375,16 @@ class ConnectionResource extends Resource
      * @return array<int, TextColumn>
      */
     protected static function extraColumns(): array
+    {
+        return [];
+    }
+
+    /**
+     * What a kind of connection can do besides being tested and edited.
+     *
+     * @return array<int, Action>
+     */
+    protected static function extraActions(): array
     {
         return [];
     }
