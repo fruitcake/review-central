@@ -7,6 +7,7 @@ namespace App\Filament\Admin\Pages;
 use App\Filament\Components\SetupGuideAction;
 use App\Filament\Themes;
 use App\Runners\Container\CloudflareSandbox;
+use App\Runners\LocalRunner;
 use App\Runners\Runners;
 use App\Services\Capacity;
 use App\Services\CloudflareTest;
@@ -29,6 +30,7 @@ use Filament\Schemas\Components\Actions;
 use Filament\Schemas\Components\EmbeddedSchema;
 use Filament\Schemas\Components\Form;
 use Filament\Schemas\Components\Section;
+use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Schema;
 use Filament\Support\Icons\Heroicon;
 use Illuminate\Contracts\Support\Htmlable;
@@ -62,6 +64,9 @@ class Settings extends Page
             PlatformSettings::TIMEZONE => $settings->timezone(),
             // Only a pick: what follows the configuration and what is set up is the placeholder.
             PlatformSettings::RUNNER => $settings->runner(),
+            PlatformSettings::LOCAL_ENABLED => $settings->localEnabled(),
+            PlatformSettings::LOCAL_FALLBACK => $settings->localFallback(),
+            PlatformSettings::LOCAL_WAIT_MINUTES => $settings->localWaitMinutes(),
             PlatformSettings::APP_NAME => $settings->get(PlatformSettings::APP_NAME),
             PlatformSettings::COLOUR => $settings->colour(),
             PlatformSettings::CREDIT => $settings->credit(),
@@ -199,6 +204,31 @@ class Settings extends Page
                                 }
                             })
                             ->helperText('One per line, as owner/name or the address of the repository. One repository covers every package it holds. For every tenant: the advisories are public. Without REVIEW_ADVISORIES_GITHUB_TOKEN in .env GitHub answers sixty requests an hour, which is enough for a few dozen repositories.'),
+                    ]),
+                Section::make('Local runners')
+                    ->description('Reviews on a machine of a team\'s own, such as a colleague\'s laptop, with that person\'s own login at the AI provider instead of the tenant\'s key. A tenant\'s admin adds the machines; a repository, or the platform above, picks the runner.')
+                    ->columns(2)
+                    ->collapsible()
+                    ->collapsed(fn (): bool => ! app(PlatformSettings::class)->localEnabled())
+                    ->schema([
+                        Toggle::make(PlatformSettings::LOCAL_ENABLED)
+                            ->label('Let reviews run on a team\'s own machines')
+                            ->helperText('Turned off, no machine is answered, and a repository that picked this runner runs on the platform\'s.')
+                            ->live()
+                            ->columnSpanFull(),
+                        Select::make(PlatformSettings::LOCAL_FALLBACK)
+                            ->label('Falls back to')
+                            ->visible(fn (Get $get): bool => (bool) $get(PlatformSettings::LOCAL_ENABLED))
+                            ->options(fn (Runners $runners): array => array_diff_key($runners->options(), [LocalRunner::NAME => true]) + [PlatformSettings::NO_FALLBACK => 'No other runner: wait for a machine'])
+                            ->placeholder('The platform\'s runner')
+                            ->helperText('The runner that takes a review no machine does, because every laptop is closed or busy, and one whose machine stops answering, with the tenant\'s own AI provider key. With no other runner a review waits for a machine, and is closed as timed out after three hours.'),
+                        TextInput::make(PlatformSettings::LOCAL_WAIT_MINUTES)
+                            ->label('After waiting')
+                            ->visible(fn (Get $get): bool => (bool) $get(PlatformSettings::LOCAL_ENABLED))
+                            ->numeric()->integer()->minValue(1)->maxValue(180)
+                            ->suffix('minutes')
+                            ->placeholder((string) LocalRunner::WAIT_MINUTES)
+                            ->helperText('How long a review waits for a machine before it falls back. When no machine asked for work in the last fifteen minutes, it falls back at once.'),
                     ]),
                 Section::make('Cloudflare sandboxes')->id('cloudflare')
                     ->key('cloudflare')

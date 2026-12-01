@@ -35,6 +35,18 @@ class PlatformSettings
     /** How a repository's reviews run when it picks nothing: docker, cloudflare or diff. */
     public const RUNNER = 'runner';
 
+    /** Whether reviews can run on a machine of a tenant's own people: the local runner. */
+    public const LOCAL_ENABLED = 'local_enabled';
+
+    /** The runner that takes a review no machine of the local runner does: a runner's name, "none", or unset for the platform's. */
+    public const LOCAL_FALLBACK = 'local_fallback';
+
+    /** Minutes a review waits for a machine of the local runner before the fallback takes it; unset for the usual wait. */
+    public const LOCAL_WAIT_MINUTES = 'local_wait_minutes';
+
+    /** The fallback that is none: a review then waits for a machine for as long as it takes. */
+    public const NO_FALLBACK = 'none';
+
     /** The name in the sidebar, the title of every page and the mail. */
     public const APP_NAME = 'app_name';
 
@@ -133,6 +145,9 @@ class PlatformSettings
         self::TIMEZONE => 'UTC',
         // Not set: the configured default (REVIEW_DEFAULT_RUNNER) holds.
         self::RUNNER => null,
+        self::LOCAL_ENABLED => false,
+        self::LOCAL_FALLBACK => null,
+        self::LOCAL_WAIT_MINUTES => null,
         self::APP_NAME => null,
         self::LOGO => null,
         self::COLOUR => null,
@@ -179,6 +194,31 @@ class PlatformSettings
         $runner = $this->get(self::RUNNER);
 
         return is_string($runner) && $runner !== '' ? $runner : null;
+    }
+
+    public function localEnabled(): bool
+    {
+        return (bool) $this->get(self::LOCAL_ENABLED);
+    }
+
+    /**
+     * The runner an administrator picked to take what no machine of the local
+     * runner does, "none" for no runner at all, or null where nothing was picked.
+     */
+    public function localFallback(): ?string
+    {
+        return $this->text(self::LOCAL_FALLBACK);
+    }
+
+    /**
+     * Minutes a review waits for a machine, as an administrator set them; null
+     * where nothing was set.
+     */
+    public function localWaitMinutes(): ?int
+    {
+        $minutes = $this->get(self::LOCAL_WAIT_MINUTES);
+
+        return is_numeric($minutes) && (int) $minutes > 0 ? (int) $minutes : null;
     }
 
     /**

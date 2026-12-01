@@ -39,3 +39,8 @@ Route::get('/tickets/attachment', TicketAttachmentController::class)->middleware
 
 Route::get('/rate/{token}', [RateReviewController::class, 'show'])->name('reviews.rate');
 Route::post('/rate/{token}', [RateReviewController::class, 'store'])->middleware('throttle:20,1')->name('reviews.rate.store');
+
+// The script a machine of the local runner runs: public, as the rest of the
+// code is, and of no use without a token an admin hands out.
+Route::get('/runner/review-runner', fn () => response()->file(resource_path('runner/review-runner'), ['Content-Type' => 'text/plain; charset=utf-8']))
+    ->middleware('throttle:30,1')->name('runner.script');
