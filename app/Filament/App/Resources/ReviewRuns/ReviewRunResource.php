@@ -13,6 +13,7 @@ use App\Filament\RunPresenter;
 use App\Models\ReviewRun;
 use App\Models\User;
 use App\Runners\DiffRunner;
+use App\Runners\LocalRunner;
 use App\Runners\Runners;
 use App\Services\Currency;
 use App\Services\ReviewCredentials;
@@ -184,7 +185,8 @@ class ReviewRunResource extends Resource
             ...($withExisting ? [self::ignoreExistingField()] : []),
             Select::make('runner')
                 ->label(__('Runs on'))
-                ->options(fn (Runners $runners): array => $runners->options())
+                // Not a machine of the team's own: a trial is kept off the queue those take from.
+                ->options(fn (Runners $runners): array => array_diff_key($runners->options(), [LocalRunner::NAME => true]))
                 ->placeholder(__('As the repository would'))
                 ->live()
                 ->afterStateUpdated(fn (Get $get, Set $set) => self::keepModel($get, $set))

@@ -9,6 +9,7 @@ use App\Enums\ReviewProvider;
 use App\Enums\ReviewsFrom;
 use App\Models\Repository;
 use App\Runners\DiffRunner;
+use App\Runners\LocalRunner;
 use Throwable;
 
 /**
@@ -109,6 +110,12 @@ class RepositoryReadiness
     protected function provider(Repository $repository): array
     {
         $providers = $repository->tenant->connections()->where('kind', ConnectionKind::Llm)->pluck('name');
+
+        // A machine of the team's own reviews with its own login; a key is only
+        // for the review that falls back to another runner.
+        if ($providers->isEmpty() && $repository->runnerName() === LocalRunner::NAME) {
+            return ['label' => __('AI provider'), 'note' => __('None connected: the reviews run with the login of the machine that takes them. A review no machine takes has no model to fall back on.'), 'state' => self::UNKNOWN];
+        }
 
         return $providers->isEmpty()
             ? ['label' => __('AI provider'), 'note' => __('None connected: a review has no model to run on.'), 'state' => self::PROBLEM]

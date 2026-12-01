@@ -21,3 +21,5 @@ Schedule::command('review:audit-dependencies')->dailyAt('05:10');
 Schedule::command('horizon:snapshot')->everyFiveMinutes();
 // What the installation is doing, for the admin panel's capacity figures.
 Schedule::command('review:sample-capacity')->everyMinute();
+// The reviews no machine of the local runner took, or stopped answering on.
+Schedule::command('review:hand-on-local')->everyMinute()->withoutOverlapping();

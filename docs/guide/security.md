@@ -14,7 +14,7 @@ For a review that reads the code around a change, **use the Cloudflare sandbox**
 | **What leaves your server** | The checkout, into the sandbox through your bucket (or none, when the sandbox clones the repository itself), and what the reviewer sends to the AI provider | What the reviewer sends to the AI provider | The diff, the pull request's title and description, its ticket, its comments and earlier findings, sent to the AI provider |
 | **The review** | Full: the reviewer reads the checkout and `vendor/` | Full | Lighter: it sees only what the diff shows |
 
-Docker is for your own repositories on a machine you give it alone; the diff runner for a first try, or where no code should run at all. The platform's runner is picked under **Admin → Settings**, and a repository can pick its own under **Runs on**.
+Docker is for your own repositories on a machine you give it alone; the diff runner for a first try, or where no code should run at all. A fourth, `local`, runs the review on a machine of someone in your team with their own login at the AI provider: it uses no key of yours, and rests on trusting that machine's reviews ([what that means](./runners#what-the-machine-is-trusted-with)). The platform's runner is picked under **Admin → Settings**, and a repository can pick its own under **Runs on**.
 
 ## What it does
 

@@ -171,7 +171,7 @@ function fakeSteps(string $needed = 'true', int $reviewerExit = 0, int $precheck
     {
         public function __construct(protected string $needed, protected int $exit) {}
 
-        public function run(Repository $repository, string $branch, string $commit, int $build, string $directory, ?Trial $trial = null, ?RunLogWriter $log = null, string $runner = ContainerRunner::NAME): array
+        public function run(Repository $repository, string $branch, string $commit, int $build, string $directory, ?Trial $trial = null, ?RunLogWriter $log = null, string $runner = ContainerRunner::NAME, ?array $reviewers = null): array
         {
             if ($this->exit !== 0) {
                 throw new ReviewStepFailed('The precheck could not open the review.');

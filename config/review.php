@@ -12,6 +12,7 @@ use App\Llm\XaiDriver;
 use App\Runners\CloudflareRunner;
 use App\Runners\ContainerRunner;
 use App\Runners\DiffRunner;
+use App\Runners\LocalRunner;
 use App\SourceControl\BitbucketDriver;
 use App\SourceControl\GitDriver;
 use App\SourceControl\GitHubAppDriver;
@@ -58,13 +59,15 @@ return [
     | Admin → Settings: Docker on this installation's worker, a Cloudflare sandbox,
     | or the diff alone through the AI provider's API. The first two run the
     | reviewer a repository's settings pick; the diff has no reviewer to choose.
-    | A runner is there to choose once it is set up. Adding one is a class and a
-    | line here.
+    | The local runner runs nothing here: a machine of the tenant's own takes the
+    | review. A runner is there to choose once it is set up. Adding one is a class
+    | and a line here.
     */
     'runners' => [
         'docker' => ContainerRunner::class,
         'cloudflare' => CloudflareRunner::class,
         'diff' => DiffRunner::class,
+        'local' => LocalRunner::class,
     ],
 
     /*

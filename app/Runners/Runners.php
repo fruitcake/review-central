@@ -71,6 +71,12 @@ class Runners
      */
     public function containerFor(?string $chosen = null): ContainerRunner
     {
+        // A repository on a machine of its team's own has what this server runs for
+        // it, a review that fell back among it, run where its fallback runs.
+        if ($chosen === LocalRunner::NAME) {
+            $chosen = app(LocalRunner::class)->fallbackName();
+        }
+
         foreach ([$chosen, $this->default()] as $name) {
             if ($name !== null && is_string(config("review.runners.{$name}")) && ($runner = $this->get($name)) instanceof ContainerRunner) {
                 return $runner;

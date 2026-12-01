@@ -1,0 +1,644 @@
+#!/bin/bash
+# review-runner: takes reviews off Review Central's queue for the local runner and
+# runs them on this machine, each in a Docker sandbox (sbx) of its own.
+#
+#   review-runner connect <url> <token>   remember the server and this machine's token
+#   review-runner setup                   check the tools and build the sandbox template
+#   review-runner status                  what waits, and what this machine would do
+#   review-runner run                     take what waits now, review it, and exit (for cron)
+#   review-runner watch                   keep asking for work, until stopped
+#
+# Only one run or watch is at work on a machine: a second leaves at once. So cron
+# may start `watch` every few minutes, to bring it back after a restart.
+#
+# Options for run and watch, each also a line in ~/.review-central/runner.env:
+#
+#   --parallel N        reviews at once (REVIEW_RUNNER_PARALLEL, 1)
+#   --memory SIZE       memory per sandbox, such as 4g (REVIEW_RUNNER_MEMORY, 4g)
+#   --cpus N            processors per sandbox (REVIEW_RUNNER_CPUS, 2)
+#   --max-usage PCT     take no work while your Claude subscription is at or over
+#                       this share of its limit, 1 to 100 (REVIEW_RUNNER_MAX_USAGE, off)
+#   --reviewers LIST    the reviewers this machine is logged in for, comma separated:
+#                       claude-code, codex-cli (REVIEW_RUNNER_REVIEWERS, claude-code)
+#   --interval SECONDS  how often watch asks for work (REVIEW_RUNNER_INTERVAL, 10)
+#
+# What this machine is trusted with, and what it is not. The server decides whether
+# there is anything to review and hands over what the reviewer reads; this machine
+# clones with its own git access, runs the reviewer and sends back its report. The
+# pull request's code only ever runs inside the sandbox: a microVM with the checkout
+# and nothing else of this machine, a network that reaches the AI provider and the
+# package registries only, and no credential in it (sbx puts the login in on the
+# way out). After the sandbox ran, this script reads two files the reviewer left as
+# data, and runs nothing in the checkout again: not git either, whose configuration
+# the sandbox could write.
+#
+# Written for the bash macOS ships (3.2): no associative arrays, no `wait -n`.
+set -u
+
+# Cron starts with a path that has neither Homebrew nor /usr/local in it.
+PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
+
+STATE="${REVIEW_RUNNER_HOME:-$HOME/.review-central}"
+CONFIG="$STATE/runner.env"
+TEMPLATE_NAME="review-central-runner"
+# The most a file the reviewer left may hold before it is not read at all.
+LARGEST=5000000
+# The most log one word to the server carries.
+LOG_CHUNK=400000
+
+say() { printf '%s %s\n' "$(date '+%H:%M:%S')" "$*"; }
+die() { printf 'review-runner: %s\n' "$*" >&2; exit 1; }
+
+# ── configuration ────────────────────────────────────────────────────────────
+
+load_config() {
+  # Only lines of the form NAME=value are read; the file is never sourced, so
+  # nothing in it runs.
+  if [ -f "$CONFIG" ]; then
+    while IFS='=' read -r name value; do
+      case "$name" in
+        REVIEW_CENTRAL_URL|REVIEW_CENTRAL_TOKEN|REVIEW_RUNNER_[A-Z_]*)
+          # What the environment sets goes before the file.
+          if [ -z "${!name:-}" ]; then
+            export "$name=$value"
+          fi
+          ;;
+      esac
+    done < "$CONFIG"
+  fi
+
+  PARALLEL="${REVIEW_RUNNER_PARALLEL:-1}"
+  MEMORY="${REVIEW_RUNNER_MEMORY:-4g}"
+  CPUS="${REVIEW_RUNNER_CPUS:-2}"
+  MAX_USAGE="${REVIEW_RUNNER_MAX_USAGE:-}"
+  REVIEWERS="${REVIEW_RUNNER_REVIEWERS:-claude-code}"
+  INTERVAL="${REVIEW_RUNNER_INTERVAL:-10}"
+  CLONE_WITH="${REVIEW_RUNNER_CLONE:-ssh}"
+  # The hosts a review's sandbox reaches: the AI providers, and where Composer and
+  # npm get packages. Everything else is refused by sbx.
+  ALLOW="${REVIEW_RUNNER_ALLOW:-api.anthropic.com claude.ai console.anthropic.com platform.claude.com api.openai.com chatgpt.com auth.openai.com repo.packagist.org packagist.org github.com api.github.com codeload.github.com objects.githubusercontent.com registry.npmjs.org}"
+}
+
+parse_options() {
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --parallel) PARALLEL="${2:-}"; shift 2 ;;
+      --memory) MEMORY="${2:-}"; shift 2 ;;
+      --cpus) CPUS="${2:-}"; shift 2 ;;
+      --max-usage) MAX_USAGE="${2:-}"; shift 2 ;;
+      --reviewers) REVIEWERS="${2:-}"; shift 2 ;;
+      --interval) INTERVAL="${2:-}"; shift 2 ;;
+      *) die "unknown option: $1" ;;
+    esac
+  done
+
+  case "$PARALLEL" in ''|*[!0-9]*|0) die "--parallel takes a number from 1" ;; esac
+  case "$CPUS" in ''|*[!0-9]*|0) die "--cpus takes a number from 1" ;; esac
+  case "$INTERVAL" in ''|*[!0-9]*|0) die "--interval takes a number of seconds" ;; esac
+  case "$MEMORY" in [0-9]*[mMgG]) ;; *) die "--memory takes a size such as 4g or 2048m" ;; esac
+  case "$MAX_USAGE" in '') ;; *[!0-9]*) die "--max-usage takes a percentage, 1 to 100" ;; esac
+  if [ -n "$MAX_USAGE" ] && { [ "$MAX_USAGE" -lt 1 ] || [ "$MAX_USAGE" -gt 100 ]; }; then
+    die "--max-usage takes a percentage, 1 to 100"
+  fi
+  case ",$REVIEWERS," in *[!a-z,-]*) die "--reviewers takes claude-code, codex-cli or both" ;; esac
+}
+
+need_tools() {
+  for tool in curl jq git sbx; do
+    command -v "$tool" > /dev/null 2>&1 || die "$tool is not installed. sbx: brew install docker/tap/sbx"
+  done
+}
+
+need_connection() {
+  [ -n "${REVIEW_CENTRAL_URL:-}" ] && [ -n "${REVIEW_CENTRAL_TOKEN:-}" ] \
+    || die "not connected yet: review-runner connect <url> <token>, with the token an admin gets under Local runners"
+}
+
+# ── the server ───────────────────────────────────────────────────────────────
+
+# api METHOD PATH [FILE-WITH-JSON-BODY] [OUTPUT-FILE]
+# Leaves the status in HTTP_STATUS and the body in ANSWER, or in the output file.
+# Called as it is, never in $( ): what it leaves would stay behind in the subshell.
+api() {
+  local method="$1" path="$2" body="${3:-}" out="${4:-}" target
+  target="${out:-$(mktemp "$STATE/tmp/answer.XXXXXX")}"
+
+  # The token travels in a file of this user's own, not on a command line any
+  # process on the machine can read.
+  HTTP_STATUS=$(curl --silent --show-error --max-time 120 --output "$target" --write-out '%{http_code}' \
+    --request "$method" --config "$STATE/tmp/curl-auth" \
+    --header 'Accept: application/json' \
+    ${body:+--header 'Content-Type: application/json' --data-binary "@$body"} \
+    "${REVIEW_CENTRAL_URL%/}/api/runner$path" 2> "$STATE/tmp/curl-error") || HTTP_STATUS=000
+
+  ANSWER=""
+  if [ -z "$out" ]; then
+    ANSWER=$(cat "$target" 2> /dev/null)
+    rm -f "$target"
+  fi
+}
+
+prepare_state() {
+  mkdir -p "$STATE/tmp" "$STATE/work" "$STATE/running" "$STATE/skill" "$STATE/logs"
+  chmod 700 "$STATE"
+  ( umask 077; printf 'header = "Authorization: Bearer %s"\n' "${REVIEW_CENTRAL_TOKEN:-}" > "$STATE/tmp/curl-auth" )
+}
+
+# ── the review's scripts and the sandbox template ────────────────────────────
+
+# The scripts at the version the server has, kept until that changes.
+ensure_skill() {
+  local version="$1" directory="$STATE/skill/$1" archive
+  case "$version" in ''|*[!a-f0-9]*) say "The server named no usable version of the review's scripts."; return 1 ;; esac
+
+  if [ ! -f "$directory/run-review.sh" ]; then
+    archive="$STATE/tmp/skill-$version.tar.gz"
+    api GET /skill "" "$archive"
+    [ "$HTTP_STATUS" = 200 ] || { say "The review's scripts could not be fetched ($HTTP_STATUS)."; return 1; }
+    rm -rf "$directory.new"
+    mkdir -p "$directory.new"
+    tar -xzf "$archive" -C "$directory.new" || { say "The review's scripts could not be unpacked."; return 1; }
+    rm -rf "$directory"
+    mv "$directory.new" "$directory"
+    rm -f "$archive"
+    # Older versions are of no use once a newer one is here.
+    find "$STATE/skill" -mindepth 1 -maxdepth 1 -type d ! -name "$version" -exec rm -rf {} +
+  fi
+
+  SKILL="$directory"
+}
+
+# The template is named after the script that fills it: a change to what is
+# installed is a new template.
+template_tag() {
+  printf '%s:%s' "$TEMPLATE_NAME" "$(cksum < "$1/sandbox-setup.sh" | cut -d' ' -f1)"
+}
+
+template_exists() {
+  sbx template ls 2> /dev/null | grep -Fq "${1#*:}" && sbx template ls 2> /dev/null | grep -Fq "${1%%:*}"
+}
+
+build_template() {
+  local tag="$1" skill="$2" name="rc-setup-$$"
+
+  say "Building the sandbox template $tag: PHP, Composer, Node and the reviewers' CLIs. This takes a few minutes, once."
+  sbx create --name "$name" --cpus "$CPUS" --memory "$MEMORY" --no-progress --no-input claude > /dev/null || return 1
+  # Only this sandbox, and only while it installs: it runs nothing of a pull request.
+  sbx policy allow network '**' --sandbox "$name" --no-input > /dev/null || { sbx rm -f "$name" --no-input > /dev/null 2>&1; return 1; }
+
+  # sbx refreshes the package lists when a sandbox starts; the install waits for that.
+  if sbx exec --no-progress -i -u root -e "REVIEW_SETUP_PHP_VERSIONS=${REVIEW_RUNNER_PHP_VERSIONS:-8.3 8.4}" "$name" \
+      sh -c 'while pgrep -x apt-get > /dev/null; do sleep 2; done; sh -s' < "$skill/sandbox-setup.sh" \
+     && sbx stop "$name" > /dev/null 2>&1 \
+     && sbx template save "$name" "$tag" > /dev/null; then
+    sbx rm -f "$name" --no-input > /dev/null 2>&1
+    say "Template $tag is ready."
+    return 0
+  fi
+
+  sbx rm -f "$name" --no-input > /dev/null 2>&1
+  say "The template could not be built."
+  return 1
+}
+
+# ── your subscription's limit ────────────────────────────────────────────────
+
+# How much of the Claude subscription's limit is used, as a whole percentage: the
+# highest of its windows. Asked inside a sandbox, where sbx puts the login in; this
+# script never holds it. Prints nothing when it cannot be told.
+usage_percent() {
+  local cached="$STATE/tmp/usage" age name="rc-usage" answer
+  if [ -f "$cached" ]; then
+    age=$(( $(date +%s) - $(stat -f %m "$cached" 2> /dev/null || stat -c %Y "$cached") ))
+    if [ "$age" -lt 300 ]; then cat "$cached"; return; fi
+  fi
+
+  sbx ls 2> /dev/null | grep -q "^$name " || {
+    sbx create --name "$name" --cpus 1 --memory 512m --no-progress --no-input claude > /dev/null 2>&1 || return
+    sbx policy allow network api.anthropic.com --sandbox "$name" --no-input > /dev/null 2>&1
+  }
+
+  answer=$(sbx exec --no-progress "$name" curl --silent --max-time 20 \
+    --header 'Authorization: Bearer sk-ant-oat01-proxy-managed' --header 'anthropic-beta: oauth-2025-04-20' \
+    https://api.anthropic.com/api/oauth/usage < /dev/null 2> /dev/null) || answer=""
+  sbx stop "$name" > /dev/null 2>&1
+
+  printf '%s' "$answer" | jq -r '[.. | objects | .utilization? | numbers] | if length == 0 then empty else (max | ceil) end' 2> /dev/null > "$cached.new" || true
+  if [ -s "$cached.new" ]; then mv "$cached.new" "$cached"; cat "$cached"; else rm -f "$cached.new"; fi
+}
+
+# Whether this machine takes work now, by the limit it was given.
+may_take_work() {
+  local used
+  [ -n "$MAX_USAGE" ] || return 0
+  # Only Claude's limit can be read; a machine that reviews with Codex alone has none to keep to.
+  case ",$REVIEWERS," in *,claude-code,*) ;; *) return 0 ;; esac
+
+  used=$(usage_percent)
+  if [ -z "$used" ]; then
+    say "Your subscription's usage cannot be read, so the limit of $MAX_USAGE% cannot be kept: taking no work."
+    return 1
+  fi
+  if [ "$used" -ge "$MAX_USAGE" ]; then
+    say "Your subscription is at $used% of its limit, at or over the $MAX_USAGE% you set: taking no work."
+    return 1
+  fi
+  return 0
+}
+
+# ── one review ───────────────────────────────────────────────────────────────
+
+# A name git and the shell take as a name: no option, no path out, nothing to expand.
+safe_name() {
+  case "$1" in ''|-*|*..*|*[!A-Za-z0-9._/@+-]*) return 1 ;; esac
+  return 0
+}
+
+# A file the reviewer left, read as data: a plain file in the checkout itself,
+# never a link to something of this machine's, and not larger than a report is.
+plain_file() {
+  [ -f "$1" ] && [ ! -L "$1" ] && [ "$(wc -c < "$1" | tr -d ' ')" -le "$LARGEST" ]
+}
+
+# The part of the log not sent yet, as a file; moves the mark.
+next_log_chunk() {
+  local log="$1" mark="$2" chunk="$3" from size
+  from=$(cat "$mark" 2> /dev/null || echo 0)
+  size=$(wc -c < "$log" 2> /dev/null | tr -d ' ')
+  size="${size:-0}"
+  if [ "$size" -gt "$from" ]; then
+    tail -c "+$((from + 1))" "$log" | head -c "$LOG_CHUNK" > "$chunk"
+    echo $(( from + $(wc -c < "$chunk" | tr -d ' ') )) > "$mark"
+  else
+    : > "$chunk"
+  fi
+}
+
+# A word to the server every so often, from the moment the review is taken: it
+# keeps the review this machine's while it clones and while it reviews, carries
+# what was printed since, and hears whether the review was stopped meanwhile.
+# Why it should stop is left in the file "stop".
+keep_in_touch() {
+  local id="$1" directory="$2" beat="$3"
+  while [ ! -f "$directory/stop" ]; do
+    next_log_chunk "$directory/review.log" "$directory/log.mark" "$directory/chunk"
+    jq -n --rawfile output "$directory/chunk" '{output: $output}' > "$directory/beat.json"
+    api POST "/runs/$id/heartbeat" "$directory/beat.json"
+    if [ "$HTTP_STATUS" = 409 ] || [ "$HTTP_STATUS" = 401 ]; then
+      echo "The server no longer has this review as this machine's." > "$directory/stop"
+    elif [ "$(printf '%s' "$ANSWER" | jq -r '.stop // false' 2> /dev/null)" = true ]; then
+      echo "Stopped on the server." > "$directory/stop"
+    fi
+    [ -f "$directory/stop" ] && break
+    sleep "$beat" &
+    wait $! 2> /dev/null
+  done
+}
+
+# Ends keep_in_touch before the log is read for the last word.
+lose_touch() {
+  if [ -n "${TOUCH_PID:-}" ]; then
+    kill "$TOUCH_PID" 2> /dev/null
+    wait "$TOUCH_PID" 2> /dev/null
+    TOUCH_PID=""
+  fi
+}
+
+give_up() {
+  local id="$1" directory="$2" reason="$3"
+  lose_touch
+  say "[$id] Gave up: $reason"
+  next_log_chunk "$directory/review.log" "$directory/log.mark" "$directory/chunk"
+  jq -n --arg reason "$reason" --rawfile output "$directory/chunk" '{reason: $reason, output: $output}' > "$directory/body.json"
+  api POST "/runs/$id/fail" "$directory/body.json"
+}
+
+review_one() {
+  local job="$1" id branch commit destination url repo directory sandbox reviewer timeout lease started pid deadline beat stop host status
+  TOUCH_PID=""
+  id=$(jq -r '.id' "$job")
+  case "$id" in ''|*[!a-f0-9-]*) say "A review without a usable id was handed over; left alone."; return 1 ;; esac
+
+  directory="$STATE/work/$id"
+  repo="$directory/repo"
+  sandbox="rc-$(printf '%s' "$id" | tr -d '-' | cut -c1-16)"
+  rm -rf "$directory"
+  mkdir -p "$directory"
+  mv "$job" "$directory/job.json"
+  job="$directory/job.json"
+  : > "$directory/review.log"
+  echo 0 > "$directory/log.mark"
+
+  branch=$(jq -r '.branch' "$job")
+  commit=$(jq -r '.commit' "$job")
+  destination=$(jq -r '.destination // ""' "$job")
+  url=$(jq -r '.clone_url' "$job")
+  reviewer=$(jq -r '.reviewer' "$job")
+  timeout=$(jq -r '.timeout // 1800' "$job")
+  lease=$(jq -r '.lease // 180' "$job")
+  say "[$id] $(jq -r '.repository' "$job") #$(jq -r '.pull_request' "$job"), $branch at $(printf '%s' "$commit" | cut -c1-12), with $reviewer."
+
+  # The runner is stopped while this review runs: its sandbox goes, and the server
+  # is told, so another runner takes the review without waiting out the lease.
+  trap 'sbx rm -f "$sandbox" --no-input > /dev/null 2>&1; give_up "$id" "$directory" "The runner was stopped on this machine."; rm -rf "$directory"; exit 1' TERM INT
+
+  beat=$(( lease / 3 )); [ "$beat" -lt 10 ] && beat=10
+  keep_in_touch "$id" "$directory" "$beat" &
+  TOUCH_PID=$!
+
+  if ! safe_name "$branch" || ! safe_name "$commit" || { [ -n "$destination" ] && ! safe_name "$destination"; }; then
+    give_up "$id" "$directory" "A branch or commit name this machine does not take."
+    rm -rf "$directory"; return 1
+  fi
+  case "$url" in https://*) ;; *) give_up "$id" "$directory" "No address to clone from."; rm -rf "$directory"; return 1 ;; esac
+  ensure_skill "$(jq -r '.skill' "$job")" || { give_up "$id" "$directory" "The review's scripts could not be fetched."; rm -rf "$directory"; return 1; }
+
+  # With this machine's own access: over SSH unless told otherwise, as most
+  # people's git is set up.
+  if [ "$CLONE_WITH" = ssh ]; then
+    host="${url#https://}"; host="${host%%/*}"
+    url="git@$host:${url#https://$host/}"
+  fi
+
+  {
+    echo "── clone ──"
+    case "$branch" in
+      pull/*/head)
+        git clone --quiet --no-tags --no-recurse-submodules -- "$url" "$repo" \
+          && git -C "$repo" fetch --quiet --no-tags origin "+refs/$branch:refs/remotes/origin/$branch" ;;
+      *)
+        git clone --quiet --no-tags --single-branch --no-recurse-submodules --branch "$branch" -- "$url" "$repo" ;;
+    esac \
+      && git -C "$repo" checkout --quiet --detach "$commit" \
+      && { [ -z "$destination" ] || git -C "$repo" fetch --quiet --no-tags origin "+refs/heads/$destination:refs/remotes/origin/$destination"; }
+  } >> "$directory/review.log" 2>&1
+  if [ $? -ne 0 ] || [ "$(git -C "$repo" rev-parse HEAD 2> /dev/null)" != "$commit" ]; then
+    give_up "$id" "$directory" "The repository could not be cloned at $commit with this machine's git access."
+    rm -rf "$directory"; return 1
+  fi
+
+  if [ -f "$directory/stop" ]; then
+    give_up "$id" "$directory" "$(cat "$directory/stop")"
+    rm -rf "$directory"; return 1
+  fi
+
+  # What the server gathered for the reviewer, over whatever the pull request has
+  # under those names: a link committed there would have this written elsewhere.
+  rm -rf "$repo/review-context.json" "$repo/review-ticket.md" "$repo/.review-instructions" "$repo/.review" \
+    "$repo/ai-review.json" "$repo/ai-usage.json"
+  mkdir -p "$repo/.review-instructions" "$repo/.review"
+  jq -r '.files | keys[]' "$job" | while IFS= read -r name; do
+    case "$name" in
+      review-context.json|review-ticket.md) ;;
+      .review-instructions/*)
+        case "${name#.review-instructions/}" in ''|.*|*/*|*[!a-z0-9._-]*) continue ;; esac ;;
+      *) continue ;;
+    esac
+    jq -j --arg name "$name" '.files[$name]' "$job" > "$repo/$name"
+  done
+  cp -R "$SKILL" "$repo/.review/skill"
+
+  # The environment the scripts read, as a file: names and values the server set.
+  jq -r '.environment | to_entries[] | select(.key | test("^[A-Z][A-Z0-9_]*$")) | select(.value | test("^[^\\n\\r]*$")) | "\(.key)=\(.value)"' "$job" > "$directory/env"
+  echo "BITBUCKET_CLONE_DIR=$repo" >> "$directory/env"
+  echo "REVIEW_AGENT=$reviewer" >> "$directory/env"
+
+  # Without this machine's own skills for the CLI: the review runs with the
+  # review's settings and nothing of whoever owns the machine.
+  if ! sbx create --name "$sandbox" --template "$TEMPLATE" --pull never --cpus "$CPUS" --memory "$MEMORY" --skills off \
+        --no-progress --no-input claude "$repo" >> "$directory/review.log" 2>&1; then
+    give_up "$id" "$directory" "The sandbox could not be started."
+    sbx rm -f "$sandbox" --no-input > /dev/null 2>&1; rm -rf "$directory"; return 1
+  fi
+  for host in $ALLOW; do
+    sbx policy allow network "$host" --sandbox "$sandbox" --no-input > /dev/null 2>&1
+  done
+
+  started=$(date +%s)
+  deadline=$(( started + timeout ))
+  sbx exec --no-progress --workdir "$repo" --env-file "$directory/env" "$sandbox" \
+    sh -c '. .review/skill/prepare-review.sh && sh .review/skill/run-review.sh && sh .review/skill/collect-usage.sh' \
+    < /dev/null >> "$directory/review.log" 2>&1 &
+  pid=$!
+
+  # While it reviews: looked at every few seconds whether it was stopped, or took too long.
+  stop=""
+  while kill -0 "$pid" 2> /dev/null; do
+    sleep 5 &
+    wait $! 2> /dev/null
+    if [ -f "$directory/stop" ]; then stop=$(cat "$directory/stop"); fi
+    if [ "$(date +%s)" -ge "$deadline" ]; then stop="The reviewer took longer than the $timeout seconds it may."; fi
+    [ -z "$stop" ] || break
+  done
+
+  if [ -n "$stop" ]; then
+    sbx rm -f "$sandbox" --no-input > /dev/null 2>&1
+    wait "$pid" 2> /dev/null
+    give_up "$id" "$directory" "$stop"
+    rm -rf "$directory"; return 1
+  fi
+
+  wait "$pid"; status=$?
+  # Gone before anything it left is read: nothing can change under the reading.
+  sbx rm -f "$sandbox" --no-input > /dev/null 2>&1
+
+  if [ "$status" -ne 0 ]; then
+    give_up "$id" "$directory" "The reviewer's step ended with exit code $status."
+    rm -rf "$directory"; return 1
+  fi
+  if ! plain_file "$repo/ai-review.json" || ! jq -e 'type == "object"' "$repo/ai-review.json" > /dev/null 2>&1; then
+    give_up "$id" "$directory" "The reviewer left no ai-review.json that can be read as a report."
+    rm -rf "$directory"; return 1
+  fi
+  if plain_file "$repo/ai-usage.json" && jq -e 'type == "object"' "$repo/ai-usage.json" > /dev/null 2>&1; then
+    cp "$repo/ai-usage.json" "$directory/usage.json"
+  else
+    echo '{}' > "$directory/usage.json"
+  fi
+
+  lose_touch
+  next_log_chunk "$directory/review.log" "$directory/log.mark" "$directory/chunk"
+  jq -n --arg commit "$commit" --argjson seconds "$(( $(date +%s) - started ))" \
+    --slurpfile report "$repo/ai-review.json" --slurpfile usage "$directory/usage.json" --rawfile output "$directory/chunk" \
+    '{commit: $commit, report: $report[0], usage: $usage[0], seconds: $seconds, output: $output}' > "$directory/body.json"
+  api POST "/runs/$id/report" "$directory/body.json"
+
+  if [ "$HTTP_STATUS" = 200 ]; then
+    say "[$id] Done in $(( $(date +%s) - started ))s: $(printf '%s' "$ANSWER" | jq -r 'if .filed then "the review is filed." else "the server filed nothing; its page says why." end' 2> /dev/null)"
+  else
+    say "[$id] The report was not taken ($HTTP_STATUS): $(printf '%s' "$ANSWER" | jq -r '.message // empty' 2> /dev/null)"
+  fi
+
+  rm -rf "$directory"
+  # A usage that was read before this review is out of date now.
+  rm -f "$STATE/tmp/usage"
+}
+
+# ── taking work ──────────────────────────────────────────────────────────────
+
+running_count() {
+  local count=0 file
+  for file in "$STATE/running"/*.pid; do
+    [ -e "$file" ] || continue
+    if kill -0 "$(cat "$file")" 2> /dev/null; then count=$(( count + 1 )); else rm -f "$file"; fi
+  done
+  echo "$count"
+}
+
+# Takes one review and starts it beside the others. 0 when one was started.
+take_one() {
+  local job body="$STATE/tmp/claim-body.$$"
+  job=$(mktemp "$STATE/tmp/job.XXXXXX")
+  printf '%s' "$REVIEWERS" | jq -Rc '{reviewers: split(",")}' > "$body"
+  api POST /claim "$body" "$job"
+  rm -f "$body"
+
+  case "$HTTP_STATUS" in
+    200) ;;
+    204) rm -f "$job"; return 1 ;;
+    401) rm -f "$job"; die "the server does not know this machine's token (any more)." ;;
+    *) say "Asking for work failed ($HTTP_STATUS) $(cat "$STATE/tmp/curl-error" 2> /dev/null)"; rm -f "$job"; return 1 ;;
+  esac
+
+  ( review_one "$job" ) >> "$STATE/logs/runner.log" 2>&1 &
+  echo $! > "$STATE/running/$!.pid"
+  say "Took a review; $(running_count) running. Its progress is on its page, and in $STATE/logs/runner.log."
+  return 0
+}
+
+ready() {
+  need_tools
+  need_connection
+  prepare_state
+  local status
+  api GET ""
+  status="$ANSWER"
+  [ "$HTTP_STATUS" = 200 ] || die "the server did not answer as expected ($HTTP_STATUS) $(cat "$STATE/tmp/curl-error" 2> /dev/null)"
+  ensure_skill "$(printf '%s' "$status" | jq -r '.skill')" || exit 1
+  TEMPLATE=$(template_tag "$SKILL")
+  template_exists "$TEMPLATE" || die "the sandbox template is not built yet: review-runner setup"
+  WAITING=$(printf '%s' "$status" | jq -r '.waiting')
+}
+
+cmd_connect() {
+  [ $# -eq 2 ] || die "usage: review-runner connect <url> <token>"
+  need_tools
+  mkdir -p "$STATE"; chmod 700 "$STATE"
+  ( umask 077; printf 'REVIEW_CENTRAL_URL=%s\nREVIEW_CENTRAL_TOKEN=%s\n' "${1%/}" "$2" > "$CONFIG" )
+  REVIEW_CENTRAL_URL="${1%/}"; REVIEW_CENTRAL_TOKEN="$2"
+  prepare_state
+  local status
+  api GET ""
+  status="$ANSWER"
+  [ "$HTTP_STATUS" = 200 ] || die "the server did not take the token ($HTTP_STATUS) $(cat "$STATE/tmp/curl-error" 2> /dev/null)"
+  say "Connected as $(printf '%s' "$status" | jq -r '.machine'), for $(printf '%s' "$status" | jq -r '.tenant'). Next: review-runner setup"
+}
+
+cmd_setup() {
+  need_tools
+  need_connection
+  prepare_state
+  sbx ls > /dev/null 2>&1 || die "sbx is not signed in to Docker: sbx login"
+
+  # Closed unless a rule opens it. A policy that is there already is the user's own.
+  if sbx policy ls 2>&1 | grep -q 'has not been initialized'; then
+    sbx policy init deny-all --no-input > /dev/null && say "The sandbox network policy is set to deny-all."
+  fi
+
+  local status
+  api GET ""
+  status="$ANSWER"
+  [ "$HTTP_STATUS" = 200 ] || die "the server did not answer as expected ($HTTP_STATUS)"
+  ensure_skill "$(printf '%s' "$status" | jq -r '.skill')" || exit 1
+  TEMPLATE=$(template_tag "$SKILL")
+  template_exists "$TEMPLATE" || build_template "$TEMPLATE" "$SKILL" || exit 1
+
+  if ! sbx secret ls 2> /dev/null | grep -q anthropic; then
+    say "Claude is not logged in for sandboxes yet. Run 'sbx run claude' once in any directory, type /login, and leave with /exit."
+  fi
+  say "Ready. Try: review-runner status"
+}
+
+cmd_status() {
+  ready
+  say "$WAITING review(s) wait for this machine. $(running_count) running here; up to $PARALLEL at once, $MEMORY and $CPUS processors each, as $REVIEWERS."
+  if [ -n "$MAX_USAGE" ]; then
+    local used; used=$(usage_percent)
+    say "Your subscription is at ${used:-an unknown share}% of its limit; work is taken under $MAX_USAGE%."
+  fi
+}
+
+# One run or watch at a time on this machine, so cron can start `watch` every few
+# minutes: where one is at work the new one leaves without a word, and where it
+# died, or the machine restarted, the new one takes its place.
+only_one() {
+  local lock="$STATE/runner.pid" other
+  mkdir -p "$STATE"
+
+  # noclobber makes the write the test: of two that start at once, one gets it.
+  if ! ( set -o noclobber; printf '%s\n' "$$" > "$lock" ) 2> /dev/null; then
+    other=$(cat "$lock" 2> /dev/null)
+    # A pid can be handed to another program after a restart: only a runner counts.
+    if [ -n "$other" ] && kill -0 "$other" 2> /dev/null && ps -p "$other" -o command= 2> /dev/null | grep -q 'review-runner'; then
+      exit 0
+    fi
+    rm -f "$lock"
+    ( set -o noclobber; printf '%s\n' "$$" > "$lock" ) 2> /dev/null || exit 0
+  fi
+
+  # Not set in the reviews this starts: a subshell begins without its parent's traps.
+  trap 'rm -f "$STATE/runner.pid"' EXIT
+}
+
+# Stopped by hand or by the system: each review removes its sandbox and tells the
+# server, and this waits for that.
+stop_reviews() {
+  say "Stopping; a review that is running is given up, and another runner takes it."
+  kill $(cat "$STATE/running"/*.pid 2> /dev/null) 2> /dev/null
+  wait
+  exit 0
+}
+
+cmd_run() {
+  only_one
+  ready
+  trap stop_reviews INT TERM
+  while [ "$(running_count)" -lt "$PARALLEL" ] && may_take_work && take_one; do :; done
+  wait
+  # Clears the marks of the reviews that are done.
+  running_count > /dev/null
+}
+
+cmd_watch() {
+  only_one
+  ready
+  say "Asking for work every $INTERVAL seconds; up to $PARALLEL at once. Stop with Ctrl-C."
+  trap stop_reviews INT TERM
+
+  while :; do
+    if [ "$(running_count)" -lt "$PARALLEL" ]; then
+      # Asked first whether anything waits: the limit is only read when it matters.
+      api GET ""
+      WAITING=$(printf '%s' "$ANSWER" | jq -r '.waiting // 0' 2> /dev/null)
+      if [ "${WAITING:-0}" -gt 0 ] 2> /dev/null && may_take_work; then
+        take_one && continue
+      fi
+    fi
+    sleep "$INTERVAL" &
+    wait $! 2> /dev/null
+  done
+}
+
+load_config
+command="${1:-}"
+[ $# -gt 0 ] && shift
+
+case "$command" in
+  connect) cmd_connect "$@" ;;
+  setup) parse_options "$@"; cmd_setup ;;
+  status) parse_options "$@"; cmd_status ;;
+  run) parse_options "$@"; cmd_run ;;
+  watch) parse_options "$@"; cmd_watch ;;
+  ''|-h|--help|help) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) die "unknown command: $command (connect, setup, status, run, watch)" ;;
+esac

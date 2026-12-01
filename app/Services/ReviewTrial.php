@@ -11,6 +11,7 @@ use App\Models\Repository;
 use App\Models\Tenant;
 use App\Runners\Container\Trial;
 use App\Runners\DiffRunner;
+use App\Runners\LocalRunner;
 use App\Runners\Runners;
 use App\SourceControl\PullRequestLink;
 use Throwable;
@@ -61,6 +62,12 @@ class ReviewTrial
         // review asked for run on a runner that has them: the diff has neither.
         $asked = filled($options['runner'] ?? null) ? (string) $options['runner'] : null;
         $own = $repository->runnerName();
+
+        // A trial waits for no machine: a repository on its team's own machines
+        // is tried on the runner that takes over from them.
+        if ($own === LocalRunner::NAME) {
+            $own = app(LocalRunner::class)->fallbackName() ?? $own;
+        }
         $needsReviewer = filled($options['provider'] ?? null) || filled($options['modules'] ?? null);
         $runner = $asked ?? ($needsReviewer && $own === DiffRunner::NAME ? null : $own);
         $fromDiff = $runner === DiffRunner::NAME;

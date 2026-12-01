@@ -6,6 +6,7 @@ namespace App\Filament\App\Pages;
 
 use App\Filament\CurrentTenant;
 use App\Filament\TenantRole;
+use App\Models\RunnerMachine;
 use App\Models\Tenant;
 use App\Models\User;
 use App\Notifications\Invitation;
@@ -131,6 +132,8 @@ class Members extends Page implements HasTable
                         }
 
                         $tenant->users()->detach($record->getKey());
+                        // Their machines took the team's reviews as them.
+                        RunnerMachine::query()->where('tenant_id', $tenant->getKey())->where('user_id', $record->getKey())->delete();
                         Notification::make()->title(__(':name is removed from the team', ['name' => $record->name]))->success()->send();
                     }),
             ]);

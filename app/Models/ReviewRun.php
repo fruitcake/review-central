@@ -57,6 +57,7 @@ use Illuminate\Support\Str;
  * @property CarbonInterface|null $restarted_at
  * @property int|null $restarted_as
  * @property string|null $runner
+ * @property int|null $runner_machine_id The machine of the tenant's own that ran it, on the local runner
  * @property string|null $superseded_by
  * @property string|null $fail_on
  * @property int|null $duration_seconds
@@ -72,6 +73,7 @@ use Illuminate\Support\Str;
  * @property string|null $input_hash
  * @property string|null $rating_token
  * @property-read Repository $repository
+ * @property-read RunnerMachine|null $runnerMachine
  * @property-read ReviewInstructionVersion|null $instructionsVersion
  * @property-read Collection<int, ReviewRating> $ratings
  * @property-read float|null $ratings_avg_score
@@ -251,6 +253,14 @@ class ReviewRun extends Model
     {
         // Also a removed one, whose history this is.
         return $this->belongsTo(Repository::class)->withTrashed();
+    }
+
+    /**
+     * @return BelongsTo<RunnerMachine, $this>
+     */
+    public function runnerMachine(): BelongsTo
+    {
+        return $this->belongsTo(RunnerMachine::class);
     }
 
     /**

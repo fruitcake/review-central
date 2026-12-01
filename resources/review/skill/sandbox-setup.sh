@@ -33,7 +33,7 @@ fi
 # puts the one composer.json asks for first on the PATH; `php` itself is the
 # newest. From Ondřej Surý's packages, which is where Debian's own PHP comes from.
 # Only where the image has no PHP: one that has several versions keeps them.
-PHP_VERSIONS="8.1 8.2 8.3 8.4 8.5"
+PHP_VERSIONS="${REVIEW_SETUP_PHP_VERSIONS:-8.1 8.2 8.3 8.4 8.5}"
 if need php composer; then
   echo "Installing PHP ($PHP_VERSIONS) and Composer."
   curl -fsSL -o /usr/share/keyrings/deb.sury.org-php.gpg https://packages.sury.org/php/apt.gpg

@@ -1,12 +1,13 @@
 # Where a review runs
 
-How a review runs is its **runner**. There are three, from the lightest to the strongest:
+How a review runs is its **runner**. There are three that run on this installation, from the lightest to the strongest, and one that runs on your team's own machines:
 
 | Runner | What the reviewer sees | What it needs |
 |---|---|---|
 | `diff` | The pull request's diff, with its ticket, comments and earlier findings. Nothing is cloned and nothing runs. | Only an AI provider key. The default. |
 | `docker` | The whole checkout, in a throwaway container under gVisor on your own server. | Docker, gVisor and a worker of its own. |
 | `cloudflare` | The whole checkout, in a Cloudflare sandbox. The safest that reads the code. | A Cloudflare account on the Workers Paid plan, and the Worker deployed: from **Admin → Setup**, or by hand. |
+| `local` | The whole checkout, in a Docker sandbox on a machine of someone in the team, with that person's own login at the AI provider. | Turned on under **Admin → Settings → Local runners**, and a machine added under **Local runners**. No AI provider key. |
 
 For a review that reads the code, the Cloudflare sandbox is the one to use: the code runs in a microVM of its own away from your server, and the AI provider's key never enters it. Docker is for your own repositories on a machine of its own. [Security](./security#which-runner) compares the three.
 
@@ -121,6 +122,69 @@ The checkout, the review's scripts and the reviewer's session go to the sandbox 
 Every review in a sandbox runs on the size picked under **Settings → Cloudflare sandboxes** (`standard-1` unless changed), from the next review on; a bigger one costs more per second. Each review measures, per step, how long it took, the most memory it used and how long it waited for a processor, and keeps that with its cost in the sandbox. Composer's step is measured as *composer (cached)* when it starts from a `vendor/` that was kept, and as *composer (fresh)* when it installs from nothing, which takes many times longer.
 
 On **Platform**, the capacity section advises a size from those measurements: one whose memory has room for what nineteen in twenty reviews used, and one up from a size whose steps around the model were short of processor a quarter of the time or more. A size that was short of processor is not advised again, and just after a change the advice waits for five reviews on the new size. **Use** switches to the advised size. A table per size shows each step's average time, the time nine in ten stay within, its most memory and how long it waited for a processor, with what a review took and cost in the sandbox.
+
+## A machine of your own team
+
+::: tip
+Experimental. It builds on [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/) (`sbx`), whose secrets and policies are still changing. Reports of how it went are welcome as [GitHub issues](https://github.com/fruitcake/review-central/issues).
+:::
+
+With the `local` runner a review waits for a machine someone in the team runs, such as a colleague's laptop. That machine clones the repository with its own git access, runs the reviewer in a sandbox with its own login at the AI provider (a Claude subscription, say), and sends the report back. This server does what it does for a container: it decides whether there is anything to review, gathers what the reviewer reads, and files the report, which it reads as data. No AI provider key of the tenant is used, and the tenant needs none.
+
+The machine is not always there. A review falls back to another runner, with the tenant's own key, when:
+
+- no machine asked for work in the last fifteen minutes: at once;
+- no machine took it within the wait, 15 minutes unless set otherwise;
+- the machine that took it gives up, or stops answering for longer than three minutes, as a laptop that goes to sleep does.
+
+Which runner that is, and after how long, is set under **Admin → Settings → Local runners**: a runner, or *no other runner*, with which a review waits for a machine and is closed as timed out after three hours. Unset, it is the platform's runner. `php artisan review:hand-on-local` does the handing on, every minute, from the scheduler.
+
+### Setting it up
+
+1. Turn it on under **Admin → Settings → Local runners**, and pick **A machine of your own team** as the platform's runner or under a repository's **Runs on**.
+2. In the tenant, under **Local runners**, an admin adds a machine: a name, and whose it is. Its token is shown once.
+3. On the machine (macOS on Apple silicon, Windows 11 or Ubuntu 24.04; `git`, `curl` and `jq`), install Docker's `sbx` and sign in: `brew install docker/tap/sbx && sbx login`.
+4. Log the reviewer in for sandboxes, once: `sbx run claude` in any directory, `/login`, and `/exit`. The login stays on the machine; a sandbox only ever holds a placeholder.
+5. Fetch the script and connect it:
+
+```bash
+curl -fsSL https://review.example.com/runner/review-runner -o /usr/local/bin/review-runner && chmod +x /usr/local/bin/review-runner
+review-runner connect https://review.example.com rcr_...
+review-runner setup      # builds the sandbox template: PHP, Composer, Node and the reviewers' CLIs, once
+review-runner status
+```
+
+Then keep it asking for work:
+
+```bash
+review-runner watch --parallel 2 --max-usage 60     # asks every ten seconds, until stopped
+```
+
+Only one `watch` or `run` is at work on a machine; a second leaves at once. So cron can start `watch` every few minutes, which brings it back after a restart or a crash without ever running two:
+
+```bash
+*/5 * * * * /usr/local/bin/review-runner watch --parallel 2 >> ~/.review-central/logs/watch.log 2>&1
+```
+
+`review-runner run` takes what waits now, reviews it and exits, for a machine that should only work at set times.
+
+| Option | Default | What it does |
+|---|---|---|
+| `--parallel` | `1` | Reviews at once, each in a sandbox of its own. |
+| `--memory`, `--cpus` | `4g`, `2` | What one sandbox gets. |
+| `--max-usage` | off | Takes no work while your Claude subscription is at or over this percentage of its limit: the highest of its five-hour and weekly windows. When the usage cannot be read, no work is taken. |
+| `--reviewers` | `claude-code` | The reviewers the machine is logged in for: `claude-code`, `codex-cli`, or both. A review runs the one its settings pick where the machine has it, else the one it has. |
+| `--interval` | `10` | Seconds between two questions for work, for `watch`. |
+
+Each is also a line in `~/.review-central/runner.env`, as `REVIEW_RUNNER_PARALLEL` and so on. `REVIEW_RUNNER_CLONE=https` clones over HTTPS instead of SSH, `REVIEW_RUNNER_PHP_VERSIONS` names the PHP versions the template gets (`8.3 8.4`), and `REVIEW_RUNNER_ALLOW` the hosts a review's sandbox reaches.
+
+### What the machine is trusted with
+
+Adding a machine is the team saying it trusts the reviews that machine sends: what comes back is posted as the review, and a machine could send anything. So only an admin adds one, the review's page names the machine and whose it is, a report is only taken from the machine that holds the review and for the commit it was handed, and what a review costs is what the machine says it cost. A machine also reviews the pull requests of its own user.
+
+The other way round, the pull request's code is on the colleague's machine, so it only ever runs inside the sandbox: a microVM that holds the checkout and nothing else of the machine, started for one review and removed after it. Its network is closed (`sbx policy init deny-all`) but for the AI providers and the package registries, and no credential is in it: `sbx` keeps the login on the machine and puts it in on the way out. After the sandbox ran, the script reads the two files the reviewer left, as data, and runs nothing in the checkout again.
+
+It reviews with the reviewer's own settings, as a container does, not with the skills, hooks or settings of whoever owns the machine. It does not resume a session from the review before, does not carry on with a new commit, and answers no `@review` question: those stay with the container runners.
 
 ## The reviewer's session, and asking it a question
 
