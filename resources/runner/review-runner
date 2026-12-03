@@ -7,6 +7,8 @@
 #   review-runner status                  what waits, and what this machine would do
 #   review-runner run                     take what waits now, review it, and exit (for cron)
 #   review-runner watch                   keep asking for work, until stopped
+#   review-runner install                 have cron start watch every five minutes, with the options given
+#   review-runner uninstall               take that line out of the crontab again
 #
 # Only one run or watch is at work on a machine: a second leaves at once. So cron
 # may start `watch` every few minutes, to bring it back after a restart.
@@ -19,7 +21,8 @@
 #   --max-usage PCT     take no work while your Claude subscription is at or over
 #                       this share of its limit, 1 to 100 (REVIEW_RUNNER_MAX_USAGE, off)
 #   --reviewers LIST    the reviewers this machine is logged in for, comma separated:
-#                       claude-code, codex-cli (REVIEW_RUNNER_REVIEWERS, claude-code)
+#                       claude-code, codex-cli (REVIEW_RUNNER_REVIEWERS; left out,
+#                       the ones sbx keeps a login for)
 #   --interval SECONDS  how often watch asks for work (REVIEW_RUNNER_INTERVAL, 10)
 #
 # What this machine is trusted with, and what it is not. The server decides whether
@@ -71,7 +74,8 @@ load_config() {
   MEMORY="${REVIEW_RUNNER_MEMORY:-4g}"
   CPUS="${REVIEW_RUNNER_CPUS:-2}"
   MAX_USAGE="${REVIEW_RUNNER_MAX_USAGE:-}"
-  REVIEWERS="${REVIEW_RUNNER_REVIEWERS:-claude-code}"
+  # Left empty, it is worked out from the logins sbx keeps: see known_reviewers.
+  REVIEWERS="${REVIEW_RUNNER_REVIEWERS:-}"
   INTERVAL="${REVIEW_RUNNER_INTERVAL:-10}"
   CLONE_WITH="${REVIEW_RUNNER_CLONE:-ssh}"
   # The hosts a review's sandbox reaches: the AI providers, and where Composer and
@@ -95,11 +99,14 @@ parse_options() {
   case "$PARALLEL" in ''|*[!0-9]*|0) die "--parallel takes a number from 1" ;; esac
   case "$CPUS" in ''|*[!0-9]*|0) die "--cpus takes a number from 1" ;; esac
   case "$INTERVAL" in ''|*[!0-9]*|0) die "--interval takes a number of seconds" ;; esac
-  case "$MEMORY" in [0-9]*[mMgG]) ;; *) die "--memory takes a size such as 4g or 2048m" ;; esac
+  case "$MEMORY" in *[!0-9mMgG]*) die "--memory takes a size such as 4g or 2048m" ;; [0-9]*[mMgG]) ;; *) die "--memory takes a size such as 4g or 2048m" ;; esac
   case "$MAX_USAGE" in '') ;; *[!0-9]*) die "--max-usage takes a percentage, 1 to 100" ;; esac
   if [ -n "$MAX_USAGE" ] && { [ "$MAX_USAGE" -lt 1 ] || [ "$MAX_USAGE" -gt 100 ]; }; then
     die "--max-usage takes a percentage, 1 to 100"
   fi
+  # Named by the option or the file, or else whatever this machine is logged in for.
+  REVIEWERS_NAMED="$REVIEWERS"
+  [ -n "$REVIEWERS" ] || REVIEWERS=$(known_reviewers)
   case ",$REVIEWERS," in *[!a-z,-]*) die "--reviewers takes claude-code, codex-cli or both" ;; esac
 }
 
@@ -107,6 +114,17 @@ need_tools() {
   for tool in curl jq git sbx; do
     command -v "$tool" > /dev/null 2>&1 || die "$tool is not installed. sbx: brew install docker/tap/sbx"
   done
+}
+
+# The reviewers sbx keeps a login for on this machine, comma separated: what the
+# machine can run without being told. Claude Code where it cannot be told, so the
+# message about the missing login names something to sign in for.
+known_reviewers() {
+  local kept found=""
+  kept=$(sbx secret ls 2> /dev/null)
+  printf '%s\n' "$kept" | grep -q "[[:space:]]anthropic[[:space:]]" && found="claude-code"
+  printf '%s\n' "$kept" | grep -q "[[:space:]]openai[[:space:]]" && found="${found:+$found,}codex-cli"
+  printf '%s' "${found:-claude-code}"
 }
 
 # A reviewer this machine says it has needs its login kept in sbx: a sandbox
@@ -154,6 +172,14 @@ api() {
   fi
 }
 
+# A sandbox is handed a directory of the machine, the one it was started in when
+# none is named. These two have nothing to read here, and cron starts in the home
+# directory, which sbx refuses to hand over: its own state is in it.
+nothing_to_share() {
+  mkdir -p "$STATE/empty"
+  printf '%s' "$STATE/empty"
+}
+
 prepare_state() {
   mkdir -p "$STATE/tmp" "$STATE/work" "$STATE/running" "$STATE/skill" "$STATE/logs"
   chmod 700 "$STATE"
@@ -198,7 +224,7 @@ build_template() {
   local tag="$1" skill="$2" name="rc-setup-$$"
 
   say "Building the sandbox template $tag: PHP, Composer, Node and the reviewers' CLIs. This takes a few minutes, once."
-  sbx create --name "$name" --cpus "$CPUS" --memory "$MEMORY" --no-progress --no-input claude > /dev/null || return 1
+  sbx create --name "$name" --cpus "$CPUS" --memory "$MEMORY" --no-progress --no-input claude "$(nothing_to_share)" > /dev/null || return 1
   # Only this sandbox, and only while it installs: it runs nothing of a pull request.
   sbx policy allow network '**' --sandbox "$name" --no-input > /dev/null || { sbx rm -f "$name" --no-input > /dev/null 2>&1; return 1; }
 
@@ -232,7 +258,7 @@ usage_percent() {
   fi
 
   sbx ls 2> /dev/null | grep -q "^$name " || {
-    sbx create --name "$name" --cpus 1 --memory 512m --no-progress --no-input claude > /dev/null 2>&1 || return
+    sbx create --name "$name" --cpus 1 --memory 512m --no-progress --no-input claude "$(nothing_to_share)" > /dev/null 2>&1 || return
     sbx policy allow network api.anthropic.com --sandbox "$name" --no-input > /dev/null 2>&1
   }
 
@@ -653,6 +679,57 @@ cmd_watch() {
   done
 }
 
+# The line cron starts watch with, told apart from the user's own by its mark.
+CRON_MARK="# review-runner"
+
+# The crontab without this script's line. One that does not exist yet reads as empty.
+crontab_without() {
+  crontab -l 2> /dev/null | grep -v -F "$CRON_MARK" || true
+}
+
+# A path as one word for the shell cron hands the line to, whatever is in it: in
+# single quotes, an apostrophe written as '\''.
+quoted() {
+  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+cmd_install() {
+  local self line options others home=""
+  command -v crontab > /dev/null 2>&1 || die "crontab is not installed"
+  need_connection
+  self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+  # A percent sign ends a command in a crontab, and a line break ends the line.
+  case "$self$STATE" in *%*|*'
+'*) die "cron cannot start a path with a percent sign or a line break in it: $self, $STATE" ;; esac
+
+  # The options as they were checked, never as they were typed.
+  options="--parallel $PARALLEL --memory $MEMORY --cpus $CPUS --interval $INTERVAL"
+  # Only when they were named: left out, a login added later is picked up by itself.
+  [ -n "$REVIEWERS_NAMED" ] && options="$options --reviewers $REVIEWERS_NAMED"
+  [ -n "$MAX_USAGE" ] && options="$options --max-usage $MAX_USAGE"
+
+  mkdir -p "$STATE/logs"
+  # Cron knows nothing of the shell this was installed from: a home of its own
+  # goes into the line, or watch would read another installation's connection.
+  [ -z "${REVIEW_RUNNER_HOME:-}" ] || home="REVIEW_RUNNER_HOME=$(quoted "$STATE") "
+  line="*/5 * * * * $home$(quoted "$self") watch $options >> $(quoted "$STATE/logs/watch.log") 2>&1 $CRON_MARK"
+  # Read in full before it is written: the user's own lines are in it.
+  others=$(crontab_without)
+  { [ -z "$others" ] || printf '%s\n' "$others"; printf '%s\n' "$line"; } | crontab - || die "the crontab could not be written"
+
+  say "Cron starts watch every five minutes, and leaves it alone while it runs:"
+  printf '  %s\n' "$line"
+  say "Its output is in $STATE/logs/watch.log. Take it out again with: review-runner uninstall"
+}
+
+cmd_uninstall() {
+  command -v crontab > /dev/null 2>&1 || die "crontab is not installed"
+  local others
+  others=$(crontab_without)
+  { [ -z "$others" ] || printf '%s\n' "$others"; } | crontab - || die "the crontab could not be written"
+  say "Cron no longer starts watch. One that runs now goes on until it is stopped."
+}
+
 load_config
 command="${1:-}"
 [ $# -gt 0 ] && shift
@@ -663,6 +740,8 @@ case "$command" in
   status) parse_options "$@"; cmd_status ;;
   run) parse_options "$@"; cmd_run ;;
   watch) parse_options "$@"; cmd_watch ;;
-  ''|-h|--help|help) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//' ;;
-  *) die "unknown command: $command (connect, setup, status, run, watch)" ;;
+  install) parse_options "$@"; cmd_install ;;
+  uninstall) cmd_uninstall ;;
+  ''|-h|--help|help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) die "unknown command: $command (connect, setup, status, run, watch, install, uninstall)" ;;
 esac

@@ -163,7 +163,10 @@ review-runner watch --parallel 2 --max-usage 60     # asks every ten seconds, un
 Only one `watch` or `run` is at work on a machine; a second leaves at once. So cron can start `watch` every few minutes, which brings it back after a restart or a crash without ever running two:
 
 ```bash
-*/5 * * * * /usr/local/bin/review-runner watch --parallel 2 >> ~/.review-central/logs/watch.log 2>&1
+review-runner install --parallel 2 --max-usage 60     # writes the line below into your crontab
+review-runner uninstall                               # and takes it out again
+
+*/5 * * * * '/usr/local/bin/review-runner' watch --parallel 2 ... >> ~/.review-central/logs/watch.log 2>&1 # review-runner
 ```
 
 `review-runner run` takes what waits now, reviews it and exits, for a machine that should only work at set times.
@@ -173,7 +176,7 @@ Only one `watch` or `run` is at work on a machine; a second leaves at once. So c
 | `--parallel` | `1` | Reviews at once, each in a sandbox of its own. |
 | `--memory`, `--cpus` | `4g`, `2` | What one sandbox gets. |
 | `--max-usage` | off | Takes no work while your Claude subscription is at or over this percentage of its limit: the highest of its five-hour and weekly windows. When the usage cannot be read, no work is taken. |
-| `--reviewers` | `claude-code` | The reviewers the machine is logged in for: `claude-code`, `codex-cli`, or both. A review runs the one its settings pick where the machine has it, else the one it has. |
+| `--reviewers` | those logged in | The reviewers the machine runs: `claude-code`, `codex-cli`, or both. Left out, the ones `sbx` keeps a login for. A review runs the one its settings pick where the machine has it, else the one it has. |
 | `--interval` | `10` | Seconds between two questions for work, for `watch`. |
 
 Each is also a line in `~/.review-central/runner.env`, as `REVIEW_RUNNER_PARALLEL` and so on. `REVIEW_RUNNER_CLONE=https` clones over HTTPS instead of SSH, `REVIEW_RUNNER_PHP_VERSIONS` names the PHP versions the template gets (`8.3 8.4`), and `REVIEW_RUNNER_ALLOW` the hosts a review's sandbox reaches.
