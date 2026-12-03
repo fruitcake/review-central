@@ -687,8 +687,14 @@ crontab_without() {
   crontab -l 2> /dev/null | grep -v -F "$CRON_MARK" || true
 }
 
+# A path as one word for the shell cron hands the line to, whatever is in it: in
+# single quotes, an apostrophe written as '\''.
+quoted() {
+  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
 cmd_install() {
-  local self line options others
+  local self line options others home=""
   command -v crontab > /dev/null 2>&1 || die "crontab is not installed"
   need_connection
   self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
@@ -703,7 +709,10 @@ cmd_install() {
   [ -n "$MAX_USAGE" ] && options="$options --max-usage $MAX_USAGE"
 
   mkdir -p "$STATE/logs"
-  line="*/5 * * * * '$self' watch $options >> '$STATE/logs/watch.log' 2>&1 $CRON_MARK"
+  # Cron knows nothing of the shell this was installed from: a home of its own
+  # goes into the line, or watch would read another installation's connection.
+  [ -z "${REVIEW_RUNNER_HOME:-}" ] || home="REVIEW_RUNNER_HOME=$(quoted "$STATE") "
+  line="*/5 * * * * $home$(quoted "$self") watch $options >> $(quoted "$STATE/logs/watch.log") 2>&1 $CRON_MARK"
   # Read in full before it is written: the user's own lines are in it.
   others=$(crontab_without)
   { [ -z "$others" ] || printf '%s\n' "$others"; printf '%s\n' "$line"; } | crontab - || die "the crontab could not be written"
