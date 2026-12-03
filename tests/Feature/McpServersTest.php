@@ -17,6 +17,7 @@ use App\Mcp\Tools\CheckReviewRulesTool;
 use App\Mcp\Tools\OpenFindingsTool;
 use App\Mcp\Tools\PullRequestFeedbackTool;
 use App\Mcp\Tools\PullRequestsTool;
+use App\Mcp\Tools\ReplyToCommentTool;
 use App\Mcp\Tools\RepositoriesTool;
 use App\Mcp\Tools\RequestReviewTool;
 use App\Mcp\Tools\ReviewerAnswerTool;
@@ -754,6 +755,81 @@ it('posts a reply as the user no more than once, mentions nobody in it, and says
         ->and($posts[2]['content']['raw'])->toBe("**F3** · Wrong delimiter\n\n\\@\\{712020:bot} Fixed in the next push.\n\n[//]: # (ai-settled)")
         ->and(ReviewQuestions::isQuestion($posts[2]['content']['raw']))->toBeFalse()
         ->and(preg_match('~@\\{([^}\\s]+)\\}~', $posts[2]['content']['raw']))->toBe(0);
+});
+
+it('replies under a colleague\'s comment in the user\'s name, and not under the review\'s own', function () {
+    $reply = fn (int $comment, string $text = 'Good point, moved to the writer.', array $more = []) => AgentServer::actingAs($this->member)
+        ->tool(ReplyToCommentTool::class, ['repository' => 'acme/shop', 'pull_request_id' => 570, 'comment_id' => $comment, 'reply' => $text, ...$more]);
+    $posts = fn () => Http::recorded(fn (Request $request): bool => $request->method() === 'POST')->map(fn (array $pair): array => $pair[0]->data())->values()->all();
+
+    // Alex's comment, by the team's connection: Sam has no account of their own connected.
+    $reply(13)
+        ->assertOk()
+        ->assertStructuredContentPaths(['pull_request' => 570, 'comment_id' => 13, 'replied_to' => 'Alex', 'replied_as' => 'the team\'s connection, with your name above it']);
+
+    expect($posts())->toHaveCount(1)
+        ->and($posts()[0]['parent'])->toBe(['id' => 13])
+        ->and($posts()[0]['content']['raw'])->toBe("**Sam Sample**, via Review Central:\n\nGood point, moved to the writer.");
+
+    // By the branch too, and under a person's reply in a finding's thread.
+    AgentServer::actingAs($this->member)
+        ->tool(ReplyToCommentTool::class, ['repository' => 'acme/shop', 'branch' => 'feature/export', 'comment_id' => 12, 'reply' => 'See the next push.'])
+        ->assertOk();
+
+    expect($posts()[1]['parent'])->toBe(['id' => 12]);
+
+    // The review's finding and its answer are settled and asked, not replied to; an unknown comment is none.
+    $reply(11)->assertHasErrors(['Comment 11 is the review\'s own.']);
+    $reply(14)->assertHasErrors(['Comment 14 is the review\'s own.']);
+    $reply(99)->assertHasErrors(['Pull request #570 has no comment 99.']);
+
+    // Another team's pull request is not theirs to write on.
+    AgentServer::actingAs($this->member)
+        ->tool(ReplyToCommentTool::class, ['repository' => 'other/shop', 'pull_request_id' => 3, 'comment_id' => 13, 'reply' => 'Hello.'])
+        ->assertHasErrors();
+
+    expect($posts())->toHaveCount(2);
+
+    // The host cannot be reached: nothing is posted, and it says so.
+    $this->repository->integration->forceFill(['driver' => 'gone'])->save();
+    $reply(13)->assertHasErrors(['The pull request\'s comments could not be read']);
+});
+
+it('replies under a colleague\'s comment on the user\'s own account, as neither a command nor a question to the reviewer', function () {
+    config(['services.bitbucket.client_id' => 'consumer-key', 'services.bitbucket.client_secret' => 'consumer-secret']);
+    PersonalConnection::query()->create([
+        'user_id' => $this->member->id, 'host' => 'bitbucket', 'account_id' => 'id-sam', 'nickname' => 'sam',
+        'access_token' => 'sam-token', 'expires_at' => now()->addHour(), 'scopes' => ['account', 'pullrequest'],
+    ]);
+    $this->lost = false;
+    $this->lostPosts = 0;
+
+    Http::swap(new HttpFactory);
+    Http::fake([
+        'api.bitbucket.org/2.0/repositories/acme/shop/pullrequests/570/comments*' => fn (Request $request) => match (true) {
+            $request->method() === 'GET' => Http::response(['values' => [['id' => 13, 'content' => ['raw' => 'Looks good otherwise.'], 'user' => ['display_name' => 'Alex'], 'created_on' => now()->toIso8601String()]]]),
+            $this->lost && ++$this->lostPosts > 0 => throw new ConnectionException('Connection reset'),
+            default => Http::response(['id' => 99]),
+        },
+    ]);
+    $reply = fn (string $text) => UserServer::actingAs($this->member)
+        ->tool(ReplyToCommentTool::class, ['repository' => 'acme/shop', 'pull_request_id' => 570, 'comment_id' => 13, 'reply' => $text]);
+    $posts = fn () => Http::recorded(fn (Request $request): bool => $request->method() === 'POST' && str_contains($request->url(), '/comments'))->map(fn (array $pair): Request => $pair[0])->values();
+
+    $reply('@review does this hold?')->assertOk()->assertStructuredContentPath('replied_as', 'you');
+
+    expect($posts())->toHaveCount(1)
+        ->and($posts()[0]->header('Authorization'))->toBe(['Bearer sam-token'])
+        ->and($posts()[0]['parent'])->toBe(['id' => 13])
+        ->and($posts()[0]['content']['raw'])->toBe("\\@review does this hold?\n\n[//]: # (ai-settled)")
+        ->and(ReviewQuestions::isQuestion($posts()[0]['content']['raw']))->toBeFalse();
+
+    // Its answer is lost on the way: Bitbucket may have kept it, so it is not posted again.
+    $this->lost = true;
+    $reply('Thanks.')->assertHasErrors(['The reply could not be posted']);
+
+    expect($this->lostPosts)->toBe(1)
+        ->and($posts())->toHaveCount(1);
 });
 
 it('takes a finding\'s thread from its own comment, never from a review summary that lists it', function () {
