@@ -21,7 +21,8 @@
 #   --max-usage PCT     take no work while your Claude subscription is at or over
 #                       this share of its limit, 1 to 100 (REVIEW_RUNNER_MAX_USAGE, off)
 #   --reviewers LIST    the reviewers this machine is logged in for, comma separated:
-#                       claude-code, codex-cli (REVIEW_RUNNER_REVIEWERS, claude-code)
+#                       claude-code, codex-cli (REVIEW_RUNNER_REVIEWERS; left out,
+#                       the ones sbx keeps a login for)
 #   --interval SECONDS  how often watch asks for work (REVIEW_RUNNER_INTERVAL, 10)
 #
 # What this machine is trusted with, and what it is not. The server decides whether
@@ -73,7 +74,8 @@ load_config() {
   MEMORY="${REVIEW_RUNNER_MEMORY:-4g}"
   CPUS="${REVIEW_RUNNER_CPUS:-2}"
   MAX_USAGE="${REVIEW_RUNNER_MAX_USAGE:-}"
-  REVIEWERS="${REVIEW_RUNNER_REVIEWERS:-claude-code}"
+  # Left empty, it is worked out from the logins sbx keeps: see known_reviewers.
+  REVIEWERS="${REVIEW_RUNNER_REVIEWERS:-}"
   INTERVAL="${REVIEW_RUNNER_INTERVAL:-10}"
   CLONE_WITH="${REVIEW_RUNNER_CLONE:-ssh}"
   # The hosts a review's sandbox reaches: the AI providers, and where Composer and
@@ -102,6 +104,9 @@ parse_options() {
   if [ -n "$MAX_USAGE" ] && { [ "$MAX_USAGE" -lt 1 ] || [ "$MAX_USAGE" -gt 100 ]; }; then
     die "--max-usage takes a percentage, 1 to 100"
   fi
+  # Named by the option or the file, or else whatever this machine is logged in for.
+  REVIEWERS_NAMED="$REVIEWERS"
+  [ -n "$REVIEWERS" ] || REVIEWERS=$(known_reviewers)
   case ",$REVIEWERS," in *[!a-z,-]*) die "--reviewers takes claude-code, codex-cli or both" ;; esac
 }
 
@@ -109,6 +114,17 @@ need_tools() {
   for tool in curl jq git sbx; do
     command -v "$tool" > /dev/null 2>&1 || die "$tool is not installed. sbx: brew install docker/tap/sbx"
   done
+}
+
+# The reviewers sbx keeps a login for on this machine, comma separated: what the
+# machine can run without being told. Claude Code where it cannot be told, so the
+# message about the missing login names something to sign in for.
+known_reviewers() {
+  local kept found=""
+  kept=$(sbx secret ls 2> /dev/null)
+  printf '%s\n' "$kept" | grep -q "[[:space:]]anthropic[[:space:]]" && found="claude-code"
+  printf '%s\n' "$kept" | grep -q "[[:space:]]openai[[:space:]]" && found="${found:+$found,}codex-cli"
+  printf '%s' "${found:-claude-code}"
 }
 
 # A reviewer this machine says it has needs its login kept in sbx: a sandbox
@@ -681,7 +697,9 @@ cmd_install() {
 '*) die "cron cannot start a path with a percent sign or a line break in it: $self, $STATE" ;; esac
 
   # The options as they were checked, never as they were typed.
-  options="--parallel $PARALLEL --memory $MEMORY --cpus $CPUS --reviewers $REVIEWERS --interval $INTERVAL"
+  options="--parallel $PARALLEL --memory $MEMORY --cpus $CPUS --interval $INTERVAL"
+  # Only when they were named: left out, a login added later is picked up by itself.
+  [ -n "$REVIEWERS_NAMED" ] && options="$options --reviewers $REVIEWERS_NAMED"
   [ -n "$MAX_USAGE" ] && options="$options --max-usage $MAX_USAGE"
 
   mkdir -p "$STATE/logs"
@@ -715,6 +733,6 @@ case "$command" in
   watch) parse_options "$@"; cmd_watch ;;
   install) parse_options "$@"; cmd_install ;;
   uninstall) cmd_uninstall ;;
-  ''|-h|--help|help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//' ;;
+  ''|-h|--help|help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) die "unknown command: $command (connect, setup, status, run, watch, install, uninstall)" ;;
 esac
