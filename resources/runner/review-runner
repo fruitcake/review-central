@@ -7,6 +7,8 @@
 #   review-runner status                  what waits, and what this machine would do
 #   review-runner run                     take what waits now, review it, and exit (for cron)
 #   review-runner watch                   keep asking for work, until stopped
+#   review-runner install                 have cron start watch every five minutes, with the options given
+#   review-runner uninstall               take that line out of the crontab again
 #
 # Only one run or watch is at work on a machine: a second leaves at once. So cron
 # may start `watch` every few minutes, to bring it back after a restart.
@@ -95,7 +97,7 @@ parse_options() {
   case "$PARALLEL" in ''|*[!0-9]*|0) die "--parallel takes a number from 1" ;; esac
   case "$CPUS" in ''|*[!0-9]*|0) die "--cpus takes a number from 1" ;; esac
   case "$INTERVAL" in ''|*[!0-9]*|0) die "--interval takes a number of seconds" ;; esac
-  case "$MEMORY" in [0-9]*[mMgG]) ;; *) die "--memory takes a size such as 4g or 2048m" ;; esac
+  case "$MEMORY" in *[!0-9mMgG]*) die "--memory takes a size such as 4g or 2048m" ;; [0-9]*[mMgG]) ;; *) die "--memory takes a size such as 4g or 2048m" ;; esac
   case "$MAX_USAGE" in '') ;; *[!0-9]*) die "--max-usage takes a percentage, 1 to 100" ;; esac
   if [ -n "$MAX_USAGE" ] && { [ "$MAX_USAGE" -lt 1 ] || [ "$MAX_USAGE" -gt 100 ]; }; then
     die "--max-usage takes a percentage, 1 to 100"
@@ -661,6 +663,46 @@ cmd_watch() {
   done
 }
 
+# The line cron starts watch with, told apart from the user's own by its mark.
+CRON_MARK="# review-runner"
+
+# The crontab without this script's line. One that does not exist yet reads as empty.
+crontab_without() {
+  crontab -l 2> /dev/null | grep -v -F "$CRON_MARK" || true
+}
+
+cmd_install() {
+  local self line options others
+  command -v crontab > /dev/null 2>&1 || die "crontab is not installed"
+  need_connection
+  self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+  # A percent sign ends a command in a crontab, and a line break ends the line.
+  case "$self$STATE" in *%*|*'
+'*) die "cron cannot start a path with a percent sign or a line break in it: $self, $STATE" ;; esac
+
+  # The options as they were checked, never as they were typed.
+  options="--parallel $PARALLEL --memory $MEMORY --cpus $CPUS --reviewers $REVIEWERS --interval $INTERVAL"
+  [ -n "$MAX_USAGE" ] && options="$options --max-usage $MAX_USAGE"
+
+  mkdir -p "$STATE/logs"
+  line="*/5 * * * * '$self' watch $options >> '$STATE/logs/watch.log' 2>&1 $CRON_MARK"
+  # Read in full before it is written: the user's own lines are in it.
+  others=$(crontab_without)
+  { [ -z "$others" ] || printf '%s\n' "$others"; printf '%s\n' "$line"; } | crontab - || die "the crontab could not be written"
+
+  say "Cron starts watch every five minutes, and leaves it alone while it runs:"
+  printf '  %s\n' "$line"
+  say "Its output is in $STATE/logs/watch.log. Take it out again with: review-runner uninstall"
+}
+
+cmd_uninstall() {
+  command -v crontab > /dev/null 2>&1 || die "crontab is not installed"
+  local others
+  others=$(crontab_without)
+  { [ -z "$others" ] || printf '%s\n' "$others"; } | crontab - || die "the crontab could not be written"
+  say "Cron no longer starts watch. One that runs now goes on until it is stopped."
+}
+
 load_config
 command="${1:-}"
 [ $# -gt 0 ] && shift
@@ -671,6 +713,8 @@ case "$command" in
   status) parse_options "$@"; cmd_status ;;
   run) parse_options "$@"; cmd_run ;;
   watch) parse_options "$@"; cmd_watch ;;
-  ''|-h|--help|help) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//' ;;
-  *) die "unknown command: $command (connect, setup, status, run, watch)" ;;
+  install) parse_options "$@"; cmd_install ;;
+  uninstall) cmd_uninstall ;;
+  ''|-h|--help|help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) die "unknown command: $command (connect, setup, status, run, watch, install, uninstall)" ;;
 esac

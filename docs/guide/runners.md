@@ -163,7 +163,10 @@ review-runner watch --parallel 2 --max-usage 60     # asks every ten seconds, un
 Only one `watch` or `run` is at work on a machine; a second leaves at once. So cron can start `watch` every few minutes, which brings it back after a restart or a crash without ever running two:
 
 ```bash
-*/5 * * * * /usr/local/bin/review-runner watch --parallel 2 >> ~/.review-central/logs/watch.log 2>&1
+review-runner install --parallel 2 --max-usage 60     # writes the line below into your crontab
+review-runner uninstall                               # and takes it out again
+
+*/5 * * * * '/usr/local/bin/review-runner' watch --parallel 2 ... >> ~/.review-central/logs/watch.log 2>&1 # review-runner
 ```
 
 `review-runner run` takes what waits now, reviews it and exits, for a machine that should only work at set times.
