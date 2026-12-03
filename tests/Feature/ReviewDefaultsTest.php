@@ -155,7 +155,7 @@ it('sets each reviewer\'s model and effort under Review defaults, and says what 
             'claude_model' => 'smartest', 'claude_effort' => 'high', 'codex_model' => 'gpt-kept',
         ])
         ->assertSee('Each pull request is reviewed by one of these')
-        ->assertSee("model smartest (Laravel AI's, now claude-opus-5-5), effort High")
+        ->assertSee('model smartest (Laravel AI\'s, now '.ReviewSettings::tierModels('anthropic')['smartest'].'), effort High')
         ->assertSee('only when none with a share can run')
         ->assertSee('no key for it')
         ->call('save')
@@ -219,13 +219,16 @@ it('offers the models it knows to pick from, newest first, and keeps one typed t
     }
 
     $claude = ReviewSettingsForm::claudeModels();
+    // Whatever the SDK names now: its names move on with its releases.
+    $anthropic = ReviewSettings::tierModels('anthropic');
+    $openAi = ReviewSettings::tierModels('openai');
 
     // The aliases first, then the SDK's smartest, default and cheapest, then the
     // other IDs; no dated snapshot, no provider's prefix, no other provider's.
-    expect(array_keys($claude))->toBe(['opus', 'sonnet', 'haiku', 'smartest', 'default', 'cheapest', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-opus-5'])
-        ->and($claude['smartest'])->toBe('smartest (Laravel AI): now claude-opus-5-5')
-        ->and($claude['claude-opus-5-5'])->toBe('claude-opus-5-5 (smartest)')
-        ->and(array_keys(ReviewSettingsForm::openAiModels()))->toBe(['smartest', 'default', 'cheapest', 'gpt-6-astra', 'gpt-6.1-sol', 'gpt-6-luna']);
+    expect(array_keys($claude))->toBe(array_values(array_unique(['opus', 'sonnet', 'haiku', 'smartest', 'default', 'cheapest', ...array_values($anthropic), 'claude-opus-5-5', 'claude-opus-5'])))
+        ->and($claude['smartest'])->toBe("smartest (Laravel AI): now {$anthropic['smartest']}")
+        ->and($claude[$anthropic['smartest']])->toBe("{$anthropic['smartest']} (smartest)")
+        ->and(array_keys(ReviewSettingsForm::openAiModels()))->toBe(array_values(array_unique(['smartest', 'default', 'cheapest', ...array_values($openAi), 'gpt-6.1-sol'])));
 
     livewire(ReviewDefaults::class)
         ->fillForm(['ocr_model' => 'my-gateway/claude-x'])
@@ -245,9 +248,9 @@ it('reads a tier as the model the SDK names for it when the review runs', functi
     ReviewSettings::defaults($this->tenant)->forceFill(['claude_model' => 'smartest', 'claude_advisor' => 'cheapest', 'codex_model' => 'default', 'ocr_model' => 'smartest'])->save();
 
     expect(ReviewSettings::variables($repository))->toMatchArray([
-        'CLAUDE_REVIEW_MODEL' => 'claude-opus-5-5',
-        'CLAUDE_REVIEW_ADVISOR' => 'claude-haiku-5-5',
-        'CODEX_REVIEW_MODEL' => 'gpt-6.1-sol',
+        'CLAUDE_REVIEW_MODEL' => ReviewSettings::tierModels('anthropic')['smartest'],
+        'CLAUDE_REVIEW_ADVISOR' => ReviewSettings::tierModels('anthropic')['cheapest'],
+        'CODEX_REVIEW_MODEL' => ReviewSettings::tierModels('openai')['default'],
         // Not a model setting a tier is read for: as it is.
         'OCR_REVIEW_MODEL' => 'smartest',
     ])
@@ -273,11 +276,11 @@ it('offers OpenCodeReview real model names only, which it passes on as they are'
             $options = array_keys($field->getOptions());
 
             return array_intersect($options, ['opus', 'sonnet', 'haiku', 'smartest', 'default', 'cheapest']) === []
-                && in_array('claude-opus-5-5', $options, true);
+                && in_array(ReviewSettings::tierModels('anthropic')['smartest'], $options, true);
         });
 });
 
-it('says what a reviewer left to itself ran on last, and takes the SDK\'s models where the API is asked directly', function () {
+it('says what a reviewer left to itself ran on last, and takes the installation\'s model, or the SDK\'s, where the API is asked directly', function () {
     Connection::factory()->anthropic()->create(['tenant_id' => $this->tenant->id]);
 
     livewire(ReviewDefaults::class)->assertSee("model not set, Claude Code picks, effort High (the platform's default)");
@@ -292,8 +295,16 @@ it('says what a reviewer left to itself ran on last, and takes the SDK\'s models
 
     $tiers = ReviewSettings::tierModels('anthropic');
 
-    expect(AnthropicDriver::defaultModel())->toBe($tiers['smartest'])
+    // What nobody chose is the model the installation names, which stays put as
+    // the SDK moves its smartest on; the SDK's smartest only where it names none.
+    expect(AnthropicDriver::defaultModel())->toBe('claude-opus-5-5')
+        ->and(ReviewSettings::variables($repository)['REVIEW_DEFAULT_MODEL_ANTHROPIC'])->toBe('claude-opus-5-5')
         ->and(AnthropicDriver::smallModel())->toBe($tiers['cheapest']);
+
+    config(['review.diff.anthropic_model' => null]);
+
+    expect(AnthropicDriver::defaultModel())->toBe($tiers['smartest'])
+        ->and(ReviewSettings::variables($repository)['REVIEW_DEFAULT_MODEL_ANTHROPIC'])->toBe($tiers['smartest']);
 });
 
 it('lets a team turn the notes on whose turn off, and pick the model they are written with', function () {

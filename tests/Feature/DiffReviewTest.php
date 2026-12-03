@@ -503,7 +503,8 @@ it('judges the answer by the repository\'s threshold, not the platform\'s', func
 it('runs a pull request at the effort and model its classification picks, from the diff too', function () {
     Process::fake();
     fakeHost($this->diff);
-    Http::fake(['api.anthropic.com/v1/messages' => Http::response(streamed($this->report), 200, ['Content-Type' => 'text/event-stream'])]);
+    // The model that answers is the one asked for: the run records the answer's.
+    Http::fake(['api.anthropic.com/v1/messages' => Http::response(streamed($this->report, model: ReviewSettings::tierModels('anthropic')['smartest']), 200, ['Content-Type' => 'text/event-stream'])]);
     Connection::factory()->anthropic()->create(['tenant_id' => $this->repository->tenant_id]);
     Classifier::fake([['complexity' => 'complex', 'kind' => 'feature', 'database' => false, 'breaking' => false, 'security' => true, 'irreversible' => false, 'reason' => 'It exports every invoice.']]);
     ReviewSettings::saveDefaults($this->repository->tenant, ['strategy' => 'apply', 'claude_effort' => 'low']);

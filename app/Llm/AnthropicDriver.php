@@ -38,17 +38,21 @@ class AnthropicDriver implements ExplainsSetup, LlmDriver
     use AsksProviders;
 
     /**
-     * The model a review through the API runs on when the repository names none:
-     * the SDK's smartest, so it follows the SDK; this where the SDK names none.
+     * The model a review through the API runs on when the repository names none
+     * and the installation names none either, where the SDK has no smartest.
      */
     public const DEFAULT_MODEL = 'claude-opus-5-5';
 
     /** The model for a yes or a no and a short note, which need no more: the SDK's cheapest; this where it names none. */
     public const SMALL_MODEL = 'claude-haiku-5-5';
 
+    /**
+     * The model nobody chose: the one the installation names, so it stays put as
+     * the SDK moves its smartest on; the SDK's smartest where it names none.
+     */
     public static function defaultModel(): string
     {
-        return ReviewSettings::tierModels('anthropic')['smartest'] ?? self::DEFAULT_MODEL;
+        return (string) (config('review.diff.anthropic_model') ?: ReviewSettings::tierModels('anthropic')['smartest'] ?? self::DEFAULT_MODEL);
     }
 
     public static function smallModel(): string

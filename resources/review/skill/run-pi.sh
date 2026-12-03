@@ -100,12 +100,12 @@ OWN_KEY=$(key_variable "${PROVIDER:-none}") || {
 }
 
 # The model, when the review names none: the one the tenant set with the
-# provider's connection, or the Laravel AI SDK's pick for the provider.
+# provider's connection, or the review server's pick for the provider.
 if [ -z "$MODEL" ]; then
   MODEL=$(eval "printf '%s' \"\${PI_REVIEW_MODEL_$(printf '%s' "$PROVIDER" | tr 'a-z' 'A-Z'):-}\"")
 fi
 if [ -z "$MODEL" ]; then
-  # The Laravel AI SDK's pick, as the review server sends it; the names after them
+  # The review server's pick, as it sends it; the names after them
   # for a step run without the server.
   case "$PROVIDER" in
     anthropic) MODEL=${REVIEW_DEFAULT_MODEL_ANTHROPIC:-claude-opus-5-5} ;;
