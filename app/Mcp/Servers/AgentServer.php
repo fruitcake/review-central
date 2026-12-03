@@ -10,6 +10,7 @@ use App\Mcp\Tools\CheckReviewRulesTool;
 use App\Mcp\Tools\CreatePullRequestTool;
 use App\Mcp\Tools\OpenFindingsTool;
 use App\Mcp\Tools\PullRequestFeedbackTool;
+use App\Mcp\Tools\ReplyToCommentTool;
 use App\Mcp\Tools\RequestReviewTool;
 use App\Mcp\Tools\ReviewerAnswerTool;
 use App\Mcp\Tools\ReviewInstructionsTool;
@@ -37,7 +38,7 @@ use Laravel\Mcp\Server\Attributes\Version;
 
     Before writing or committing: read the `ticket` the change is for (and with `ticket-attachment` the screenshots or files on it that bear on the work), which the review reads for its intent and, when the team's settings ask for it (`graded`), grades the change against, and `review-instructions`, which is what the review is told to look for and how it judges it, with the team's rules last, and review your change against it. `open-findings` with a `path` says whether the code you touch has known findings. Once a fix for one is on the main branch, `update-open-findings` with `check` has it checked; closing one with a reason is for an admin, after the user agreed.
 
-    After a review: `pull-request-feedback` gives the newest review with its findings, those that hold the merge first, with the replies in each finding's thread. Fix what holds. When `pull_request.merge.conflicts` is true, the destination branch has to be merged in first. When a finding is unclear, `ask-reviewer` asks the reviewer about it and `reviewer-answer` reads the answer. Once the user decided, record it for all findings in one `settle-findings` call: `valid` for what is or will be fixed, `not_a_problem` or `wrong` with the reason for the rest, and a reply with the evidence on those, so the next review reads it. A fixed finding needs no reply.
+    After a review: `pull-request-feedback` gives the newest review with its findings, those that hold the merge first, with the replies in each finding's thread. Fix what holds. When `pull_request.merge.conflicts` is true, the destination branch has to be merged in first. When a finding is unclear, `ask-reviewer` asks the reviewer about it and `reviewer-answer` reads the answer. Once the user decided, record it for all findings in one `settle-findings` call: `valid` for what is or will be fixed, `not_a_problem` or `wrong` with the reason for the rest, and a reply with the evidence on those, so the next review reads it. A fixed finding needs no reply. A comment a colleague left (`pull-request-feedback` with `comments: true`) is answered in its thread with `reply-to-comment`, under the user's own name and only with text they agreed to.
 
     Once the change is pushed, `create-pull-request` opens its pull request under the user's own name, and `update-pull-request` rewrites the title and description of one of theirs when the change moved on; both only after the user agreed to the text.
 
@@ -57,6 +58,7 @@ class AgentServer extends Server
         AskReviewerTool::class,
         ReviewerAnswerTool::class,
         SettleFindingsTool::class,
+        ReplyToCommentTool::class,
         RequestReviewTool::class,
         CreatePullRequestTool::class,
         UpdatePullRequestTool::class,

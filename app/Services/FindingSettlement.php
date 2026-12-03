@@ -12,7 +12,6 @@ use App\Models\Repository;
 use App\Models\ReviewRun;
 use App\Models\User;
 use App\SourceControl\SourceControl;
-use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\DB;
 use Throwable;
 
@@ -34,7 +33,7 @@ class FindingSettlement
 
     public const AS_CONNECTION = 'the team\'s connection, with your name above it';
 
-    public function __construct(protected PullRequestFeedback $feedback, protected FindingFeedback $verdicts, protected PersonalConnections $personal) {}
+    public function __construct(protected PullRequestFeedback $feedback, protected FindingFeedback $verdicts, protected PersonalConnections $personal, protected CommentReplies $replies) {}
 
     /**
      * Every verdict is checked before any is stored, and all are stored or none.
@@ -115,10 +114,8 @@ class FindingSettlement
     /**
      * Posts each reply under its finding's comment, or on the pull request naming
      * the finding when it has none there: as the user where their own account is
-     * connected, else by the tenant's connection, with their name above it. A
-     * reply the host refuses from their account, as on a repository it cannot
-     * reach, goes the second way; one whose answer was lost may have been posted,
-     * and is not posted again.
+     * connected, else by the tenant's connection, with their name above it, as
+     * CommentReplies::post() does.
      *
      * @param  array<int, array{finding_id: string, reply: string|null}>  $items
      * @return array{errors: array<string, string>, as: array<string, string>} what went wrong, and whose account each reply is on, by finding id
@@ -151,24 +148,7 @@ class FindingSettlement
                 : $writer->addPullRequestComment((string) $pullRequestId, "**{$id}** · {$titles->get($id)}\n\n{$body}");
 
             try {
-                if ($own !== null) {
-                    try {
-                        $post($own, self::ownBody((string) $item['reply']));
-                        $as[$id] = self::AS_USER;
-
-                        continue;
-                    } catch (RequestException $exception) {
-                        // Only a refusal says nothing was posted; any other failure is reported below.
-                        if (! in_array($exception->response->status(), [401, 403, 404], true)) {
-                            throw $exception;
-                        }
-
-                        report($exception);
-                    }
-                }
-
-                $post($host, self::body($user, (string) $item['reply']));
-                $as[$id] = self::AS_CONNECTION;
+                $as[$id] = $this->replies->post($own, $host, $user, $post, (string) $item['reply']);
             } catch (Throwable $exception) {
                 $errors[$id] = 'The reply could not be posted: '.$exception->getMessage();
             }
