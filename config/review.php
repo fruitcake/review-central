@@ -104,8 +104,13 @@ return [
         // and the review says which.
         'max_bytes' => (int) env('REVIEW_DIFF_MAX_BYTES', 600_000),
         // The OpenAI model when a repository names none; unset, the Laravel AI
-        // SDK's default for OpenAI. Anthropic's is the SDK's smartest.
+        // SDK's default for OpenAI.
         'openai_model' => env('REVIEW_DIFF_OPENAI_MODEL'),
+        // The Anthropic model when a repository names none, which a reviewer with no
+        // default of its own (OpenCodeReview, Pi) is sent too: named here, so what
+        // nobody chose does not move to a dearer model with the SDK. Empty, the
+        // Laravel AI SDK's smartest for Anthropic.
+        'anthropic_model' => env('REVIEW_DIFF_ANTHROPIC_MODEL', 'claude-opus-5-5'),
     ],
 
     /*

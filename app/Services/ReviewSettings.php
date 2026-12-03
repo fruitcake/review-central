@@ -8,6 +8,7 @@ use App\Enums\ReviewComplexity;
 use App\Enums\ReviewEffort;
 use App\Enums\ReviewProvider;
 use App\Enums\ReviewStrategy;
+use App\Llm\AnthropicDriver;
 use App\Models\Repository;
 use App\Models\ReviewSetting;
 use App\Models\Tenant;
@@ -536,9 +537,10 @@ class ReviewSettings
         }
 
         // For a reviewer with no default model of its own, OpenCodeReview and Pi: the
-        // SDK's pick, Anthropic's smartest and OpenAI's default, read now.
+        // installation's Anthropic model, or the SDK's smartest, and the SDK's
+        // default for OpenAI, read now.
         $variables += array_filter([
-            'REVIEW_DEFAULT_MODEL_ANTHROPIC' => self::tierModels('anthropic')['smartest'] ?? null,
+            'REVIEW_DEFAULT_MODEL_ANTHROPIC' => AnthropicDriver::defaultModel(),
             'REVIEW_DEFAULT_MODEL_OPENAI' => self::tierModels('openai')['default'] ?? null,
         ]);
 

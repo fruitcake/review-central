@@ -90,9 +90,9 @@ if [ -z "$PROVIDER" ]; then
 fi
 
 # OCR has no default model and fails without one. It gets the one the review server
-# sends as the Laravel AI SDK's pick: Anthropic's smartest, which led OCR's own
-# benchmark and which OCR's small token use keeps affordable, and OpenAI's default.
-# The names after them are what the SDK named when this was written, for a step run
+# sends: the Anthropic model the installation names for what nobody chose (the
+# Laravel AI SDK's smartest where it names none), and the SDK's default for OpenAI.
+# The names after them are what those were when this was written, for a step run
 # without the server, as on a developer's machine.
 if [ -z "$MODEL" ]; then
   case "$PROVIDER" in
