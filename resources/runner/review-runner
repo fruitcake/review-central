@@ -154,6 +154,14 @@ api() {
   fi
 }
 
+# A sandbox is handed a directory of the machine, the one it was started in when
+# none is named. These two have nothing to read here, and cron starts in the home
+# directory, which sbx refuses to hand over: its own state is in it.
+nothing_to_share() {
+  mkdir -p "$STATE/empty"
+  printf '%s' "$STATE/empty"
+}
+
 prepare_state() {
   mkdir -p "$STATE/tmp" "$STATE/work" "$STATE/running" "$STATE/skill" "$STATE/logs"
   chmod 700 "$STATE"
@@ -198,7 +206,7 @@ build_template() {
   local tag="$1" skill="$2" name="rc-setup-$$"
 
   say "Building the sandbox template $tag: PHP, Composer, Node and the reviewers' CLIs. This takes a few minutes, once."
-  sbx create --name "$name" --cpus "$CPUS" --memory "$MEMORY" --no-progress --no-input claude > /dev/null || return 1
+  sbx create --name "$name" --cpus "$CPUS" --memory "$MEMORY" --no-progress --no-input claude "$(nothing_to_share)" > /dev/null || return 1
   # Only this sandbox, and only while it installs: it runs nothing of a pull request.
   sbx policy allow network '**' --sandbox "$name" --no-input > /dev/null || { sbx rm -f "$name" --no-input > /dev/null 2>&1; return 1; }
 
@@ -232,7 +240,7 @@ usage_percent() {
   fi
 
   sbx ls 2> /dev/null | grep -q "^$name " || {
-    sbx create --name "$name" --cpus 1 --memory 512m --no-progress --no-input claude > /dev/null 2>&1 || return
+    sbx create --name "$name" --cpus 1 --memory 512m --no-progress --no-input claude "$(nothing_to_share)" > /dev/null 2>&1 || return
     sbx policy allow network api.anthropic.com --sandbox "$name" --no-input > /dev/null 2>&1
   }
 
