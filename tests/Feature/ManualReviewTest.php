@@ -1,9 +1,11 @@
 <?php
 
+use App\Enums\ManualReviewAccess;
 use App\Mcp\Servers\AgentServer;
 use App\Mcp\Tools\StartManualReviewTool;
 use App\Mcp\Tools\SubmitManualReviewRunTool;
 use App\Models\OpenPullRequest;
+use App\Models\PersonalConnection;
 use App\Models\Repository;
 use App\Models\ReviewInstruction;
 use App\Models\ReviewRun;
@@ -76,10 +78,25 @@ it('opens a review by hand for an admin, hands over what the review reads, and h
     Http::assertSent(fn (Request $request): bool => str_contains($request->url(), "/commit/{$this->sha}/statuses/build") && $request['description'] === ManualReviews::REVIEWING);
 });
 
-it('opens a review by hand only for an admin of the tenant', function () {
-    ($this->start)($this->member)->assertHasErrors(['Only an admin of']);
+it('opens a review by hand only for the admins, unless the tenant lets more people', function () {
+    ($this->start)($this->member)->assertHasErrors(['only an admin may review a pull request by hand']);
 
     expect(ReviewRun::query()->count())->toBe(0);
+
+    $this->repository->tenant->update(['manual_review' => ManualReviewAccess::Members]);
+
+    ($this->start)($this->member)->assertOk();
+});
+
+it('lets who works on the repository review by hand, where the tenant says so', function () {
+    $this->repository->tenant->update(['manual_review' => ManualReviewAccess::Contributors]);
+
+    ($this->start)($this->member)->assertHasErrors(['or someone who works on acme/shop']);
+
+    PersonalConnection::query()->create(['user_id' => $this->member->id, 'host' => 'bitbucket', 'account_id' => '{robin}', 'access_token' => 'token']);
+    OpenPullRequest::query()->where('pull_request_id', 570)->sole()->forceFill(['author_id' => '{robin}'])->save();
+
+    ($this->start)($this->member->fresh())->assertOk();
 });
 
 it('files the report sent back as the pull request\'s review, and lets the pull request go', function () {

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Runners\Local;
 
 use App\Enums\BuildState;
+use App\Enums\ManualReviewAccess;
 use App\Enums\ReviewProvider;
 use App\Exceptions\ActionRefused;
 use App\Models\Repository;
@@ -17,6 +18,7 @@ use App\Runners\KeepsRuns;
 use App\Runners\QueuedRuns;
 use App\Runners\RunConclusion;
 use App\Services\PullRequestFeedback;
+use App\Services\RelevantRepositories;
 use App\Services\RepositoryAccess;
 use App\Services\ReviewStops;
 use Illuminate\Support\Facades\Cache;
@@ -26,13 +28,14 @@ use Symfony\Component\Finder\Finder;
 use Throwable;
 
 /**
- * A review an admin of the tenant does by hand, in their own coding agent and
+ * A review someone of the tenant does by hand, in their own coding agent and
  * checkout, without a sandbox: this server opens it as it opens any review,
  * deciding, gathering and locking, hands over what the reviewer reads, and files
  * the report that comes back, read as data, as the review of the pull request.
  *
- * As with a machine of the team's own, the team trusts what comes back: only an
- * admin may open one, and the run's log names who did.
+ * As with a machine of the team's own, the team trusts what comes back: who may
+ * open one is the tenant's choice, its admins unless it chose more, and the run's
+ * log names who did.
  */
 class ManualReviews
 {
@@ -57,6 +60,7 @@ class ManualReviews
         protected ReviewStops $stops,
         protected RunLog $log,
         protected RepositoryAccess $access,
+        protected RelevantRepositories $relevant,
     ) {}
 
     public function lifetime(Repository $repository): int
@@ -74,7 +78,12 @@ class ManualReviews
      */
     public function start(User $user, Repository $repository, ?int $pullRequestId, ?string $branch): array
     {
-        $this->access->mustManage($user, $repository->tenant);
+        if (! $this->mayStart($user, $repository)) {
+            throw new ActionRefused(match ($repository->tenant->manual_review) {
+                ManualReviewAccess::Contributors => "In {$repository->tenant->name} only an admin, or someone who works on {$repository->fullName()}, may review a pull request by hand.",
+                default => "In {$repository->tenant->name} only an admin may review a pull request by hand. An admin can let more people under Review defaults.",
+            });
+        }
 
         // The host is asked whether it is open when the review is put on record.
         $branch = app(PullRequestFeedback::class)->resolve($repository, $pullRequestId, $branch)['branch'];
@@ -166,6 +175,21 @@ class ManualReviews
                 $this->end($repository, $branch, $commit, $build, reviewing: $needed);
             }
         }
+    }
+
+    /**
+     * Whether the tenant lets the user review the repository's pull requests by
+     * hand: its admins always, and who else its setting says.
+     */
+    public function mayStart(User $user, Repository $repository): bool
+    {
+        $tenant = $repository->tenant;
+
+        return $this->access->manages($user, $tenant) || match ($tenant->manual_review) {
+            ManualReviewAccess::Admins => false,
+            ManualReviewAccess::Contributors => in_array($repository->getKey(), $this->relevant->for($user, $tenant), true),
+            ManualReviewAccess::Members => $user->tenants()->whereKey($tenant->getKey())->exists(),
+        };
     }
 
     /**
