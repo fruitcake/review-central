@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Filament\App\Pages;
 
+use App\Enums\ManualReviewAccess;
 use App\Enums\ReviewCommandAccess;
 use App\Filament\Components\ReviewSettingsForm;
 use App\Filament\CurrentTenant;
@@ -57,6 +58,7 @@ class ReviewDefaults extends Page
             'review_command' => $tenant->review_command->value,
             'review_command_accounts' => $tenant->review_command_accounts ?? [],
             'review_forks' => $tenant->review_forks,
+            'manual_review' => $tenant->manual_review->value,
         ]);
     }
 
@@ -104,6 +106,15 @@ class ReviewDefaults extends Page
                         Toggle::make('review_forks')
                             ->label(__('Review pull requests from forks by themselves, on a push and on a comment')),
                     ]),
+                Section::make(__('Reviews by hand'))
+                    ->description(__('For every repository of this team. Someone can review a pull request by hand, with their own coding agent and login and without a sandbox, and have the result posted as the pull request\'s review, which can approve it. It is started from the MCP server for agents.'))
+                    ->schema([
+                        Select::make('manual_review')
+                            ->label(__('Who may review by hand'))
+                            ->options(ManualReviewAccess::options())
+                            ->helperText(__('Who works on a repository is counted as under My work: who opened one of its pull requests or was asked to review one.'))
+                            ->required(),
+                    ]),
             ])
             ->statePath('data');
     }
@@ -131,6 +142,7 @@ class ReviewDefaults extends Page
             'review_command' => $state['review_command'],
             'review_command_accounts' => array_values(array_filter(array_map(trim(...), $state['review_command_accounts'] ?? []))) ?: null,
             'review_forks' => (bool) ($state['review_forks'] ?? false),
+            'manual_review' => $state['manual_review'],
         ]);
 
         Notification::make()->title(__('Saved'))->success()->send();

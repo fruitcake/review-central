@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Enums\ManualReviewAccess;
 use App\Enums\ReviewCommandAccess;
 use Database\Factories\TenantFactory;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -23,6 +24,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * @property ReviewCommandAccess $review_command Who may start a review by commenting /review
  * @property array<int, string>|null $review_command_accounts The trusted source control accounts, by nickname or account ID: who may comment /review when only they may, and whose pull requests are reviewed where only theirs are
  * @property bool $review_forks Whether a pull request from a fork is reviewed on a push and on a comment
+ * @property ManualReviewAccess $manual_review Who may review a pull request by hand and have it posted
  */
 class Tenant extends Model
 {
@@ -37,6 +39,7 @@ class Tenant extends Model
         'timezone' => 'UTC',
         'review_command' => 'anyone',
         'review_forks' => false,
+        'manual_review' => 'admins',
     ];
 
     /**
@@ -51,6 +54,7 @@ class Tenant extends Model
             'review_command' => ReviewCommandAccess::class,
             'review_command_accounts' => 'array',
             'review_forks' => 'boolean',
+            'manual_review' => ManualReviewAccess::class,
         ];
     }
 

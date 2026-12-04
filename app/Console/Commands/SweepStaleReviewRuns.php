@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Models\ReviewRun;
+use App\Runners\Local\ManualReviews;
 use Illuminate\Console\Command;
 
 class SweepStaleReviewRuns extends Command
@@ -23,8 +24,11 @@ class SweepStaleReviewRuns extends Command
 
         // A queued run may wait behind a whole review and for a worker; one this old
         // was started by a job that is no longer there to begin it.
+        // A review by hand is held for an hour and ended by its own sweep, which
+        // also tells the pull request and starts what waited for its lock.
         $stale = ReviewRun::running()
             ->where('started_at', '<', $cutoff)
+            ->where(fn ($query) => $query->whereNull('runner')->orWhere('runner', '!=', ManualReviews::RUNNER))
             ->get()
             ->merge(ReviewRun::query()
                 ->where('status', ReviewRun::STATUS_QUEUED)

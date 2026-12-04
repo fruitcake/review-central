@@ -52,11 +52,12 @@ class Precheck
      * @param  string  $directory  the checkout, where the reviewer's files are written
      * @param  RunLogWriter|null  $log  where the run's page reads what was decided
      * @param  array<int, string>|null  $reviewers  the reviewers that can run where the review does not run on the tenant's keys: a machine of its own has its own login
+     * @param  array<string, bool>|null  $modules  parts of the review turned on or off over the settings, for a review that cannot run them
      * @return array{REVIEW_NEEDED: string, REVIEW_REVIEWER: string, REVIEW_PR_ID: string, REVIEW_DESTINATION_BRANCH: string} what the steps after this one are handed
      *
      * @throws ReviewStepFailed when the review cannot start: no reviewer to run, or no context
      */
-    public function run(Repository $repository, string $branch, string $commit, int $build, string $directory, ?Trial $trial = null, ?RunLogWriter $log = null, string $runner = ContainerRunner::NAME, ?array $reviewers = null): array
+    public function run(Repository $repository, string $branch, string $commit, int $build, string $directory, ?Trial $trial = null, ?RunLogWriter $log = null, string $runner = ContainerRunner::NAME, ?array $reviewers = null, ?array $modules = null): array
     {
         $say = fn (string $line) => $log?->note($line);
 
@@ -94,7 +95,7 @@ class Precheck
 
         // A trial's parts of the review over the repository's, its second check
         // among them, so what is recorded is what ran.
-        $settings = ReviewSettings::withModules($settings, $trial === null ? null : array_filter(
+        $settings = ReviewSettings::withModules($settings, $trial === null ? $modules : array_filter(
             ($trial->modules ?? []) + ['verify' => $trial->verify],
             fn (?bool $on): bool => $on !== null,
         ));

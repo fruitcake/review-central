@@ -1,6 +1,7 @@
 <?php
 
 use App\Enums\ConnectionKind;
+use App\Enums\ManualReviewAccess;
 use App\Enums\ReviewCommandAccess;
 use App\Filament\App\Pages\ReviewDefaults;
 use App\Filament\App\Resources\AiProviders\Pages\ManageAiProviders;
@@ -211,6 +212,16 @@ it('sets who may start a review by commenting /review, and asks for the accounts
     livewire(ReviewDefaults::class)->fillForm(['review_command' => 'nobody'])->call('save')->assertHasNoFormErrors();
 
     expect($this->tenant->refresh()->allowsReviewCommandFrom('557058:aaaa-bbbb', 'dana-demo'))->toBeFalse();
+});
+
+it('sets who may review a pull request by hand, only the admins until changed', function () {
+    livewire(ReviewDefaults::class)
+        ->assertSchemaStateSet(['manual_review' => 'admins'])
+        ->fillForm(['manual_review' => 'contributors'])
+        ->call('save')
+        ->assertHasNoFormErrors();
+
+    expect($this->tenant->refresh()->manual_review)->toBe(ManualReviewAccess::Contributors);
 });
 
 it('offers the models it knows to pick from, newest first, and keeps one typed that no list holds', function () {

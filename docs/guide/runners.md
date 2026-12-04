@@ -189,6 +189,17 @@ The other way round, the pull request's code is on the colleague's machine, so i
 
 It reviews with the reviewer's own settings, as a container does, not with the skills, hooks or settings of whoever owns the machine. It does not resume a session from the review before, does not carry on with a new commit, and answers no `@review` question: those stay with the container runners.
 
+### By hand, in your own setup
+
+Someone in the team can also do the review of one pull request themselves, in their own coding agent and checkout, without `sbx`, and have Review Central post the result. Two tools of the MCP server for agents do it:
+
+1. `start-manual-review` opens the review of the pull request's head as any review is opened: it decides whether there is anything to review, takes the review lock and holds it for an hour (named by its number, it is opened only for that pull request, also where a second one is open from the same branch), and hands back the commit, the files the review reads (`review-context.json`, the ticket, `.review-instructions/`), the prompt the reviewer follows and the schema of the report.
+2. The agent checks out that commit, writes the files to a directory of its own outside the checkout (never into it: the pull request could commit a link under those names), reviews, and sends the report with `submit-manual-review-run`. It is filed as a machine's report is: read as data, checked to be a report, and posted on the pull request as its review. A report that does not match the schema it was handed is refused and can be sent again. Only the person who opened the run can send it, only for the commit it was opened for, and only while the tenant still lets them. With `abandon` and a reason the run is given up and the pull request is free at once. **Stop** on the review's page ends it at once, and a run nobody sent back is ended when its hour is up, by `review:hand-on-local`; what waited for its lock then starts.
+
+Who may is set under **Review defaults → Reviews by hand**: only the admins (the default), the admins and who works on the repository (who opened one of its pull requests or was asked to review one, under the account they connected in their profile; an account a profile only lists, or a matching name, does not count), or everyone in the team. What comes back is posted as the review and can approve, so that is a matter of trust, as adding a machine is.
+
+OpenCodeReview, the scan, the floor guard and REACH do not run in a review by hand, and the run records them as off. No cost is recorded: the review ran on the reviewer's own account, not the team's budget. The review's page lists it as *By hand*, and its log names who opened it.
+
 ## The reviewer's session, and asking it a question
 
 The reviewer's home is kept on the worker per repository and branch (`REVIEW_CONTAINER_SESSION_DIRECTORY`), with the session Claude Code ended its review in. The next review of that branch, from a fresh clone, resumes the session and starts from what the last one read and found. After `REVIEW_CONTAINER_SESSION_RESUMES` (3) reviews in a row a review starts fresh: a session that followed that many commits carries what was true of code that is gone. The home is removed when the pull request is merged or declined, and after `REVIEW_CONTAINER_SESSION_DAYS` (14) without a review. A trial keeps a session of its own, apart from the branch's, for questions on its page; the pull request's own reviews never resume it. The Codex and OpenCodeReview reviewers do not resume a session.

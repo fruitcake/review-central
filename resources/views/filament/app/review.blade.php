@@ -323,7 +323,7 @@
                         @if ($run->queue_seconds !== null)
                             <dt>{{ __('Waited') }}</dt><dd>{{ __(':duration for a worker', ['duration' => RunPresenter::duration($run->queue_seconds)]) }}</dd>
                         @endif
-                        <dt>{{ __('Runner') }}</dt><dd>{{ rescue(fn () => app(Runners::class)->get((string) $run->runner)->shortLabel(), '—', false) }}{{ $run->runnerMachine === null ? '' : ' · '.__(':machine, of :name', ['machine' => $run->runnerMachine->name, 'name' => $run->runnerMachine->user->name]) }}</dd>
+                        <dt>{{ __('Runner') }}</dt><dd>{{ app(Runners::class)->shortLabelOf($run->runner) ?? '—' }}{{ $run->runnerMachine === null ? '' : ' · '.__(':machine, of :name', ['machine' => $run->runnerMachine->name, 'name' => $run->runnerMachine->user->name]) }}</dd>
                         <dt>{{ __('Build') }}</dt><dd>{{ $run->build_number === null ? '—' : "#{$run->build_number}" }}</dd>
                         <dt>{{ __('Reviewer') }}</dt><dd>{{ RunPresenter::reviewer($run) ?? '—' }}</dd>
                         <dt>{{ __('Model') }}</dt><dd>{{ $run->model ?? '—' }}</dd>
