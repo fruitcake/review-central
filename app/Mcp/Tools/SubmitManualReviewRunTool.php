@@ -30,7 +30,7 @@ class SubmitManualReviewRunTool extends ReviewTool
             'run' => ['required', 'string', 'max:64'],
             'commit' => ['required_without:abandon', 'nullable', 'string', 'max:64'],
             'report' => ['required_without:abandon', 'nullable', 'array'],
-            'seconds' => ['nullable', 'integer', 'min:0'],
+            'seconds' => ['nullable', 'integer', 'min:0', 'max:'.ManualReviews::HOLD_SECONDS * 24],
             'abandon' => ['nullable', 'string', 'max:2000'],
         ]);
 
@@ -73,7 +73,7 @@ class SubmitManualReviewRunTool extends ReviewTool
             'run' => $schema->string()->description('The run\'s id, as `start-manual-review` returned it.')->required(),
             'commit' => $schema->string()->description('The commit you reviewed: the one `start-manual-review` returned.'),
             'report' => $schema->object()->description('The review: one object matching `report_schema` from `start-manual-review`.'),
-            'seconds' => $schema->integer()->description('How long the review took, in seconds.'),
+            'seconds' => $schema->integer()->description('How long the review took, in seconds; at most a day.'),
             'abandon' => $schema->string()->description('Instead of a report: why the review is given up.'),
         ];
     }

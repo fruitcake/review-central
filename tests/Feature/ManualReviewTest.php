@@ -168,20 +168,25 @@ it('refuses a report the filing would read as a clean review, and keeps the run 
     ($this->start)()->assertOk();
     $run = ReviewRun::query()->sole();
 
-    ($this->submit)($run->uuid, ['commit' => $this->sha, 'report' => ['result' => 'FAILED', 'summary' => 'One thing to look at.']])->assertHasErrors(['`findings` is a list']);
-    ($this->submit)($run->uuid, ['commit' => $this->sha, 'report' => ['result' => 'FAILED', 'summary' => 'One.', 'findings' => [['title' => 'No id']]]])->assertHasErrors(['finding 0 has an `id`']);
+    ($this->submit)($run->uuid, ['commit' => $this->sha, 'report' => ['result' => 'FAILED', 'summary' => 'One thing to look at.']])->assertHasErrors(['report.findings is there']);
+    ($this->submit)($run->uuid, ['commit' => $this->sha, 'report' => ['result' => 'FAILED', 'summary' => 'One.', 'findings' => [['title' => 'No id']]]])->assertHasErrors(['report.findings[0].id is there']);
+    // A note for a person that is no list would be dropped, and the review approve.
+    ($this->submit)($run->uuid, ['commit' => $this->sha, 'report' => ['result' => 'PASSED', 'summary' => 'Fine.', 'findings' => [], 'manual_review' => 'Check the export by hand.']])->assertHasErrors(['report.manual_review is a array']);
 
     expect($run->refresh()->status)->toBe(ReviewRun::STATUS_RUNNING);
 
     ($this->submit)($run->uuid, ['commit' => $this->sha, 'report' => ['result' => 'FAILED', 'summary' => 'One.', 'findings' => [$this->finding]]])->assertOk();
 });
 
-it('refuses to open a review by hand on a branch with two open pull requests', function () {
+it('opens nothing when the pull request asked for is not the one the host has open from its branch', function () {
     OpenPullRequest::query()->create(['repository_id' => $this->repository->id, 'pull_request_id' => 571])->forceFill(['branch' => 'feature/export'])->save();
 
-    ($this->start)()->assertHasErrors(['more than one open pull request']);
+    AgentServer::actingAs($this->admin)
+        ->tool(StartManualReviewTool::class, ['repository' => 'acme/shop', 'pull_request_id' => 571])
+        ->assertHasErrors(['is #570, not #571']);
 
-    expect(ReviewRun::query()->count())->toBe(0);
+    expect(ReviewRun::query()->where('status', ReviewRun::STATUS_RUNNING)->count())->toBe(0)
+        ->and(ReviewLock::heldBy($this->repository, 'feature/export'))->toBeNull();
 });
 
 it('keeps the pull request for the whole hold, past the usual lock, and ends a review nobody sent back', function () {
@@ -193,10 +198,43 @@ it('keeps the pull request for the whole hold, past the usual lock, and ends a r
     expect(app(ManualReviews::class)->sweep())->toBe(0)
         ->and(ReviewLock::heldBy($this->repository, 'feature/export'))->toBe((string) $run->build_number);
 
-    $this->travel(15)->minutes();
+    // Past the hour the other runs are closed in: a review by hand is left to its own sweep.
+    $this->travel(11)->minutes();
+    $this->artisan('review:sweep-runs')->assertSuccessful();
 
-    expect(app(ManualReviews::class)->sweep())->toBe(1)
+    expect($run->refresh()->status)->toBe(ReviewRun::STATUS_RUNNING)
+        ->and(app(ManualReviews::class)->sweep())->toBe(1)
         ->and($run->refresh()->status)->toBe(ReviewRun::STATUS_FAILED)
+        ->and(ReviewLock::heldBy($this->repository, 'feature/export'))->toBeNull();
+});
+
+it('starts what waited for the lock of a review by hand nobody sent back, also once the lock ran out', function () {
+    ($this->start)()->assertOk();
+    $waiting = ReviewRun::query()->create([
+        'tenant_id' => $this->repository->tenant_id, 'repository_id' => $this->repository->id, 'workspace' => 'acme', 'slug' => 'shop',
+        'branch' => 'feature/export', 'commit' => str_repeat('b', 40), 'build_number' => 1, 'pull_request_id' => 570,
+        'status' => ReviewRun::STATUS_PENDING, 'started_at' => now(),
+    ]);
+
+    $this->travel(70)->minutes();
+
+    expect(ReviewLock::heldBy($this->repository, 'feature/export'))->toBeNull()
+        ->and(app(ManualReviews::class)->sweep())->toBe(1)
+        ->and($waiting->refresh()->status)->toBe(ReviewRun::STATUS_RESTARTED);
+});
+
+it('files nothing of a review that was stopped while it was being opened', function () {
+    ($this->start)()->assertOk();
+    $run = ReviewRun::query()->sole();
+
+    // Stop pressed while it was still queued, before the precheck took the record over again.
+    $queued = (clone $run)->forceFill(['status' => ReviewRun::STATUS_QUEUED]);
+    app(ReviewStops::class)->stop($queued, 'Alex Author');
+    $run->refresh()->forceFill(['status' => ReviewRun::STATUS_RUNNING, 'summary' => null])->save();
+
+    ($this->submit)($run->uuid, ['commit' => $this->sha, 'report' => ['result' => 'PASSED', 'summary' => 'Fine.', 'findings' => []]])->assertHasErrors(['Alex Author stopped this review']);
+
+    expect($run->refresh()->status)->toBe(ReviewRun::STATUS_STOPPED)
         ->and(ReviewLock::heldBy($this->repository, 'feature/export'))->toBeNull();
 });
 
@@ -218,7 +256,11 @@ it('leaves nothing waiting to start on another runner when a review by hand is t
 
     ($this->start)()->assertHasErrors(['nothing to review now']);
 
-    expect(ReviewRun::query()->awaitingRestart()->count())->toBe(0);
+    expect(ReviewRun::query()->where('status', ReviewRun::STATUS_PENDING)->count())->toBe(0)
+        ->and(ReviewRun::query()->sole()->status)->toBe(ReviewRun::STATUS_SKIPPED);
+
+    // The pull request is told it was not reviewed, not left showing it in progress.
+    Http::assertSent(fn (Request $request): bool => str_contains($request->url(), "/commit/{$this->sha}/statuses/build") && $request['state'] === 'STOPPED');
 });
 
 it('hands over the instructions that ship where the server has none', function () {
@@ -247,4 +289,13 @@ it('does not count an account a profile merely lists as working on the repositor
     OpenPullRequest::query()->where('pull_request_id', 570)->sole()->forceFill(['author_id' => '{robin}'])->save();
 
     ($this->start)($this->member->fresh())->assertHasErrors(['under an account they connected']);
+});
+
+it('refuses a duration no review takes', function () {
+    ($this->start)()->assertOk();
+    $run = ReviewRun::query()->sole();
+
+    ($this->submit)($run->uuid, ['commit' => $this->sha, 'report' => ['result' => 'PASSED', 'summary' => 'Fine.', 'findings' => []], 'seconds' => 10_000_000_000])->assertHasErrors();
+
+    expect($run->refresh()->status)->toBe(ReviewRun::STATUS_RUNNING);
 });

@@ -276,18 +276,9 @@ class PersonalConnections
      * (on GitHub, one not reviewed through the GitHub App), no account or one
      * that cannot write, or a connection set to write nothing.
      */
-    /**
-     * The host a repository's pull requests are on, as a personal connection names
-     * it; null for a connection no user signs in to.
-     */
-    public static function hostOf(Repository $repository): ?string
-    {
-        return self::DRIVERS[(string) $repository->integration?->driver] ?? null;
-    }
-
     public function writerFor(User $user, Repository $repository): ?SourceControl
     {
-        $host = self::hostOf($repository);
+        $host = self::DRIVERS[(string) $repository->integration?->driver] ?? null;
 
         if ($host === null || $this->problem($user, $host) !== null) {
             return null;
@@ -317,7 +308,7 @@ class PersonalConnections
      */
     public function authorFor(User $user, Repository $repository): array
     {
-        $host = self::hostOf($repository);
+        $host = self::DRIVERS[(string) $repository->integration?->driver] ?? null;
         $profile = EditProfile::getUrl(panel: 'app', tenant: $repository->tenant);
 
         if ($host === null) {

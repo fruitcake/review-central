@@ -57,6 +57,12 @@ class ManualReviews
     public const REVIEWING = 'Reviewing by hand';
 
     /**
+     * The host a person signed in at for a repository's connection: who they are
+     * there, whichever way the connection itself reaches the host.
+     */
+    protected const IDENTITY_HOSTS = ['bitbucket' => PersonalConnections::BITBUCKET, 'github' => PersonalConnections::GITHUB, 'github-app' => PersonalConnections::GITHUB];
+
+    /**
      * The parts of the review that only run in the review server's sandbox, off
      * for one by hand: the run records what it really ran with.
      */
@@ -92,17 +98,12 @@ class ManualReviews
 
         $resolved = app(PullRequestFeedback::class)->resolve($repository, $pullRequestId, $branch);
         $branch = $resolved['branch'];
+        // Only a number someone named is held to: a branch alone is the host's open
+        // pull request from it, whatever an older record here says.
+        $wanted = $pullRequestId;
 
         if (! is_string($branch) || $branch === '') {
             throw new ActionRefused('Name the pull request by its number or its branch.');
-        }
-
-        // A run finds its pull request by its branch: with two open from it, the
-        // review and its verdict could land on the other one.
-        $open = OpenPullRequest::query()->where('repository_id', $repository->getKey())->where('branch', $branch)->pluck('pull_request_id');
-
-        if ($open->count() > 1) {
-            throw new ActionRefused("{$branch} has more than one open pull request (#{$open->implode(', #')}), and a review by hand could land on another than the one asked for. Review it from the pull request's own branch once only one is open.");
         }
 
         $build = $this->nextBuild($repository);
@@ -124,10 +125,10 @@ class ManualReviews
         try {
             $recorded = ReviewRun::query()->where('repository_id', $repository->getKey())->where('build_number', $build)->value('pull_request_id');
 
-            if ((int) $resolved['id'] !== (int) $recorded) {
+            if ($wanted !== null && $wanted !== (int) $recorded) {
                 $this->queued->close($repository, $build, ReviewRun::STATUS_SKIPPED, 'Not reviewed');
 
-                throw new ActionRefused("The open pull request from {$branch} is #{$recorded}, not #{$resolved['id']}: nothing was opened.");
+                throw new ActionRefused("The open pull request from {$branch} is #{$recorded}, not #{$wanted}: nothing was opened.");
             }
 
             $log?->note("Opened by hand by {$user->name}, to review in their own setup without a sandbox.");
@@ -138,14 +139,21 @@ class ManualReviews
 
             if (! $needed) {
                 $this->queued->close($repository, $build, ReviewRun::STATUS_SKIPPED, 'Nothing to review');
-                // Turned away by a review that holds the lock: a person asked for this
-                // one by hand, so it is not left waiting to start on another runner.
-                ReviewRun::query()->awaitingRestart()
-                    ->where('repository_id', $repository->getKey())
-                    ->where('build_number', $build)
-                    ->update(['status' => ReviewRun::STATUS_SKIPPED, 'restarted_at' => now(), 'finished_at' => now()]);
 
                 throw new ActionRefused('There is nothing to review now: the head was reviewed already and nobody commented since, the pull request is a draft, or another review of it is running. The run\'s log says which.');
+            }
+
+            // Opened for the pull request as the host has it now, which a second one
+            // from the branch could have changed since it was put on record.
+            if ((int) $outcome['REVIEW_PR_ID'] !== (int) ($wanted ?? $recorded)) {
+                throw new ActionRefused("The review was opened for #{$outcome['REVIEW_PR_ID']}, not #".($wanted ?? $recorded).', which is no longer the open pull request from its branch alone: nothing was handed over.');
+            }
+
+            // Stopped while it was being opened: it stays stopped.
+            if (($by = $this->stops->requested($repository, $build)) !== null) {
+                $this->stops->stopped($repository, $build, $by);
+
+                throw new ActionRefused("{$by} stopped this review while it was being opened.");
             }
 
             $files = [];
@@ -164,23 +172,17 @@ class ManualReviews
                 ->where('build_number', $build)
                 ->firstOrFail();
 
-            // The lock lasts as long as the hold, so no other review of the branch
-            // starts while the report can still come.
-            ReviewLock::extend($repository, $branch, (string) $build, self::HOLD_SECONDS + 300);
-            Cache::put(self::holderKey($run), $user->getKey(), self::HOLD_SECONDS);
-            $this->conclusion->show($repository, $commit, $build, BuildState::InProgress, self::REVIEWING);
-            $log?->note('── review ──');
-            $handed = true;
-
+            // Everything that can fail first: once the hold is given, the review is the
+            // person's, and nothing of it may be left half handed over.
             $skill = $files['.review-instructions/skill.md'] ?? File::get(resource_path('review/skill/SKILL.md'));
             unset($files['.review-instructions/skill.md']);
             $destination = $outcome['REVIEW_DESTINATION_BRANCH'];
-            $until = now()->addSeconds(self::HOLD_SECONDS);
             $posted = $repository->sourceControl()->publishes()
                 ? 'Review Central posts it on the pull request as its review.'
                 : 'This repository\'s connection keeps its reviews in Review Central: the review is recorded there, and nothing is posted on the pull request.';
+            $until = now()->addSeconds(self::HOLD_SECONDS);
 
-            return [
+            $handover = [
                 'run' => $run->uuid,
                 'repository' => $repository->fullName(),
                 'pull_request_id' => (int) $outcome['REVIEW_PR_ID'],
@@ -196,9 +198,19 @@ class ManualReviews
                     'Cannot finish? Call `submit-manual-review-run` with `abandon` and the reason, so the pull request is not held until '.$until->format('H:i').'.',
                 ],
                 'prompt' => $this->prompt($skill, $context, isset($files['review-ticket.md']), $commit, $destination),
-                'report_schema' => json_decode(File::get(resource_path('review/skill/ai-review.schema.json')), true),
+                'report_schema' => self::schema(),
                 'files' => $files,
             ];
+
+            // The hold, the run and the lock end together, counted from now.
+            $this->markRunning($repository, $build);
+            ReviewLock::extend($repository, $branch, (string) $build, self::HOLD_SECONDS + 300);
+            Cache::put(self::holderKey($run), $user->getKey(), self::HOLD_SECONDS);
+            $this->conclusion->show($repository, $commit, $build, BuildState::InProgress, self::REVIEWING);
+            $log?->note('── review ──');
+            $handed = true;
+
+            return $handover;
         } catch (ActionRefused $exception) {
             throw $exception;
         } catch (Throwable $exception) {
@@ -206,7 +218,7 @@ class ManualReviews
             $log?->note('The review could not start: '.$exception->getMessage());
             $this->queued->close($repository, $build, ReviewRun::STATUS_FAILED, 'The review could not start');
 
-            throw new ActionRefused('The review could not start: '.$exception->getMessage());
+            throw new ActionRefused('The review could not start, and nothing is held: '.$exception->getMessage());
         } finally {
             File::deleteDirectory($directory);
 
@@ -253,6 +265,19 @@ class ManualReviews
             }
 
             $build = (int) $run->build_number;
+
+            // Stopped before the stop could end it: nothing of it is filed.
+            if (($by = $this->stops->requested($repository, $build)) !== null) {
+                $this->stops->stopped($repository, $build, $by);
+                Cache::forget(self::holderKey($run));
+                $this->end($repository, $run->branch, $run->commit, $build, reviewing: true);
+
+                throw new ActionRefused("{$by} stopped this review; the report is not filed.");
+            }
+
+            // This server's from here: filing may take longer than what is left of the hold.
+            $this->markRunning($repository, $build);
+            ReviewLock::extend($repository, $run->branch, (string) $build, self::HOLD_SECONDS);
             $directory = $this->directory();
             $filed = false;
 
@@ -269,7 +294,7 @@ class ManualReviews
                 // The server's clock counts from the start to the report, which holds
                 // the time before the reviewer began; what the reviewer measured is the review.
                 if ($seconds !== null) {
-                    ReviewRun::query()->whereKey($run->getKey())->update(['duration_seconds' => $seconds]);
+                    ReviewRun::query()->whereKey($run->getKey())->update(['duration_seconds' => min($seconds, self::HOLD_SECONDS * 24)]);
                 }
             } finally {
                 File::deleteDirectory($directory);
@@ -340,6 +365,9 @@ class ManualReviews
 
                 $this->log->writer((int) $run->repository_id, (int) $run->build_number)?->note('No report came within the hold; the review is given up.');
                 Cache::forget(self::holderKey($run));
+                // A lock that ran out first is taken back for a moment, so ending the
+                // run releases it and starts what waited, as a release in time would.
+                ReviewLock::acquire($run->repository, $run->branch, (string) $run->build_number);
                 $this->end($run->repository, $run->branch, $run->commit, (int) $run->build_number, reviewing: true);
 
                 return true;
@@ -408,7 +436,7 @@ class ManualReviews
      */
     protected function worksOn(User $user, Repository $repository): bool
     {
-        $host = PersonalConnections::hostOf($repository);
+        $host = self::IDENTITY_HOSTS[(string) $repository->integration?->driver] ?? null;
         $account = $host === null ? null : $this->personal->of($user, $host)?->account_id;
 
         if (blank($account)) {
@@ -426,9 +454,10 @@ class ManualReviews
     }
 
     /**
-     * Checks the report as `report_schema` describes it, where the filing would
-     * otherwise read a gap as nothing found: a report without its findings, or
-     * with one that is not a finding, would publish a passing review.
+     * Checks the report against `report_schema`, the schema the reviewer was handed:
+     * the filing reads what does not fit as nothing, so a report without its
+     * findings, or with a note for a person that is no list, would publish as a
+     * clean review.
      *
      * @param  array<string, mixed>  $report
      *
@@ -436,35 +465,86 @@ class ManualReviews
      */
     protected function mustBeReport(array $report): void
     {
+        $problems = $this->problems($report, self::schema(), 'report');
+
+        if ($problems !== []) {
+            throw new ActionRefused('This is no report that can be filed; nothing was sent, and the run is still yours. Against `report_schema`: '.implode('; ', array_slice($problems, 0, 10)).'.');
+        }
+    }
+
+    /**
+     * What in a value does not fit the part of a JSON Schema the report's schema
+     * uses: type, enum, const, pattern, minimum, maximum, required, properties
+     * and items.
+     *
+     * @param  array<string, mixed>  $schema
+     * @return array<int, string>
+     */
+    protected function problems(mixed $value, array $schema, string $path): array
+    {
+        $type = $schema['type'] ?? null;
+        $fits = match ($type) {
+            'object' => is_array($value) && ($value === [] || ! array_is_list($value)),
+            'array' => is_array($value) && array_is_list($value),
+            'string' => is_string($value),
+            'integer' => is_int($value),
+            'boolean' => is_bool($value),
+            default => true,
+        };
+
+        if (! $fits) {
+            return ["{$path} is a {$type}"];
+        }
+
         $problems = [];
 
-        if (! in_array($report['result'] ?? null, ['PASSED', 'FAILED'], true)) {
-            $problems[] = '`result` is PASSED or FAILED';
+        if (array_key_exists('const', $schema) && $value !== $schema['const']) {
+            $problems[] = "{$path} is ".json_encode($schema['const']).' or left out';
         }
 
-        if (! is_string($report['summary'] ?? null)) {
-            $problems[] = '`summary` is text';
+        if (is_array($schema['enum'] ?? null) && ! in_array($value, $schema['enum'], true)) {
+            $problems[] = "{$path} is one of ".implode(', ', $schema['enum']);
         }
 
-        $findings = $report['findings'] ?? null;
+        if (is_string($value) && is_string($schema['pattern'] ?? null) && preg_match('/'.str_replace('/', '\/', $schema['pattern']).'/', $value) !== 1) {
+            $problems[] = "{$path} matches {$schema['pattern']}";
+        }
 
-        if (! is_array($findings) || ! array_is_list($findings)) {
-            $problems[] = '`findings` is a list, empty when nothing was found';
-        } else {
-            foreach ($findings as $index => $finding) {
-                if (! is_array($finding)
-                    || preg_match('/^F[0-9]+$/', (string) ($finding['id'] ?? '')) !== 1
-                    || ! in_array($finding['severity'] ?? null, ['HIGH', 'MEDIUM', 'LOW'], true)
-                    || ! in_array($finding['status'] ?? null, ['new', 'open', 'fixed', 'acknowledged', 'false_positive', 'outdated', 'unreported'], true)
-                    || ! is_string($finding['title'] ?? null)) {
-                    $problems[] = "finding {$index} has an `id` such as F1, a `severity` (HIGH, MEDIUM, LOW), a `status` and a `title`";
+        if (is_int($value) && ((isset($schema['minimum']) && $value < $schema['minimum']) || (isset($schema['maximum']) && $value > $schema['maximum']))) {
+            $problems[] = "{$path} is from ".($schema['minimum'] ?? '…').' to '.($schema['maximum'] ?? '…');
+        }
+
+        if ($type === 'object' && is_array($value)) {
+            foreach ($schema['required'] ?? [] as $field) {
+                if (! array_key_exists($field, $value)) {
+                    $problems[] = "{$path}.{$field} is there";
+                }
+            }
+
+            foreach ($schema['properties'] ?? [] as $field => $property) {
+                if (array_key_exists($field, $value) && is_array($property)) {
+                    array_push($problems, ...$this->problems($value[$field], $property, "{$path}.{$field}"));
                 }
             }
         }
 
-        if ($problems !== []) {
-            throw new ActionRefused('This is no report that can be filed; nothing was sent, and the run is still yours. A report needs: '.implode('; ', $problems).'.');
+        if ($type === 'array' && is_array($value) && is_array($schema['items'] ?? null)) {
+            foreach ($value as $index => $item) {
+                array_push($problems, ...$this->problems($item, $schema['items'], "{$path}[{$index}]"));
+            }
         }
+
+        return $problems;
+    }
+
+    /**
+     * The report's schema, as the reviewer in a sandbox is held to it.
+     *
+     * @return array<string, mixed>
+     */
+    protected static function schema(): array
+    {
+        return once(fn (): array => (array) json_decode(File::get(resource_path('review/skill/ai-review.schema.json')), true));
     }
 
     /**
