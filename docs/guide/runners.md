@@ -189,6 +189,15 @@ The other way round, the pull request's code is on the colleague's machine, so i
 
 It reviews with the reviewer's own settings, as a container does, not with the skills, hooks or settings of whoever owns the machine. It does not resume a session from the review before, does not carry on with a new commit, and answers no `@review` question: those stay with the container runners.
 
+### By hand, in your own setup
+
+An admin of the tenant can also do the review of one pull request themselves, in their own coding agent and checkout, without `sbx`, and have Review Central post the result. Two tools of the MCP server for agents do it:
+
+1. `start-manual-review` opens the review of the pull request's head as any review is opened: it decides whether there is anything to review, takes the review lock and holds it for an hour, and hands back the commit, the files the review reads (`review-context.json`, the ticket, `.review-instructions/`), the prompt the reviewer follows and the schema of the report.
+2. The agent checks out that commit, puts the files at the root of the checkout, reviews, and sends the report with `submit-manual-review-run`. It is filed as a machine's report is: read as data, checked to be a report, and posted on the pull request as its review. Only the person who opened the run can send it, and only for the commit it was opened for. With `abandon` and a reason the run is given up and the pull request is free at once.
+
+OpenCodeReview, the scan and the floor guard do not run in a review by hand. The review's page lists it as *By hand*, and its log names who opened it.
+
 ## The reviewer's session, and asking it a question
 
 The reviewer's home is kept on the worker per repository and branch (`REVIEW_CONTAINER_SESSION_DIRECTORY`), with the session Claude Code ended its review in. The next review of that branch, from a fresh clone, resumes the session and starts from what the last one read and found. After `REVIEW_CONTAINER_SESSION_RESUMES` (3) reviews in a row a review starts fresh: a session that followed that many commits carries what was true of code that is gone. The home is removed when the pull request is merged or declined, and after `REVIEW_CONTAINER_SESSION_DAYS` (14) without a review. A trial keeps a session of its own, apart from the branch's, for questions on its page; the pull request's own reviews never resume it. The Codex and OpenCodeReview reviewers do not resume a session.

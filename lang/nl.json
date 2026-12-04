@@ -1317,5 +1317,6 @@
     "notification channel": "meldingskanaal",
     "notification channels": "meldingskanalen",
     "The overview was not taken": "Het overzicht is niet aangenomen",
-    "The service did not answer. Try again in a moment.": "De dienst gaf geen antwoord. Probeer het zo nog eens."
+    "The service did not answer. Try again in a moment.": "De dienst gaf geen antwoord. Probeer het zo nog eens.",
+    "By hand": "Handmatig"
 }
