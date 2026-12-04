@@ -13,9 +13,9 @@ use Laravel\Mcp\ResponseFactory;
 use Laravel\Mcp\Server\Attributes\Description;
 
 #[Description(<<<'TXT'
-    Sends the report of a review by hand that `start-manual-review` opened, and Review Central posts it on the pull request as its review: the summary, a comment per finding, and an approval or a request for changes. Only the person who opened the run may send it, for the commit it was opened for.
+    Sends the report of a review by hand that `start-manual-review` opened, and Review Central files it as the pull request's review: posted on it, with the summary, a comment per finding, and an approval or a request for changes, unless the repository's connection keeps its reviews in Review Central. Only the person who opened the run may send it, for the commit it was opened for, while the tenant still lets them.
 
-    `report` is the review as `report_schema` describes it. `cost` and `seconds` are what the review cost and took, when you know them. With `abandon` and a reason instead of a report, the run is given up and the pull request is free for the next review at once.
+    `report` is the review as `report_schema` describes it; one that is not is refused, and the run stays yours to send again. `seconds` is how long the review took, when you know it. No cost is recorded: the review ran on the reviewer's own account, not the team's budget. With `abandon` and a reason instead of a report, the run is given up and the pull request is free for the next review at once.
     TXT)]
 class SubmitManualReviewRunTool extends ReviewTool
 {
@@ -30,7 +30,6 @@ class SubmitManualReviewRunTool extends ReviewTool
             'run' => ['required', 'string', 'max:64'],
             'commit' => ['required_without:abandon', 'nullable', 'string', 'max:64'],
             'report' => ['required_without:abandon', 'nullable', 'array'],
-            'cost' => ['nullable', 'numeric', 'min:0'],
             'seconds' => ['nullable', 'integer', 'min:0'],
             'abandon' => ['nullable', 'string', 'max:2000'],
         ]);
@@ -51,7 +50,6 @@ class SubmitManualReviewRunTool extends ReviewTool
                 $validated['run'],
                 $validated['commit'],
                 $validated['report'],
-                isset($validated['cost']) ? ['cost' => (float) $validated['cost']] : [],
                 isset($validated['seconds']) ? (int) $validated['seconds'] : null,
             );
 
@@ -75,7 +73,6 @@ class SubmitManualReviewRunTool extends ReviewTool
             'run' => $schema->string()->description('The run\'s id, as `start-manual-review` returned it.')->required(),
             'commit' => $schema->string()->description('The commit you reviewed: the one `start-manual-review` returned.'),
             'report' => $schema->object()->description('The review: one object matching `report_schema` from `start-manual-review`.'),
-            'cost' => $schema->number()->description('What the review cost in US dollars, when you know it.'),
             'seconds' => $schema->integer()->description('How long the review took, in seconds.'),
             'abandon' => $schema->string()->description('Instead of a report: why the review is given up.'),
         ];

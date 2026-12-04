@@ -12,6 +12,7 @@ use App\Models\ReviewRun;
 use App\Models\User;
 use App\Runners\Local\ManualReviews;
 use App\Services\ReviewLock;
+use App\Services\ReviewStops;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
@@ -103,7 +104,7 @@ it('files the report sent back as the pull request\'s review, and lets the pull 
     $run = ($this->start)()->assertOk();
     $run = ReviewRun::query()->sole();
 
-    ($this->submit)($run->uuid, ['commit' => $this->sha, 'report' => ['result' => 'FAILED', 'summary' => 'One thing to look at.', 'findings' => [$this->finding]], 'cost' => 0.42, 'seconds' => 300])
+    ($this->submit)($run->uuid, ['commit' => $this->sha, 'report' => ['result' => 'FAILED', 'summary' => 'One thing to look at.', 'findings' => [$this->finding]], 'seconds' => 300])
         ->assertOk()
         ->assertStructuredContentPath('filed', true);
 
@@ -111,11 +112,14 @@ it('files the report sent back as the pull request\'s review, and lets the pull 
 
     expect($run->status)->toBe(ReviewRun::STATUS_FINISHED)
         ->and($run->findings[0]['title'])->toBe('Export shows other companies\' invoices')
-        ->and((float) $run->cost)->toBe(0.42)
+        // Spent on the reviewer's own account: nothing of the team's budget.
+        ->and($run->cost)->toBeNull()
+        ->and($run->duration_seconds)->toBe(300)
+        ->and($run->modules)->toMatchArray(['ocr' => false, 'scan' => false, 'floor_guard' => false])
         ->and(ReviewLock::heldBy($this->repository, 'feature/export'))->toBeNull();
 
     // Sent: it cannot be sent a second time.
-    ($this->submit)($run->uuid, ['commit' => $this->sha, 'report' => ['summary' => 'Again.', 'findings' => []]])->assertHasErrors();
+    ($this->submit)($run->uuid, ['commit' => $this->sha, 'report' => ['result' => 'PASSED', 'summary' => 'Again.', 'findings' => []]])->assertHasErrors();
 });
 
 it('takes the report only from who opened it, and only for the commit it was opened for', function () {
@@ -123,7 +127,7 @@ it('takes the report only from who opened it, and only for the commit it was ope
     $run = ReviewRun::query()->sole();
     $otherAdmin = User::factory()->create();
     $this->repository->tenant->users()->attach($otherAdmin, ['role' => 'admin']);
-    $report = ['summary' => 'Fine.', 'findings' => []];
+    $report = ['result' => 'PASSED', 'summary' => 'Fine.', 'findings' => []];
 
     ($this->submit)($run->uuid, ['commit' => $this->sha, 'report' => $report], $otherAdmin)->assertHasErrors();
     ($this->submit)($run->uuid, ['commit' => str_repeat('b', 40), 'report' => $report])->assertHasErrors(['a report on']);
@@ -147,15 +151,100 @@ it('lets a review by hand go once it was held for too long', function () {
 
     $this->travel(ManualReviews::HOLD_SECONDS + 60)->seconds();
 
-    ($this->submit)($run->uuid, ['commit' => $this->sha, 'report' => ['summary' => 'Late.', 'findings' => []]])->assertHasErrors(['held for longer than']);
+    ($this->submit)($run->uuid, ['commit' => $this->sha, 'report' => ['result' => 'PASSED', 'summary' => 'Late.', 'findings' => []]])->assertHasErrors(['held for longer than']);
 });
 
 it('opens nothing when the head was reviewed already and nobody commented since', function () {
     ($this->start)()->assertOk();
-    ($this->submit)(ReviewRun::query()->sole()->uuid, ['commit' => $this->sha, 'report' => ['summary' => 'Fine.', 'findings' => []]])->assertOk();
+    ($this->submit)(ReviewRun::query()->sole()->uuid, ['commit' => $this->sha, 'report' => ['result' => 'PASSED', 'summary' => 'Fine.', 'findings' => []]])->assertOk();
 
     ($this->start)()->assertHasErrors(['nothing to review now']);
 
     expect(ReviewRun::query()->where('status', ReviewRun::STATUS_RUNNING)->count())->toBe(0)
         ->and(ReviewLock::heldBy($this->repository, 'feature/export'))->toBeNull();
+});
+
+it('refuses a report the filing would read as a clean review, and keeps the run for a corrected one', function () {
+    ($this->start)()->assertOk();
+    $run = ReviewRun::query()->sole();
+
+    ($this->submit)($run->uuid, ['commit' => $this->sha, 'report' => ['result' => 'FAILED', 'summary' => 'One thing to look at.']])->assertHasErrors(['`findings` is a list']);
+    ($this->submit)($run->uuid, ['commit' => $this->sha, 'report' => ['result' => 'FAILED', 'summary' => 'One.', 'findings' => [['title' => 'No id']]]])->assertHasErrors(['finding 0 has an `id`']);
+
+    expect($run->refresh()->status)->toBe(ReviewRun::STATUS_RUNNING);
+
+    ($this->submit)($run->uuid, ['commit' => $this->sha, 'report' => ['result' => 'FAILED', 'summary' => 'One.', 'findings' => [$this->finding]]])->assertOk();
+});
+
+it('refuses to open a review by hand on a branch with two open pull requests', function () {
+    OpenPullRequest::query()->create(['repository_id' => $this->repository->id, 'pull_request_id' => 571])->forceFill(['branch' => 'feature/export'])->save();
+
+    ($this->start)()->assertHasErrors(['more than one open pull request']);
+
+    expect(ReviewRun::query()->count())->toBe(0);
+});
+
+it('keeps the pull request for the whole hold, past the usual lock, and ends a review nobody sent back', function () {
+    ($this->start)()->assertOk();
+    $run = ReviewRun::query()->sole();
+
+    $this->travel(50)->minutes();
+
+    expect(app(ManualReviews::class)->sweep())->toBe(0)
+        ->and(ReviewLock::heldBy($this->repository, 'feature/export'))->toBe((string) $run->build_number);
+
+    $this->travel(15)->minutes();
+
+    expect(app(ManualReviews::class)->sweep())->toBe(1)
+        ->and($run->refresh()->status)->toBe(ReviewRun::STATUS_FAILED)
+        ->and(ReviewLock::heldBy($this->repository, 'feature/export'))->toBeNull();
+});
+
+it('ends a review by hand someone stopped at once, and takes no report for it after', function () {
+    ($this->start)()->assertOk();
+    $run = ReviewRun::query()->sole();
+
+    app(ReviewStops::class)->stop($run, 'Alex Author');
+
+    expect($run->refresh()->status)->toBe(ReviewRun::STATUS_STOPPED)
+        ->and(ReviewLock::heldBy($this->repository, 'feature/export'))->toBeNull();
+
+    ($this->submit)($run->uuid, ['commit' => $this->sha, 'report' => ['result' => 'PASSED', 'summary' => 'Fine.', 'findings' => []]])->assertHasErrors(['stopped']);
+});
+
+it('leaves nothing waiting to start on another runner when a review by hand is turned away by a running one', function () {
+    ReviewLock::acquire($this->repository, 'feature/export', '1');
+    app(ManualReviews::class)->markRunning($this->repository, 1);
+
+    ($this->start)()->assertHasErrors(['nothing to review now']);
+
+    expect(ReviewRun::query()->awaitingRestart()->count())->toBe(0);
+});
+
+it('hands over the instructions that ship where the server has none', function () {
+    ReviewInstruction::query()->delete();
+
+    $files = app(ManualReviews::class)->start($this->admin, $this->repository, 570, null)['files'];
+
+    expect($files)->toHaveKey('.review-instructions/method.md')
+        ->and(json_decode($files['review-context.json'], true)['instructions']['source'])->toBe('bundled');
+});
+
+it('takes no report from someone the tenant no longer lets review by hand', function () {
+    $this->repository->tenant->update(['manual_review' => ManualReviewAccess::Members]);
+    ($this->start)($this->member)->assertOk();
+    $run = ReviewRun::query()->sole();
+
+    $this->repository->tenant->update(['manual_review' => ManualReviewAccess::Admins]);
+
+    ($this->submit)($run->uuid, ['commit' => $this->sha, 'report' => ['result' => 'PASSED', 'summary' => 'Fine.', 'findings' => []]], $this->member)->assertHasErrors(['only an admin may']);
+    ($this->submit)($run->uuid, ['abandon' => 'No longer mine to send.'], $this->member)->assertOk();
+});
+
+it('does not count an account a profile merely lists as working on the repository', function () {
+    $this->repository->tenant->update(['manual_review' => ManualReviewAccess::Contributors]);
+    $this->member->forceFill(['source_accounts' => ['{robin}']])->save();
+    OpenPullRequest::query()->where('pull_request_id', 570)->sole()->forceFill(['author_id' => '{robin}'])->save();
+
+    ($this->start)($this->member->fresh())->assertHasErrors(['under an account they connected']);
 });

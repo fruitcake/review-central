@@ -7,6 +7,7 @@ namespace App\Services;
 use App\Enums\BuildState;
 use App\Models\Repository;
 use App\Models\ReviewRun;
+use App\Runners\Local\ManualReviews;
 use App\Runners\RunConclusion;
 use App\Runners\Security\SecurityReview;
 use Illuminate\Support\Facades\Cache;
@@ -38,6 +39,13 @@ class ReviewStops
         }
 
         Cache::put(self::key((int) $run->repository_id, (int) $run->build_number), $by, now()->addHours(self::REMEMBERED_HOURS));
+
+        // A review by hand has no job that looks: it ends here, and its lock goes back.
+        if ($run->status === ReviewRun::STATUS_RUNNING && $run->runner === ManualReviews::RUNNER) {
+            app(ManualReviews::class)->stop($run, $by);
+
+            return true;
+        }
 
         // A run that waits has no job to tell yet: closed here, and the job that
         // picks it up later finds it stopped. A pending one is then never started.
