@@ -19,6 +19,7 @@ use App\Services\RepositoryAccess;
 use App\Services\SecurityOverview;
 use App\SourceControl\BitbucketClient;
 use App\SourceControl\GitHubClient;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 
 beforeEach(function () {
@@ -118,6 +119,8 @@ it('says how the builds of the open pull request with the updates stand, without
             'repositories.0.update.builds.not_successful.0.url' => 'https://bitbucket.org/acme/shop/pipelines/results/12',
             'repositories.0.update.review.id' => $run->uuid,
             'repositories.0.update.review.result' => 'PASSED',
+            'repositories.0.update.review.commit' => str_repeat('b', 40),
+            'repositories.0.update.review.current' => true,
         ]);
 
     $ask();
@@ -234,7 +237,9 @@ it('reads the builds of a commit on GitHub from its check runs and its statuses,
             ['name' => 'old', 'status' => 'completed', 'conclusion' => 'cancelled'],
         ]]),
         "api.github.com/repos/acme/shop/commits/{$commit}/status*" => Http::response(['state' => 'failure', 'statuses' => [
-            ['context' => GitHubClient::STATUS_CONTEXT, 'state' => 'success'],
+            // The review's own, which leads here; another service's of that name is a build.
+            ['context' => GitHubClient::STATUS_CONTEXT, 'state' => 'failure', 'target_url' => url('/app/acme/review-runs/1')],
+            ['context' => GitHubClient::STATUS_CONTEXT, 'state' => 'failure', 'target_url' => 'https://ci.test/ai'],
             ['context' => 'ci/external', 'state' => 'error', 'target_url' => 'https://ci.test/1'],
             ['context' => 'coverage', 'state' => 'success', 'target_url' => null],
         ]]),
@@ -246,6 +251,7 @@ it('reads the builds of a commit on GitHub from its check runs and its statuses,
         ['name' => 'lint', 'state' => BuildState::Successful, 'url' => null],
         ['name' => 'deploy', 'state' => BuildState::InProgress, 'url' => null],
         ['name' => 'old', 'state' => BuildState::Stopped, 'url' => null],
+        ['name' => GitHubClient::STATUS_CONTEXT, 'state' => BuildState::Failed, 'url' => 'https://ci.test/ai'],
         ['name' => 'ci/external', 'state' => BuildState::Failed, 'url' => 'https://ci.test/1'],
         ['name' => 'coverage', 'state' => BuildState::Successful, 'url' => null],
     ], 'complete' => true]);
@@ -259,7 +265,8 @@ it('leaves out the app\'s own check run on GitHub, and not one of that name anot
             ['name' => GitHubClient::STATUS_CONTEXT, 'status' => 'completed', 'conclusion' => 'failure', 'app' => ['slug' => 'review-central']],
             ['name' => GitHubClient::STATUS_CONTEXT, 'status' => 'completed', 'conclusion' => 'failure', 'app' => ['slug' => 'github-actions']],
         ]]),
-        "api.github.com/repos/acme/shop/commits/{$commit}/status*" => Http::response(['statuses' => []]),
+        // Set with a token, before the repository moved to the app on this same commit.
+        "api.github.com/repos/acme/shop/commits/{$commit}/status*" => Http::response(['statuses' => [['context' => GitHubClient::STATUS_CONTEXT, 'state' => 'failure', 'target_url' => url('/app/acme/review-runs/1')]]]),
     ]);
 
     expect((new GitHubClient('acme', 'shop', 'ghs_installation', '555'))->builds($commit))->toBe(['builds' => [
@@ -301,4 +308,89 @@ it('reads every page of a commit\'s checks on GitHub, where the one that failed 
     expect($read['complete'])->toBeTrue()
         ->and($read['builds'])->toHaveCount(101)
         ->and(end($read['builds']))->toBe(['name' => 'last', 'state' => BuildState::Failed, 'url' => null]);
+});
+
+it('keeps what GitHub gave of a commit\'s checks when a later page fails, and says the builds are not complete', function () {
+    $commit = str_repeat('d', 40);
+    $first = array_fill(0, 99, ['name' => 'matrix', 'status' => 'completed', 'conclusion' => 'success']);
+    $first[] = ['name' => 'tests', 'status' => 'completed', 'conclusion' => 'failure'];
+    Http::fake([
+        "api.github.com/repos/acme/shop/commits/{$commit}/check-runs*page=2" => Http::response([], 502),
+        "api.github.com/repos/acme/shop/commits/{$commit}/check-runs*" => Http::response(['check_runs' => $first]),
+        "api.github.com/repos/acme/shop/commits/{$commit}/status*" => Http::response(['statuses' => []]),
+    ]);
+
+    $read = (new GitHubClient('acme', 'shop', 'token'))->builds($commit);
+
+    expect($read['complete'])->toBeFalse()
+        ->and($read['builds'])->toHaveCount(100)
+        ->and(end($read['builds'])['state'])->toBe(BuildState::Failed);
+});
+
+it('asks the host again for a repository that is named, and in a list once the head moved on', function () {
+    $statuses = fn (string $state) => Http::response(['values' => [['key' => 'pipeline', 'name' => 'Pipeline', 'state' => $state, 'url' => 'https://bitbucket.org/acme/shop/pipelines/results/1']]]);
+    Http::fake([
+        'api.bitbucket.org/2.0/repositories/acme/shop/commit/'.str_repeat('b', 40).'/statuses*' => $statuses('SUCCESSFUL'),
+        'api.bitbucket.org/2.0/repositories/acme/shop/commit/'.str_repeat('c', 40).'/statuses*' => $statuses('FAILED'),
+        'api.bitbucket.org/2.0/repositories/acme/shop/commit/'.str_repeat('b', 12).'?*' => Http::response(['hash' => str_repeat('b', 40)]),
+        'api.bitbucket.org/2.0/repositories/acme/shop/commit/'.str_repeat('c', 12).'?*' => Http::response(['hash' => str_repeat('c', 40)]),
+        'api.bitbucket.org/2.0/repositories/acme/shop/pullrequests/571' => fn () => Http::response(($this->onHost)('OPEN', $this->head)),
+    ]);
+    $this->head = str_repeat('b', 12);
+    ($this->updateOpen)($this->shop);
+    ReviewRun::query()->create([
+        'tenant_id' => $this->tenant->id, 'repository_id' => $this->shop->id, 'workspace' => 'acme', 'slug' => 'shop', 'branch' => config('review.security_updates.branch'),
+        'commit' => str_repeat('b', 40), 'pull_request_id' => 571, 'status' => ReviewRun::STATUS_FINISHED, 'result' => 'PASSED', 'started_at' => now(),
+    ]);
+
+    $state = fn (array $arguments = []) => UserServer::actingAs($this->member)->tool(SecurityAuditTool::class, $arguments);
+
+    $state()->assertStructuredContentPath('repositories.0.update.builds.state', 'successful');
+
+    // Built again, and its builds fail. The webhook is not in: a list tells what it kept.
+    $this->head = str_repeat('c', 12);
+    $state()->assertStructuredContentPath('repositories.0.update.builds.state', 'successful');
+
+    // Named, it is asked: the review that passed is of the head before this one.
+    $state(['repository' => 'acme/shop'])->assertStructuredContentPaths([
+        'repositories.0.update.builds.state' => 'failed',
+        'repositories.0.update.review.result' => 'PASSED',
+        'repositories.0.update.review.current' => false,
+    ]);
+
+    // And a list asks too once the webhook told of a head that what it kept is not of.
+    Cache::flush();
+    $this->head = str_repeat('b', 12);
+    $state()->assertStructuredContentPath('repositories.0.update.builds.state', 'successful');
+    $this->head = str_repeat('c', 12);
+    OpenPullRequest::query()->where('pull_request_id', 571)->update(['commit' => str_repeat('c', 12)]);
+    $state()->assertStructuredContentPath('repositories.0.update.builds.state', 'failed');
+});
+
+it('finds a declined pull request opened again on its host, for a repository that is named', function () {
+    Http::fake([
+        'api.bitbucket.org/2.0/repositories/acme/shop/commit/*/statuses*' => Http::response(['values' => []]),
+        'api.bitbucket.org/2.0/repositories/acme/shop/pullrequests/571' => Http::response(($this->onHost)('OPEN', str_repeat('b', 40))),
+    ]);
+    ($this->updateOpen)($this->shop);
+    OpenPullRequest::close($this->shop->id, 571, merged: false);
+
+    // A list tells what the webhook said.
+    UserServer::actingAs($this->member)->tool(SecurityAuditTool::class)
+        ->assertStructuredContentPath('repositories.0.update.closed_as', 'declined');
+    Http::assertNothingSent();
+
+    UserServer::actingAs($this->member)->tool(SecurityAuditTool::class, ['repository' => 'acme/shop'])
+        ->assertStructuredContentPath('repositories.0.update.closed_as', null)
+        ->assertStructuredContentPath('repositories.0.update.builds.state', 'none');
+});
+
+it('takes what an advisory says from the main branch\'s row, which is of the last audit', function () {
+    // Kept for production from an earlier audit, before the advisory was raised.
+    ($this->advisory)($this->shop, 'PKSA-1', 'production', 'medium');
+    ($this->advisory)($this->shop, 'PKSA-1', 'main', 'critical');
+
+    UserServer::actingAs($this->member)->tool(SecurityAuditTool::class)
+        ->assertStructuredContentCount(1, 'repositories.0.advisories')
+        ->assertStructuredContentPath('repositories.0.advisories.0.severity', 'critical');
 });

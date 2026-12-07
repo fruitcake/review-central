@@ -164,10 +164,12 @@ class SecurityOverview
         return array_values($repository->vulnerabilities
             ->groupBy(fn (RepositoryVulnerability $vulnerability): string => "{$vulnerability->package}|{$vulnerability->advisory_id}")
             ->map(function (Collection $rows) use ($productionRead): array {
-                /** @var RepositoryVulnerability $first */
-                $first = $rows->first();
                 $main = $rows->firstWhere('target', RepositoryVulnerability::MAIN);
                 $production = $rows->firstWhere('target', RepositoryVulnerability::PRODUCTION);
+                // What the advisory says is the main branch's where it has one: that row is
+                // of the last audit, and production's can be kept from an earlier one.
+                /** @var RepositoryVulnerability $first */
+                $first = $main ?? $rows->first();
 
                 return array_filter([
                     'package' => $first->package,
@@ -212,9 +214,13 @@ class SecurityOverview
         $id = $repository->security_update_pull_request;
         // Also one the webhook said was merged or declined, which the updater only learns at the next audit.
         $record = $id === null ? null : OpenPullRequest::query()->withoutGlobalScope(OpenPullRequest::OPEN)->where(['repository_id' => $repository->getKey(), 'pull_request_id' => $id])->first();
-        $closedAs = $status === SecurityUpdate::OPEN ? $record?->closed_as : null;
-        $host = $status === SecurityUpdate::OPEN && $id !== null && $closedAs === null ? $this->onHost($repository, $id) : null;
-        $closedAs ??= $host['closed_as'] ?? null;
+        $recorded = $status === SecurityUpdate::OPEN ? $record?->closed_as : null;
+        // One that was declined can be opened again on its host before the webhook
+        // says so: a repository that was named is asked. Merged is for good.
+        $asks = $status === SecurityUpdate::OPEN && $id !== null
+            && ($recorded === null || ($recorded === OpenPullRequest::DECLINED && $this->deadline === null));
+        $host = $asks ? $this->onHost($repository, $id, $record?->commit) : null;
+        $closedAs = $host === null ? $recorded : $host['closed_as'];
         // The newest that reported: an attempt that still runs, failed or was never sent in leaves it standing.
         $run = $closedAs === null && $record !== null ? $this->feedback->latestRun($repository, $id) : null;
 
@@ -227,7 +233,14 @@ class SecurityOverview
             'note' => $repository->security_update_note,
             'at' => $repository->security_update_at?->toIso8601String(),
             'builds' => $host['builds'] ?? null,
-            'review' => $run === null ? null : array_filter(['id' => $run->uuid, 'status' => $run->status, 'result' => $run->result], fn (mixed $value): bool => $value !== null),
+            'review' => $run === null ? null : array_filter([
+                'id' => $run->uuid,
+                'status' => $run->status,
+                'result' => $run->result,
+                'commit' => $run->commit,
+                // Whether it is of the head the builds are of; left out where the host did not say which that is.
+                'current' => is_string($host['head'] ?? null) && filled($run->commit) ? self::sameCommit($host['head'], (string) $run->commit) : null,
+            ], fn (mixed $value): bool => $value !== null),
         ], fn (mixed $value): bool => $value !== null);
     }
 
@@ -237,35 +250,66 @@ class SecurityOverview
      * pull request that closed or of a head it moved on from. Null where the host
      * was not asked, in a list that already waited its share, or would not say.
      *
-     * @return array{closed_as: string|null, builds: array<array-key, mixed>|null}|null
+     * @param  string|null  $tracked  the head the webhook last told of
+     * @return array{closed_as: string|null, head: string|null, builds: array<array-key, mixed>|null}|null
      */
-    protected function onHost(Repository $repository, int $id): ?array
+    protected function onHost(Repository $repository, int $id, ?string $tracked = null): ?array
     {
         $key = "review.security-update.{$repository->getKey()}.{$id}";
         $kept = Cache::get($key);
 
-        if ($kept !== null) {
+        // In a list, what was kept is told again until the webhook tells of another
+        // head than it did then. A repository that was named is always asked.
+        if ($this->deadline !== null && $kept !== null) {
+            if (! is_array($kept)) {
+                return null;
+            }
+
             // What was kept is read as what it should be, whatever the cache gave back.
-            return is_array($kept) ? [
+            $answer = [
                 'closed_as' => is_string($kept['closed_as'] ?? null) ? $kept['closed_as'] : null,
+                'head' => is_string($kept['head'] ?? null) ? $kept['head'] : null,
                 'builds' => is_array($kept['builds'] ?? null) ? $kept['builds'] : null,
-            ] : null;
+            ];
+
+            if (($kept['tracked'] ?? null) === $tracked) {
+                return $answer;
+            }
         }
 
-        if ($this->deadline !== null && microtime(true) > $this->deadline) {
+        if ($this->late()) {
             return null;
         }
 
         $answer = rescue(fn (): ?array => $this->ask($repository, $id), null, false);
 
         // A host that fails is left alone for a while, so asking again is not waiting again.
-        Cache::put($key, $answer ?? false, $answer === null ? self::FAILED_FOR : self::BUILDS_FOR);
+        Cache::put($key, $answer === null ? false : $answer + ['tracked' => $tracked], $answer === null ? self::FAILED_FOR : self::BUILDS_FOR);
 
         return $answer;
     }
 
     /**
-     * @return array{closed_as: string|null, builds: array<array-key, mixed>|null}|null
+     * Whether this list has asked the hosts for as long as it does.
+     */
+    protected function late(): bool
+    {
+        return $this->deadline !== null && microtime(true) > $this->deadline;
+    }
+
+    /**
+     * Whether two hashes name one commit, where either may be only its first characters.
+     */
+    protected static function sameCommit(string $one, string $other): bool
+    {
+        return $one !== '' && $other !== '' && (str_starts_with($one, $other) || str_starts_with($other, $one));
+    }
+
+    /**
+     * Asks the host, a step at a time: a list that has waited its share by the
+     * next step gives up on this one, and tells its advisories without it.
+     *
+     * @return array{closed_as: string|null, head: string|null, builds: array<array-key, mixed>|null}|null
      */
     protected function ask(Repository $repository, int $id): ?array
     {
@@ -279,21 +323,33 @@ class SecurityOverview
         }
 
         if (($pullRequest['state'] ?? null) !== 'OPEN') {
-            return ['closed_as' => ($pullRequest['state'] ?? null) === 'MERGED' ? OpenPullRequest::MERGED : OpenPullRequest::DECLINED, 'builds' => null];
+            return ['closed_as' => ($pullRequest['state'] ?? null) === 'MERGED' ? OpenPullRequest::MERGED : OpenPullRequest::DECLINED, 'head' => null, 'builds' => null];
         }
 
         $commit = $pullRequest['source']['commit']['hash'] ?? null;
 
         // Bitbucket names a pull request's head by the first characters of its hash.
         if (is_string($commit) && preg_match('/^[0-9a-f]{7,39}$/', $commit) === 1) {
+            if ($this->late()) {
+                return null;
+            }
+
             $commit = $host->resolveCommit($commit);
         }
 
-        if (! $host instanceof ReadsBuilds || ! is_string($commit) || preg_match('/^[0-9a-f]{40}$/', $commit) !== 1) {
-            return ['closed_as' => null, 'builds' => null];
+        if (! is_string($commit) || preg_match('/^[0-9a-f]{40}$/', $commit) !== 1) {
+            return ['closed_as' => null, 'head' => null, 'builds' => null];
         }
 
-        return ['closed_as' => null, 'builds' => self::summary($host->builds($commit))];
+        if (! $host instanceof ReadsBuilds) {
+            return ['closed_as' => null, 'head' => $commit, 'builds' => null];
+        }
+
+        if ($this->late()) {
+            return null;
+        }
+
+        return ['closed_as' => null, 'head' => $commit, 'builds' => self::summary($host->builds($commit))];
     }
 
     /**

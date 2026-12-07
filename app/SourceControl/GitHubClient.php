@@ -615,8 +615,7 @@ class GitHubClient implements FiltersSecrets, OpensPullRequests, ReadsBuilds, So
 
         // The combined status has the newest of each context.
         foreach ($this->buildPages("commits/{$ref}/status", 'statuses', [], $complete) as $status) {
-            // As the app the review is a check run, and a status of its name is someone else's.
-            if (! $this->isApp() && ($status['context'] ?? null) === self::STATUS_CONTEXT) {
+            if ($this->isOwnStatus($status)) {
                 continue;
             }
 
@@ -648,9 +647,25 @@ class GitHubClient implements FiltersSecrets, OpensPullRequests, ReadsBuilds, So
     }
 
     /**
+     * Whether a commit status is the review's own: of its name, and leading to
+     * this installation, which is where the review's status sends its reader.
+     * That holds for one a token set before the repository moved to the app, and
+     * not for another service's status of the same name.
+     *
+     * @param  array<string, mixed>  $status
+     */
+    protected function isOwnStatus(array $status): bool
+    {
+        return ($status['context'] ?? null) === self::STATUS_CONTEXT
+            && is_string($status['target_url'] ?? null)
+            && str_starts_with($status['target_url'], rtrim(url('/'), '/').'/');
+    }
+
+    /**
      * Every entry of one kind of build of a commit, a page of a hundred at a
-     * time. Where the token may not read the kind, or more pages are left than
-     * are read, what was read is given and the answer is marked as not complete.
+     * time. Where the token may not read the kind, more pages are left than are
+     * read, or a later page fails, what was read is given and the answer is
+     * marked as not complete: a failure among it still counts.
      *
      * @param  array<string, mixed>  $query
      * @return list<array<string, mixed>>
@@ -662,7 +677,7 @@ class GitHubClient implements FiltersSecrets, OpensPullRequests, ReadsBuilds, So
         for ($page = 1; $page <= self::BUILD_PAGES; $page++) {
             $response = $this->request(10)->get($this->url($path), $query + ['per_page' => 100, 'page' => $page]);
 
-            if ($response->status() === 403) {
+            if ($response->status() === 403 || ($page > 1 && $response->failed())) {
                 $complete = false;
 
                 return $entries;

@@ -1305,3 +1305,17 @@ it('says what the repository follows by the connection chosen in the form, not t
         ->set('mountedActions.0.data.connection_id', $off->id)
         ->assertFormFieldExists('security_updates', 'mountedActionSchema0', $follows(null));
 });
+
+it('opens no other pull request for a request whose pull request was closed while Composer built it again', function () {
+    ($this->mode)(DependencyAudit::CHECK);
+    // Open when the job looks, gone by the time it has the new lock file.
+    ($this->hosts)($this->vulnerable, [], ['api.bitbucket.org/2.0/repositories/acme/shop/pullrequests?*' => Http::sequence()->push(['values' => [['id' => 27]]])->whenEmpty(Http::response(['values' => []]))]);
+    $this->repository->forceFill(['security_update_asked' => true, 'security_update_status' => SecurityUpdate::QUEUED, 'security_update_pull_request' => 27])->save();
+    ($this->composer)($this->updated);
+
+    app(SecurityUpdate::class)->run($this->repository->fresh());
+
+    expect($this->repository->refresh()->only(['security_update_status', 'security_update_asked']))
+        ->toBe(['security_update_status' => null, 'security_update_asked' => false]);
+    Http::assertNotSent(fn (Request $request): bool => $request->method() === 'POST' && str_ends_with($request->url(), '/pullrequests'));
+});

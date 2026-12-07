@@ -255,6 +255,12 @@ class SecurityUpdate
 
                     return;
                 }
+            } elseif ($repository->security_update_asked && DependencyAudit::mode($repository) !== DependencyAudit::FIX && $repository->security_update_pull_request !== null) {
+                // Asked for once, and this was building its pull request again: it
+                // was closed while Composer worked, and no other is opened unasked.
+                $this->settle($repository, null, null, null);
+
+                return;
             } else {
                 $id = $host->openPullRequest($branch, $main, $title, $description, false)['id'];
             }
