@@ -16,11 +16,13 @@ interface ReadsBuilds
 {
     /**
      * The builds of a commit as they stand now, the newest of each, without the
-     * review's own.
+     * review's own. Not complete where the host kept part of them back: a kind it
+     * would not show this token, or more of them than are read. What is missing
+     * may be the one that failed.
      *
-     * @return list<array{name: string, state: BuildState, url: string|null}>
+     * @return array{builds: list<array{name: string, state: BuildState, url: string|null}>, complete: bool}
      *
-     * @throws RequestException|ConnectionException when the host does not say: no builds is an answer, and this is none
+     * @throws RequestException|ConnectionException when the host does not answer
      */
     public function builds(string $commit): array;
 }

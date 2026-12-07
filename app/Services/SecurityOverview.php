@@ -35,10 +35,22 @@ class SecurityOverview
     /** Every repository of the tenants the user is an admin of. */
     public const ALL = 'all';
 
-    /** Seconds a host's answer on a commit's builds is kept, so a list asked twice asks the hosts once. */
+    /** How the builds stand where the host kept part of them back and none of the rest failed. */
+    public const INCOMPLETE = 'incomplete';
+
+    /** Seconds a host's answer on a pull request and its builds is kept, so a list asked twice asks the hosts once. */
     protected const BUILDS_FOR = 120;
 
-    public function __construct(protected RepositoryAccess $access, protected RelevantRepositories $relevant) {}
+    /** Seconds a host that did not answer is not asked again. */
+    protected const FAILED_FOR = 60;
+
+    /** Seconds a list asks the hosts before the rest is told from what is kept: a slow host does not hold the advisories back. */
+    protected const LIST_WAITS = 10;
+
+    /** When this list stops asking the hosts; null for a repository that was named, which is always asked. */
+    protected ?float $deadline = null;
+
+    public function __construct(protected RepositoryAccess $access, protected RelevantRepositories $relevant, protected PullRequestFeedback $feedback) {}
 
     /**
      * The repositories whose lock files are audited, or that still have a pull
@@ -52,6 +64,8 @@ class SecurityOverview
      */
     public function list(User $user, string $scope = self::MINE, ?string $repository = null, ?string $tenant = null, ?int $connection = null): array
     {
+        $this->deadline = filled($repository) ? null : microtime(true) + self::LIST_WAITS;
+
         $repositories = match (true) {
             filled($repository) => $this->access->scoped($user, $repository, $tenant, $connection),
             $scope === self::ALL => $this->managed($user, $tenant),
@@ -137,8 +151,9 @@ class SecurityOverview
     }
 
     /**
-     * Each advisory once, worst first, with where it is found. Whether production
-     * has it is left out where production's lock file was not read.
+     * Each advisory once, worst first, with what the main branch and production
+     * install of the package: the two can lock other versions, and require it for
+     * other reasons. Production is left out where its lock file was not read.
      *
      * @return list<array<string, mixed>>
      */
@@ -150,26 +165,35 @@ class SecurityOverview
             ->groupBy(fn (RepositoryVulnerability $vulnerability): string => "{$vulnerability->package}|{$vulnerability->advisory_id}")
             ->map(function (Collection $rows) use ($productionRead): array {
                 /** @var RepositoryVulnerability $first */
-                $first = $rows->firstWhere('target', RepositoryVulnerability::MAIN) ?? $rows->first();
-                $targets = $rows->pluck('target');
+                $first = $rows->first();
+                $main = $rows->firstWhere('target', RepositoryVulnerability::MAIN);
+                $production = $rows->firstWhere('target', RepositoryVulnerability::PRODUCTION);
 
                 return array_filter([
                     'package' => $first->package,
-                    'version' => $first->version,
-                    'dev' => $first->is_dev ?: null,
                     'advisory' => $first->advisory_id,
                     'cve' => $first->cve,
                     'severity' => in_array($first->severity, ViewRepository::SEVERITIES, true) ? $first->severity : 'unknown',
                     'title' => $first->title,
                     'link' => $first->link,
                     'affected_versions' => $first->affected_versions,
-                    'main' => $targets->contains(RepositoryVulnerability::MAIN),
+                    'main' => self::installed($main),
                     // What was last found for the commit that is live stays its own until it is read again.
-                    'production' => $targets->contains(RepositoryVulnerability::PRODUCTION) ? true : ($productionRead ? false : null),
+                    'production' => $production !== null || $productionRead ? self::installed($production) : null,
                 ], fn (mixed $value): bool => $value !== null);
             })
             ->sortBy(fn (array $advisory): int => (int) array_search($advisory['severity'], ViewRepository::SEVERITIES, true))
             ->all());
+    }
+
+    /**
+     * What one lock file installs of an affected package, or that it is not affected.
+     *
+     * @return array{affected: bool, version?: string, dev?: bool}
+     */
+    protected static function installed(?RepositoryVulnerability $found): array
+    {
+        return $found === null ? ['affected' => false] : ['affected' => true, 'version' => $found->version, 'dev' => $found->is_dev];
     }
 
     /**
@@ -186,64 +210,117 @@ class SecurityOverview
         }
 
         $id = $repository->security_update_pull_request;
-        $open = $status === SecurityUpdate::OPEN && $id !== null;
-        $record = $open ? OpenPullRequest::query()->where(['repository_id' => $repository->getKey(), 'pull_request_id' => $id])->first() : null;
-        $run = $record?->latestRun();
+        // Also one the webhook said was merged or declined, which the updater only learns at the next audit.
+        $record = $id === null ? null : OpenPullRequest::query()->withoutGlobalScope(OpenPullRequest::OPEN)->where(['repository_id' => $repository->getKey(), 'pull_request_id' => $id])->first();
+        $closedAs = $status === SecurityUpdate::OPEN ? $record?->closed_as : null;
+        $host = $status === SecurityUpdate::OPEN && $id !== null && $closedAs === null ? $this->onHost($repository, $id) : null;
+        $closedAs ??= $host['closed_as'] ?? null;
+        // The newest that reported: an attempt that still runs, failed or was never sent in leaves it standing.
+        $run = $closedAs === null && $record !== null ? $this->feedback->latestRun($repository, $id) : null;
 
         return array_filter([
             'status' => $status,
             'pull_request' => $id,
+            'closed_as' => $closedAs,
             'url' => $id === null ? null : rescue(fn (): string => $repository->sourceControl()->pullRequestUrl($id), null, false),
             // What Composer said where no update fits, or why it could not be made.
             'note' => $repository->security_update_note,
             'at' => $repository->security_update_at?->toIso8601String(),
-            'builds' => $open ? $this->builds($repository, $id, $record) : null,
+            'builds' => $host['builds'] ?? null,
             'review' => $run === null ? null : array_filter(['id' => $run->uuid, 'status' => $run->status, 'result' => $run->result], fn (mixed $value): bool => $value !== null),
         ], fn (mixed $value): bool => $value !== null);
     }
 
     /**
-     * The builds of the pull request's head, as its host has them now: how they
-     * stand together, and each that did not succeed. Null where the host has
-     * none to read or would not say.
+     * The pull request as its host has it now: merged or declined, or else the
+     * builds of its head. One answer says both, so builds are never those of a
+     * pull request that closed or of a head it moved on from. Null where the host
+     * was not asked, in a list that already waited its share, or would not say.
      *
-     * @return array{state: string, count: int, not_successful: list<array{name: string, state: string, url: string|null}>}|null
+     * @return array{closed_as: string|null, builds: array<array-key, mixed>|null}|null
      */
-    protected function builds(Repository $repository, int $id, ?OpenPullRequest $record): ?array
+    protected function onHost(Repository $repository, int $id): ?array
     {
-        $client = rescue(fn () => $repository->sourceControl(), null, false);
-        // Also through a connection that only reads: this is reading.
-        $host = $client instanceof ReadOnlyClient ? $client->inner() : $client;
+        $key = "review.security-update.{$repository->getKey()}.{$id}";
+        $kept = Cache::get($key);
 
-        if (! $host instanceof ReadsBuilds) {
+        if ($kept !== null) {
+            // What was kept is read as what it should be, whatever the cache gave back.
+            return is_array($kept) ? [
+                'closed_as' => is_string($kept['closed_as'] ?? null) ? $kept['closed_as'] : null,
+                'builds' => is_array($kept['builds'] ?? null) ? $kept['builds'] : null,
+            ] : null;
+        }
+
+        if ($this->deadline !== null && microtime(true) > $this->deadline) {
             return null;
         }
 
-        return rescue(function () use ($repository, $id, $record, $host): ?array {
-            // The head as the webhook last told of it, or else as the host has it.
-            $commit = $record->commit ?? ($host->getPullRequest((string) $id)['source']['commit']['hash'] ?? null);
+        $answer = rescue(fn (): ?array => $this->ask($repository, $id), null, false);
 
-            if (! is_string($commit) || preg_match('/^[0-9a-f]{40}$/', $commit) !== 1) {
-                return null;
-            }
+        // A host that fails is left alone for a while, so asking again is not waiting again.
+        Cache::put($key, $answer ?? false, $answer === null ? self::FAILED_FOR : self::BUILDS_FOR);
 
-            // Only an answer is kept: a host that fails is asked again the next time.
-            return Cache::remember("review.builds.{$repository->getKey()}.{$commit}", self::BUILDS_FOR, function () use ($host, $commit): array {
-                $builds = array_map(fn (array $build): array => ['name' => $build['name'], 'state' => $build['state']->value, 'url' => $build['url']], $host->builds($commit));
-                $states = array_column($builds, 'state');
+        return $answer;
+    }
 
-                return [
-                    'state' => match (true) {
-                        $builds === [] => 'none',
-                        in_array(BuildState::Failed->value, $states, true) => BuildState::Failed->value,
-                        in_array(BuildState::InProgress->value, $states, true) => BuildState::InProgress->value,
-                        in_array(BuildState::Stopped->value, $states, true) => BuildState::Stopped->value,
-                        default => BuildState::Successful->value,
-                    },
-                    'count' => count($builds),
-                    'not_successful' => array_values(array_filter($builds, fn (array $build): bool => $build['state'] !== BuildState::Successful->value)),
-                ];
-            });
-        }, null, false);
+    /**
+     * @return array{closed_as: string|null, builds: array<array-key, mixed>|null}|null
+     */
+    protected function ask(Repository $repository, int $id): ?array
+    {
+        $client = $repository->sourceControl();
+        // Also through a connection that only reads: this is reading.
+        $host = $client instanceof ReadOnlyClient ? $client->inner() : $client;
+        $pullRequest = $host->getPullRequest((string) $id);
+
+        if ($pullRequest === null) {
+            return null;
+        }
+
+        if (($pullRequest['state'] ?? null) !== 'OPEN') {
+            return ['closed_as' => ($pullRequest['state'] ?? null) === 'MERGED' ? OpenPullRequest::MERGED : OpenPullRequest::DECLINED, 'builds' => null];
+        }
+
+        $commit = $pullRequest['source']['commit']['hash'] ?? null;
+
+        // Bitbucket names a pull request's head by the first characters of its hash.
+        if (is_string($commit) && preg_match('/^[0-9a-f]{7,39}$/', $commit) === 1) {
+            $commit = $host->resolveCommit($commit);
+        }
+
+        if (! $host instanceof ReadsBuilds || ! is_string($commit) || preg_match('/^[0-9a-f]{40}$/', $commit) !== 1) {
+            return ['closed_as' => null, 'builds' => null];
+        }
+
+        return ['closed_as' => null, 'builds' => self::summary($host->builds($commit))];
+    }
+
+    /**
+     * How the builds stand together, and each that did not succeed. Without a
+     * failure among what was read, one that is not complete is said to be that:
+     * what is missing may have failed.
+     *
+     * @param  array{builds: list<array{name: string, state: BuildState, url: string|null}>, complete: bool}  $read
+     * @return array{state: string, count: int, complete: bool, not_successful: list<array{name: string, state: string, url: string|null}>}
+     */
+    protected static function summary(array $read): array
+    {
+        $builds = array_map(fn (array $build): array => ['name' => $build['name'], 'state' => $build['state']->value, 'url' => $build['url']], $read['builds']);
+        $states = array_column($builds, 'state');
+
+        return [
+            'state' => match (true) {
+                in_array(BuildState::Failed->value, $states, true) => BuildState::Failed->value,
+                ! $read['complete'] => self::INCOMPLETE,
+                $builds === [] => 'none',
+                in_array(BuildState::InProgress->value, $states, true) => BuildState::InProgress->value,
+                in_array(BuildState::Stopped->value, $states, true) => BuildState::Stopped->value,
+                default => BuildState::Successful->value,
+            },
+            'count' => count($builds),
+            'complete' => $read['complete'],
+            'not_successful' => array_values(array_filter($builds, fn (array $build): bool => $build['state'] !== BuildState::Successful->value)),
+        ];
     }
 }

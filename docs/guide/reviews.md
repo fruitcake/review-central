@@ -179,8 +179,12 @@ An assistant registers itself under a name of its own choosing, so the consent s
 
 A source control connection can have the `composer.lock` on the main branch of each of its repositories checked against Packagist's advisories every night, as `composer audit --locked` would: **Security advisories on Composer packages**, in the connection's settings under **Source control**. It is the connection's, since its token reads the lock files and pushes the updates. An advisory published today then shows up for a repository nobody pushed to. It is off until set, and has two levels:
 
-- **Check, and list what is affected.** The repository's page lists each advisory with its package, version and severity, and the list of repositories counts them. Nothing is written to the host.
+- **Check, and list what is affected.** The repository's page lists each advisory with its package, version and severity, and the list of repositories counts them. Nothing is written to the host by itself.
 - **Check, and open a pull request with the updates.** As above, and one pull request per repository holds the fix.
+
+The connection's level is the default for each of its repositories. A repository can say otherwise for itself, under its **Edit → Security advisories on Composer packages**: **Off**, which audits it no longer and leaves it out of the counts, or either of the two levels, so one repository of a connection that only checks can have its pull requests opened, and one of a connection that opens them can be checked only. Left empty it follows its connection, also when that changes. A connection that has the audit off decides for all of its repositories: none of them is audited, whatever it says for itself.
+
+Where a repository is only checked, an admin can still ask for the pull request once: **Create pull request**, on the repository's page, when the main branch is affected and the connection may write to the host. The lock file is audited again first, and the pull request is kept up like any other while it is open. Once it is merged or closed that request is over: a later advisory is listed, and opens no pull request until someone asks again.
 
 **Check for advisories now**, in a repository's menu in the list and on its page, does the same at once, reading what the followed repositories published again rather than what was kept,, and tries again what came to nothing before. `php artisan review:audit-dependencies` queues the check for every repository of the connections that have it on; the scheduler runs it every night.
 
@@ -214,7 +218,8 @@ There is one pull request at a time, on the branch `review-central/security-upda
 | A new advisory comes in, or the lock file on the main branch changes | Built again from the main branch and pushed over the branch, so the same pull request has the new updates and no conflict. |
 | It is merged, or the main branch gets the fix another way | Nothing is affected any more. Still open, it is closed with a comment. |
 | Someone closes it without a merge | Left closed, until the lock file or the advisories change. |
-| The connection turns the pull requests off, or down to checking only | Still open, it is closed at the next audit. |
+| The connection or the repository turns the pull requests off, or down to checking only | Still open, it is closed at the next audit, unless an admin asked for this one. |
+| An admin asked for it on a repository that is only checked, and it is merged or closed | Nothing more: no other is opened until someone asks again. |
 | No version without the advisory fits `composer.json` | None is opened, and one that is open is closed. The repository's page says so, with Composer's own explanation of what holds it back. |
 
 The repository's page always says which of these it is: a pull request that is open, with its link, that no update is possible and why, or that it could not be made, such as with a token that may not push. What could not be made for a reason that is not the project's, such as a registry that did not answer, closes nothing and is tried again by the next audit. The pull request is reviewed like any other.

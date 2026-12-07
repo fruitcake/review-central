@@ -317,25 +317,33 @@ class BitbucketClient implements FiltersSecrets, OpensPullRequests, ReadsBuilds,
     public function builds(string $commit): array
     {
         $builds = [];
+        $url = $this->url('commit/'.rawurlencode($commit).'/statuses').'?pagelen=100';
 
-        foreach ($this->pages($this->url('commit/'.rawurlencode($commit).'/statuses').'?pagelen=100') as $status) {
-            if (($status['key'] ?? null) === self::BUILD_STATUS_KEY) {
-                continue;
+        for ($page = 0; $url !== '' && $page < self::MAX_PAGES; $page++) {
+            $response = $this->request(10)->get($url)->throw();
+
+            foreach ((array) $response->json('values') as $status) {
+                if (! is_array($status) || ($status['key'] ?? null) === self::BUILD_STATUS_KEY) {
+                    continue;
+                }
+
+                $builds[] = [
+                    'name' => (string) ($status['name'] ?? $status['key'] ?? ''),
+                    'state' => match ($status['state'] ?? null) {
+                        'SUCCESSFUL' => BuildState::Successful,
+                        'FAILED' => BuildState::Failed,
+                        'STOPPED' => BuildState::Stopped,
+                        default => BuildState::InProgress,
+                    },
+                    'url' => is_string($status['url'] ?? null) && $status['url'] !== '' ? $status['url'] : null,
+                ];
             }
 
-            $builds[] = [
-                'name' => (string) ($status['name'] ?? $status['key'] ?? ''),
-                'state' => match ($status['state'] ?? null) {
-                    'SUCCESSFUL' => BuildState::Successful,
-                    'FAILED' => BuildState::Failed,
-                    'STOPPED' => BuildState::Stopped,
-                    default => BuildState::InProgress,
-                },
-                'url' => is_string($status['url'] ?? null) && $status['url'] !== '' ? $status['url'] : null,
-            ];
+            $url = (string) $response->json('next');
         }
 
-        return $builds;
+        // Pages left unread may hold the one that failed.
+        return ['builds' => $builds, 'complete' => $url === ''];
     }
 
     public function putCommitReport(string $commit, array $report): void

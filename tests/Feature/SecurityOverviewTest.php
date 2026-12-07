@@ -13,9 +13,12 @@ use App\Models\Tenant;
 use App\Models\User;
 use App\Runners\Security\SecurityUpdate;
 use App\Services\DependencyAudit;
+use App\Services\PullRequestFeedback;
+use App\Services\RelevantRepositories;
+use App\Services\RepositoryAccess;
+use App\Services\SecurityOverview;
 use App\SourceControl\BitbucketClient;
 use App\SourceControl\GitHubClient;
-use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\Http;
 
 beforeEach(function () {
@@ -41,6 +44,9 @@ beforeEach(function () {
         'target' => $target, 'package' => 'acme/http', 'version' => '2.4.4', 'advisory_id' => $id, 'title' => "Advisory {$id}", 'severity' => $severity, 'affected_versions' => '<2.4.5',
     ]);
 
+    /** A pull request as Bitbucket gives one. */
+    $this->onHost = fn (string $state, string $head): array => ['id' => 571, 'state' => $state, 'source' => ['branch' => ['name' => 'security-updates'], 'commit' => ['hash' => $head], 'repository' => ['full_name' => 'acme/shop']], 'destination' => ['branch' => ['name' => 'main'], 'commit' => ['hash' => str_repeat('e', 12)]]];
+
     /** The pull request with the updates, open on a head the webhook told of. */
     $this->updateOpen = function (Repository $repository, int $id = 571): void {
         $repository->forceFill(['security_update_status' => SecurityUpdate::OPEN, 'security_update_pull_request' => $id, 'security_update_at' => now()])->save();
@@ -52,7 +58,9 @@ it('lists the repositories the user works on with their advisories, worst first,
     $this->shop->forceFill(['production_commit' => str_repeat('c', 40), 'production_differs' => true])->save();
     ($this->advisory)($this->shop, 'PKSA-1', 'main', 'medium');
     ($this->advisory)($this->shop, 'PKSA-2', 'main', 'critical');
-    ($this->advisory)($this->shop, 'PKSA-2', 'production', 'critical');
+    // Production still runs an older version, and requires there what the main branch only develops with.
+    ($this->advisory)($this->shop, 'PKSA-2', 'production', 'critical')->update(['version' => '2.3.0']);
+    $this->shop->vulnerabilities()->where(['advisory_id' => 'PKSA-2', 'target' => 'main'])->update(['is_dev' => true]);
     ($this->advisory)($this->api, 'PKSA-3');
 
     UserServer::actingAs($this->member)->tool(SecurityAuditTool::class)
@@ -63,10 +71,10 @@ it('lists the repositories the user works on with their advisories, worst first,
             'repositories.0.repository' => 'acme/shop',
             'repositories.0.mode' => 'fix',
             'repositories.0.advisories.0.advisory' => 'PKSA-2',
-            'repositories.0.advisories.0.main' => true,
-            'repositories.0.advisories.0.production' => true,
+            'repositories.0.advisories.0.main' => ['affected' => true, 'version' => '2.4.4', 'dev' => true],
+            'repositories.0.advisories.0.production' => ['affected' => true, 'version' => '2.3.0', 'dev' => false],
             'repositories.0.advisories.1.advisory' => 'PKSA-1',
-            'repositories.0.advisories.1.production' => false,
+            'repositories.0.advisories.1.production' => ['affected' => false],
         ])
         ->assertStructuredContentPath('repositories.0.update', null);
 
@@ -78,12 +86,19 @@ it('lists the repositories the user works on with their advisories, worst first,
 });
 
 it('says how the builds of the open pull request with the updates stand, without the review\'s own', function () {
-    Http::fake(['api.bitbucket.org/2.0/repositories/acme/shop/commit/'.str_repeat('b', 40).'/statuses*' => Http::response(['values' => [
-        ['key' => BitbucketClient::BUILD_STATUS_KEY, 'name' => 'AI Review', 'state' => 'FAILED', 'url' => 'https://review.test/run'],
-        ['key' => 'pipeline', 'name' => 'Pipeline #12', 'state' => 'FAILED', 'url' => 'https://bitbucket.org/acme/shop/pipelines/results/12'],
-        ['key' => 'lint', 'name' => 'Lint', 'state' => 'SUCCESSFUL', 'url' => ''],
-    ]])]);
+    Http::fake([
+        'api.bitbucket.org/2.0/repositories/acme/shop/commit/'.str_repeat('b', 40).'/statuses*' => Http::response(['values' => [
+            ['key' => BitbucketClient::BUILD_STATUS_KEY, 'name' => 'AI Review', 'state' => 'FAILED', 'url' => 'https://review.test/run'],
+            ['key' => 'pipeline', 'name' => 'Pipeline #12', 'state' => 'FAILED', 'url' => 'https://bitbucket.org/acme/shop/pipelines/results/12'],
+            ['key' => 'lint', 'name' => 'Lint', 'state' => 'SUCCESSFUL', 'url' => ''],
+        ]]),
+        // Bitbucket names the head by the first characters of its hash.
+        'api.bitbucket.org/2.0/repositories/acme/shop/commit/'.str_repeat('b', 12).'?*' => Http::response(['hash' => str_repeat('b', 40)]),
+        'api.bitbucket.org/2.0/repositories/acme/shop/pullrequests/571' => Http::response(($this->onHost)('OPEN', str_repeat('b', 12))),
+    ]);
     ($this->updateOpen)($this->shop);
+    // The webhook of the last push is not in yet: the head is the host's.
+    OpenPullRequest::query()->where('pull_request_id', 571)->update(['commit' => str_repeat('a', 12)]);
     $run = ReviewRun::query()->create([
         'tenant_id' => $this->tenant->id, 'repository_id' => $this->shop->id, 'workspace' => 'acme', 'slug' => 'shop', 'branch' => config('review.security_updates.branch'),
         'commit' => str_repeat('b', 40), 'pull_request_id' => 571, 'status' => ReviewRun::STATUS_FINISHED, 'result' => 'PASSED', 'started_at' => now(),
@@ -98,6 +113,7 @@ it('says how the builds of the open pull request with the updates stand, without
             'repositories.0.update.url' => 'https://bitbucket.org/acme/shop/pull-requests/571',
             'repositories.0.update.builds.state' => 'failed',
             'repositories.0.update.builds.count' => 2,
+            'repositories.0.update.builds.complete' => true,
             'repositories.0.update.builds.not_successful.0.name' => 'Pipeline #12',
             'repositories.0.update.builds.not_successful.0.url' => 'https://bitbucket.org/acme/shop/pipelines/results/12',
             'repositories.0.update.review.id' => $run->uuid,
@@ -105,9 +121,61 @@ it('says how the builds of the open pull request with the updates stand, without
         ]);
 
     $ask();
+
+    // A review by hand that was started and never sent in leaves the one that reported standing.
+    ReviewRun::query()->create([
+        'tenant_id' => $this->tenant->id, 'repository_id' => $this->shop->id, 'workspace' => 'acme', 'slug' => 'shop', 'branch' => config('review.security_updates.branch'),
+        'commit' => str_repeat('b', 40), 'pull_request_id' => 571, 'status' => ReviewRun::STATUS_TIMEOUT, 'started_at' => now()->addMinute(),
+    ]);
+
     // Asked again within minutes, the host is not.
     $ask();
+    Http::assertSentCount(3);
+});
+
+it('says a pull request with the updates was merged or declined before the next audit does, and gives no builds of it', function () {
+    Http::fake(['api.bitbucket.org/2.0/repositories/acme/shop/pullrequests/571' => Http::response(($this->onHost)('MERGED', str_repeat('b', 12)))]);
+    ($this->updateOpen)($this->shop);
+
+    // The host says so where no webhook did.
+    UserServer::actingAs($this->member)->tool(SecurityAuditTool::class, ['repository' => 'acme/shop'])
+        ->assertStructuredContentPath('repositories.0.update.closed_as', 'merged')
+        ->assertStructuredContentPath('repositories.0.update.builds', null);
+
+    // And the webhook, without the host being asked.
+    ($this->updateOpen)($this->api, 9);
+    OpenPullRequest::close($this->api->id, 9, merged: false);
+
+    UserServer::actingAs($this->member)->tool(SecurityAuditTool::class, ['repository' => 'acme/api'])
+        ->assertStructuredContentPath('repositories.0.update.closed_as', 'declined')
+        ->assertStructuredContentPath('repositories.0.update.builds', null);
     Http::assertSentCount(1);
+});
+
+it('asks the hosts of a list only for so long, and not again at once after one failed', function () {
+    ($this->updateOpen)($this->shop);
+    ($this->updateOpen)($this->api, 9);
+
+    // The first took longer than a list waits: the second is told without its builds.
+    $overview = new class(app(RepositoryAccess::class), app(RelevantRepositories::class), app(PullRequestFeedback::class)) extends SecurityOverview
+    {
+        public int $asked = 0;
+
+        protected function ask(Repository $repository, int $id): ?array
+        {
+            $this->asked++;
+            $this->deadline = microtime(true) - 1;
+
+            throw new RuntimeException('The host does not answer.');
+        }
+    };
+
+    expect($overview->list($this->admin, SecurityOverview::ALL))->toHaveCount(2)
+        ->and($overview->asked)->toBe(1);
+
+    // Asked again: the one that failed is left alone for a while, the other is asked now.
+    $overview->list($this->admin, SecurityOverview::ALL);
+    expect($overview->asked)->toBe(2);
 });
 
 it('leaves the builds out when the host does not say, and tells why no pull request could be made', function () {
@@ -158,7 +226,8 @@ it('reads the builds of a commit on GitHub from its check runs and its statuses,
     $commit = str_repeat('d', 40);
     Http::fake([
         "api.github.com/repos/acme/shop/commits/{$commit}/check-runs*" => Http::response(['check_runs' => [
-            ['name' => GitHubClient::STATUS_CONTEXT, 'status' => 'completed', 'conclusion' => 'failure'],
+            // A job of GitHub Actions that happens to be called as the review is: with a token the review is a status.
+            ['name' => GitHubClient::STATUS_CONTEXT, 'status' => 'completed', 'conclusion' => 'failure', 'app' => ['slug' => 'github-actions']],
             ['name' => 'tests', 'status' => 'completed', 'conclusion' => 'failure', 'html_url' => 'https://github.com/acme/shop/runs/1'],
             ['name' => 'lint', 'status' => 'completed', 'conclusion' => 'skipped'],
             ['name' => 'deploy', 'status' => 'queued', 'conclusion' => null],
@@ -171,18 +240,65 @@ it('reads the builds of a commit on GitHub from its check runs and its statuses,
         ]]),
     ]);
 
-    expect((new GitHubClient('acme', 'shop', 'token'))->builds($commit))->toBe([
+    expect((new GitHubClient('acme', 'shop', 'token'))->builds($commit))->toBe(['builds' => [
+        ['name' => GitHubClient::STATUS_CONTEXT, 'state' => BuildState::Failed, 'url' => null],
         ['name' => 'tests', 'state' => BuildState::Failed, 'url' => 'https://github.com/acme/shop/runs/1'],
         ['name' => 'lint', 'state' => BuildState::Successful, 'url' => null],
         ['name' => 'deploy', 'state' => BuildState::InProgress, 'url' => null],
         ['name' => 'old', 'state' => BuildState::Stopped, 'url' => null],
         ['name' => 'ci/external', 'state' => BuildState::Failed, 'url' => 'https://ci.test/1'],
         ['name' => 'coverage', 'state' => BuildState::Successful, 'url' => null],
-    ]);
+    ], 'complete' => true]);
 });
 
-it('does not take a GitHub that refuses the checks for a commit without builds', function () {
-    Http::fake(['api.github.com/*' => Http::response(['message' => 'Resource not accessible by personal access token'], 403)]);
+it('leaves out the app\'s own check run on GitHub, and not one of that name another app made', function () {
+    config(['services.github_app.slug' => 'review-central']);
+    $commit = str_repeat('d', 40);
+    Http::fake([
+        "api.github.com/repos/acme/shop/commits/{$commit}/check-runs*" => Http::response(['check_runs' => [
+            ['name' => GitHubClient::STATUS_CONTEXT, 'status' => 'completed', 'conclusion' => 'failure', 'app' => ['slug' => 'review-central']],
+            ['name' => GitHubClient::STATUS_CONTEXT, 'status' => 'completed', 'conclusion' => 'failure', 'app' => ['slug' => 'github-actions']],
+        ]]),
+        "api.github.com/repos/acme/shop/commits/{$commit}/status*" => Http::response(['statuses' => []]),
+    ]);
 
-    expect(fn () => (new GitHubClient('acme', 'shop', 'token'))->builds(str_repeat('d', 40)))->toThrow(RequestException::class);
+    expect((new GitHubClient('acme', 'shop', 'ghs_installation', '555'))->builds($commit))->toBe(['builds' => [
+        ['name' => GitHubClient::STATUS_CONTEXT, 'state' => BuildState::Failed, 'url' => null],
+    ], 'complete' => true]);
+});
+
+it('keeps the statuses GitHub shows a token it refuses the checks, and says the builds are not complete', function () {
+    $commit = str_repeat('d', 40);
+    Http::fake([
+        "api.github.com/repos/acme/shop/commits/{$commit}/check-runs*" => Http::response(['message' => 'Resource not accessible by personal access token'], 403),
+        "api.github.com/repos/acme/shop/commits/{$commit}/status*" => Http::response(['statuses' => [['context' => 'coverage', 'state' => 'success']]]),
+        'api.github.com/repos/acme/shop/pulls/7' => Http::response(['number' => 7, 'state' => 'open', 'head' => ['ref' => 'security-updates', 'sha' => $commit, 'repo' => ['full_name' => 'acme/shop']], 'base' => ['ref' => 'main', 'sha' => str_repeat('e', 40), 'repo' => ['full_name' => 'acme/shop']]]),
+    ]);
+
+    expect((new GitHubClient('acme', 'shop', 'token'))->builds($commit))->toBe(['builds' => [
+        ['name' => 'coverage', 'state' => BuildState::Successful, 'url' => null],
+    ], 'complete' => false]);
+
+    // Nothing that was read failed, and that is not success.
+    $github = Repository::factory()->for(Connection::factory()->gitHubSource()->state(['tenant_id' => $this->tenant->id, 'settings' => ['workspace' => 'acme', 'security_updates' => DependencyAudit::FIX]]), 'integration')->create(['tenant_id' => $this->tenant->id, 'slug' => 'shop']);
+    ($this->updateOpen)($github, 7);
+
+    UserServer::actingAs($this->member)->tool(SecurityAuditTool::class, ['repository' => 'git@github.com:acme/shop.git'])
+        ->assertStructuredContentPaths(['repositories.0.update.builds.state' => 'incomplete', 'repositories.0.update.builds.complete' => false]);
+});
+
+it('reads every page of a commit\'s checks on GitHub, where the one that failed may be', function () {
+    $commit = str_repeat('d', 40);
+    $passed = array_fill(0, 100, ['name' => 'matrix', 'status' => 'completed', 'conclusion' => 'success']);
+    Http::fake([
+        "api.github.com/repos/acme/shop/commits/{$commit}/check-runs*page=2" => Http::response(['check_runs' => [['name' => 'last', 'status' => 'completed', 'conclusion' => 'failure']]]),
+        "api.github.com/repos/acme/shop/commits/{$commit}/check-runs*" => Http::response(['check_runs' => $passed]),
+        "api.github.com/repos/acme/shop/commits/{$commit}/status*" => Http::response(['statuses' => []]),
+    ]);
+
+    $read = (new GitHubClient('acme', 'shop', 'token'))->builds($commit);
+
+    expect($read['complete'])->toBeTrue()
+        ->and($read['builds'])->toHaveCount(101)
+        ->and(end($read['builds']))->toBe(['name' => 'last', 'state' => BuildState::Failed, 'url' => null]);
 });

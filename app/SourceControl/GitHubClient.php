@@ -40,6 +40,9 @@ class GitHubClient implements FiltersSecrets, OpensPullRequests, ReadsBuilds, So
     /** Pages of 100 read before giving up on a list. */
     public const MAX_PAGES = 20;
 
+    /** Pages of 100 builds of one kind read of a commit; with more left, the answer is not complete. */
+    protected const BUILD_PAGES = 5;
+
     /** The name a review's commit status goes by; a later one of the same name replaces it. */
     public const STATUS_CONTEXT = 'AI Review';
 
@@ -583,15 +586,18 @@ class GitHubClient implements FiltersSecrets, OpensPullRequests, ReadsBuilds, So
 
     /**
      * GitHub keeps two kinds: the check runs of GitHub Actions and of apps, and
-     * the commit statuses other services set. Both are read, the newest of each name.
+     * the commit statuses other services set. Both are read, the newest of each
+     * name. A token that may not read one kind still gets the other, and the
+     * answer says it is not complete.
      */
     public function builds(string $commit): array
     {
         $builds = [];
-        $runs = $this->request(10)->get($this->url('commits/'.rawurlencode($commit).'/check-runs'), ['filter' => 'latest', 'per_page' => 100])->throw()->json('check_runs');
+        $complete = true;
+        $ref = rawurlencode($commit);
 
-        foreach (is_array($runs) ? $runs : [] as $run) {
-            if (! is_array($run) || ($run['name'] ?? null) === self::STATUS_CONTEXT) {
+        foreach ($this->buildPages("commits/{$ref}/check-runs", 'check_runs', ['filter' => 'latest'], $complete) as $run) {
+            if ($this->isOwnCheckRun($run)) {
                 continue;
             }
 
@@ -608,10 +614,9 @@ class GitHubClient implements FiltersSecrets, OpensPullRequests, ReadsBuilds, So
         }
 
         // The combined status has the newest of each context.
-        $statuses = $this->request(10)->get($this->url('commits/'.rawurlencode($commit).'/status'), ['per_page' => 100])->throw()->json('statuses');
-
-        foreach (is_array($statuses) ? $statuses : [] as $status) {
-            if (! is_array($status) || ($status['context'] ?? null) === self::STATUS_CONTEXT) {
+        foreach ($this->buildPages("commits/{$ref}/status", 'statuses', [], $complete) as $status) {
+            // As the app the review is a check run, and a status of its name is someone else's.
+            if (! $this->isApp() && ($status['context'] ?? null) === self::STATUS_CONTEXT) {
                 continue;
             }
 
@@ -626,7 +631,54 @@ class GitHubClient implements FiltersSecrets, OpensPullRequests, ReadsBuilds, So
             ];
         }
 
-        return $builds;
+        return ['builds' => $builds, 'complete' => $complete];
+    }
+
+    /**
+     * Whether a check run is the review's own: of its name, and made by this
+     * app. A job of GitHub Actions that happens to be called the same is a build.
+     *
+     * @param  array<string, mixed>  $run
+     */
+    protected function isOwnCheckRun(array $run): bool
+    {
+        return $this->isApp()
+            && ($run['name'] ?? null) === self::STATUS_CONTEXT
+            && ($run['app']['slug'] ?? null) === app(GitHubApp::class)->slug();
+    }
+
+    /**
+     * Every entry of one kind of build of a commit, a page of a hundred at a
+     * time. Where the token may not read the kind, or more pages are left than
+     * are read, what was read is given and the answer is marked as not complete.
+     *
+     * @param  array<string, mixed>  $query
+     * @return list<array<string, mixed>>
+     */
+    protected function buildPages(string $path, string $key, array $query, bool &$complete): array
+    {
+        $entries = [];
+
+        for ($page = 1; $page <= self::BUILD_PAGES; $page++) {
+            $response = $this->request(10)->get($this->url($path), $query + ['per_page' => 100, 'page' => $page]);
+
+            if ($response->status() === 403) {
+                $complete = false;
+
+                return $entries;
+            }
+
+            $batch = array_values(array_filter((array) $response->throw()->json($key), is_array(...)));
+            $entries = [...$entries, ...$batch];
+
+            if (count($batch) < 100) {
+                return $entries;
+            }
+        }
+
+        $complete = false;
+
+        return $entries;
     }
 
     /**

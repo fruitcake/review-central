@@ -163,7 +163,7 @@ class RepositoryResource extends Resource
                     // Where the host keeps deployments, for a connection that has its lock files audited.
                     ->visible(fn (?Repository $record, string $operation): bool => $operation === 'edit' && $record !== null && DependencyAudit::mode($record) !== null && DependencyAudit::deployments($record) !== null)
                     ->helperText(__('The environment that is live, of those the repository deploys to. The audit also checks the lock file of the commit it runs, when that is another than the main branch\'s. Left empty, it is the first environment of the type Production; choose it when another one is live.')),
-                DependencyAudit::repositoryField(),
+                DependencyAudit::repositoryField(fn (Get $get): ?Connection => self::connections()->whereKey($get('connection_id'))->first()),
                 CheckboxList::make('review_stack')
                     ->label(__('Stack'))
                     ->options(fn (): array => array_combine($stacks = ReviewStack::known(CurrentTenant::get()), array_map('ucfirst', $stacks)))
@@ -301,6 +301,8 @@ class RepositoryResource extends Resource
     {
         return $query
             ->whereIn('connection_id', self::auditedConnections())
+            // One that has it off for itself keeps what was found before, and is not audited.
+            ->where(fn (Builder $own) => $own->whereNull('security_updates')->orWhere('security_updates', '!=', DependencyAudit::OFF))
             ->where(fn (Builder $either) => $either
                 ->when($main, fn (Builder $found) => $found->orWhere(fn (Builder $repository) => $repository
                     ->whereNotNull('audited_at')
@@ -443,7 +445,7 @@ class RepositoryResource extends Resource
             ->visible(fn (Repository $record): bool => TenantRole::isAdmin() && SecurityUpdate::askable($record))
             ->requiresConfirmation()
             ->modalHeading(__('Create a pull request with the security updates?'))
-            ->modalDescription(__('The lock file on the main branch is checked for advisories again first. Composer then moves only the affected packages to a version without an advisory, and one pull request holds the result.'))
+            ->modalDescription(__('The lock file on the main branch is checked for advisories again first. Composer then moves the affected packages to a version without an advisory, and other packages only where that is needed to get there. One pull request holds the result.'))
             ->modalSubmitActionLabel(__('Create pull request'))
             ->action(fn (Repository $record) => self::checkAdvisories($record, ask: true));
     }

@@ -86,7 +86,11 @@ class SecurityUpdate
     {
         $host = $this->host($repository);
 
-        if ($ask && DependencyAudit::mode($repository) === DependencyAudit::CHECK) {
+        $oneOff = DependencyAudit::mode($repository) === DependencyAudit::CHECK;
+
+        // Only where one can be opened: a request a connection that only reads
+        // cannot fulfil would be kept, and failed again by every audit.
+        if ($ask && $oneOff && $host !== null) {
             $repository->forceFill(['security_update_asked' => true])->save();
         }
 
@@ -119,7 +123,8 @@ class SecurityUpdate
 
         // Asked for once, where the setting opens none: that is over once the
         // pull request was merged or closed, and a later advisory opens no other.
-        if (! $force && $repository->security_update_asked && DependencyAudit::mode($repository) !== DependencyAudit::FIX
+        // Nor does a check a person asks for now: only asking for it again does.
+        if (! $ask && $oneOff && $repository->security_update_asked
             && in_array($repository->security_update_status, [self::OPEN, self::CLOSED], true)
             && $this->openOne($host, (string) config('review.security_updates.branch')) === null) {
             $this->settle($repository, null, null, null);
@@ -131,7 +136,9 @@ class SecurityUpdate
             return;
         }
 
-        $this->settle($repository, self::QUEUED, null, $key, $repository->security_update_pull_request);
+        // One that is asked for anew is not the pull request an earlier request
+        // opened: the job takes that one's closing for the end of its request.
+        $this->settle($repository, self::QUEUED, null, $key, $ask && $oneOff ? null : $repository->security_update_pull_request);
 
         RunSecurityUpdate::dispatch((int) $repository->getKey())
             ->onConnection(config('review.container.connection') ?: null)
@@ -164,6 +171,15 @@ class SecurityUpdate
 
             if ($host === null || ! is_string($main) || $main === '') {
                 $this->settle($repository, self::FAILED, 'The repository\'s main branch could not be read from its host.', $repository->security_update_key, $repository->security_update_pull_request);
+
+                return;
+            }
+
+            // Asked for once, and the pull request that came of it was merged or
+            // closed while this waited: the request is over, and no other is opened.
+            if ($repository->security_update_asked && DependencyAudit::mode($repository) !== DependencyAudit::FIX
+                && $repository->security_update_pull_request !== null && $this->openOne($host, $branch) === null) {
+                $this->settle($repository, null, null, null);
 
                 return;
             }
@@ -266,11 +282,12 @@ class SecurityUpdate
 
     /**
      * Whether a person can ask for the pull request now: the main branch is
-     * affected, and none is open or being made.
+     * affected, none is open or being made, and the connection may open one.
      */
     public static function askable(Repository $repository): bool
     {
         return DependencyAudit::mode($repository) !== null
+            && rescue(fn (): bool => self::publisher($repository) !== null, false, false)
             && ! in_array($repository->security_update_status, [self::OPEN, self::QUEUED], true)
             && $repository->vulnerabilities()->where('target', RepositoryVulnerability::MAIN)->exists();
     }
@@ -525,6 +542,15 @@ class SecurityUpdate
      * The repository's host, where this application may open a pull request on it.
      */
     protected function host(Repository $repository): (SourceControl&OpensPullRequests)|null
+    {
+        return self::publisher($repository);
+    }
+
+    /**
+     * The same, for what is asked before there is anything to run: a connection
+     * that only reads, or a host without pull requests, opens none.
+     */
+    protected static function publisher(Repository $repository): (SourceControl&OpensPullRequests)|null
     {
         $client = $repository->sourceControl();
 

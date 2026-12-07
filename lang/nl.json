@@ -1323,7 +1323,7 @@
     "What this repository has done, where that is not what its connection has done for all of its repositories. Without the pull request, an admin can still ask for one on the repository's page.": "Wat er voor deze repository gebeurt, waar dat afwijkt van wat de koppeling voor al haar repositories doet. Zonder de pull request kan een beheerder er op de pagina van de repository alsnog om vragen.",
     "Create pull request": "Pull request maken",
     "Create a pull request with the security updates?": "Een pull request met de security-updates maken?",
-    "The lock file on the main branch is checked for advisories again first. Composer then moves only the affected packages to a version without an advisory, and one pull request holds the result.": "De lock file op de main branch wordt eerst opnieuw op advisories gecontroleerd. Composer zet daarna alleen de geraakte packages op een versie zonder advisory, en één pull request bevat het resultaat.",
+    "The lock file on the main branch is checked for advisories again first. Composer then moves the affected packages to a version without an advisory, and other packages only where that is needed to get there. One pull request holds the result.": "De lock file op de main branch wordt eerst opnieuw op advisories gecontroleerd. Composer zet daarna de geraakte packages op een versie zonder advisory, en andere packages alleen waar dat nodig is om daar te komen. Eén pull request bevat het resultaat.",
     "Open pull request #:number": "Open pull request #:number",
     "By hand": "Handmatig",
     "Only the admins": "Alleen de beheerders",
