@@ -88,13 +88,13 @@ it('compares the month\'s cost with the budget in the tenant\'s currency', funct
     ($this->euro)();
     ($this->run)(['cost' => 10]);
 
-    $figure = collect(app(TenantOverview::class)->for($this->tenant, 30)['figures'])->firstWhere('label', 'Cost this month');
+    $figure = collect(app(TenantOverview::class)->for($this->tenant, 30)['figures'])->firstWhere('label', 'Cost');
 
-    expect($figure)->toMatchArray(['value' => '€8.00', 'note' => '80% of €10 budget', 'bar' => 80]);
+    expect($figure)->toMatchArray(['value' => '€8.00', 'note' => '€8.00 this month, 80% of €10 budget', 'bar' => 80]);
 
     $row = collect(app(PlatformOverview::class)->for(now()->subDays(30))['tenants'])->firstWhere('tenant.slug', 'acme');
 
-    expect($row)->toMatchArray(['spent' => 8.0, 'budget' => 10.0, 'percent' => 80, 'money' => '€8.00 of €10']);
+    expect($row)->toMatchArray(['spent' => 8.0, 'budget' => 10.0, 'percent' => 80, 'money' => '€8.00', 'month' => '€8.00 of €10 this month']);
 });
 
 it('reads euros on the tenant\'s pages and in the administrator\'s list of tenants', function () {

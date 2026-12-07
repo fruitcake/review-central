@@ -35,7 +35,7 @@
                             <th scope="col" class="rc-num">Repos</th>
                             <th scope="col" class="rc-num">Reviews</th>
                             <th scope="col" class="rc-num">Accepted</th>
-                            <th scope="col">Cost this month</th>
+                            <th scope="col">Cost</th>
                             <th scope="col">Health</th>
                             <th scope="col" aria-label="Actions"></th>
                         </tr>
@@ -59,9 +59,12 @@
                                 <td>
                                     <div class="rc-budget">
                                         <span>{{ $row['money'] }}</span>
+                                        @if ($row['month'] !== null)
+                                            <span class="rc-muted">{{ $row['month'] }}</span>
+                                        @endif
                                         @if ($row['percent'] !== null)
                                             <div class="rc-bar"><div class="rc-bar-fill {{ $row['percent'] >= \App\Services\PlatformOverview::NEAR_BUDGET_PERCENT ? 'rc-fill-danger' : 'rc-fill-primary' }}" style="width: {{ min(100, $row['percent']) }}%"></div></div>
-                                        @else
+                                        @elseif ($row['month'] === null)
                                             <span class="rc-muted">No budget set</span>
                                         @endif
                                     </div>
@@ -86,7 +89,8 @@
                         @if ($capacity['now'] === null)
                             no measurements yet
                         @else
-                            now <strong class="rc-tone-primary">{{ $capacity['now']['running'] }} of {{ $capacity['now']['workers'] }} workers busy</strong>{{ $capacity['now']['running_sandboxes'] > 0 ? " ({$capacity['now']['running_sandboxes']} in a sandbox)" : '' }}, {{ $capacity['now']['waiting'] }} waiting for a worker, {{ $capacity['now']['held'] }} behind another review
+                            {{-- The scheduler measures each minute: an older measurement says how old it is, as Setup does. --}}
+                            {{ $capacity['now']['at']->lt(now()->subMinutes(3)) ? 'last measured '.$capacity['now']['at']->diffForHumans() : 'now' }} <strong class="rc-tone-primary">{{ $capacity['now']['running'] }} of {{ $capacity['now']['workers'] }} workers busy</strong>{{ $capacity['now']['running_sandboxes'] > 0 ? " ({$capacity['now']['running_sandboxes']} in a sandbox)" : '' }}, {{ $capacity['now']['waiting'] }} waiting for a worker, {{ $capacity['now']['held'] }} behind another review
                         @endif
                     </span>
                 </div>

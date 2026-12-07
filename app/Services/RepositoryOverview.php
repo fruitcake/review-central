@@ -77,7 +77,10 @@ class RepositoryOverview extends TenantOverview
         $blocked = $finished->filter(fn (ReviewRun $run): bool => strtoupper((string) $run->result) === 'FAILED')->count();
         $durations = $finished->pluck('duration_seconds')->reject(fn (?int $seconds): bool => $seconds === null)->sort()->values();
         $acceptance = $this->acceptance($verdicts);
-        $cost = $this->currency->convert((float) $runs->sum(fn (ReviewRun $run): float => (float) $run->cost), $repository->tenant);
+        // Every run of the period that was paid for, also one kept off the pull request or stopped, as the tenant's overview counts it.
+        $cost = $this->currency->convert((float) $repository->reviewRuns()->where('started_at', '>=', now()->subDays($days))->sum('cost'), $repository->tenant);
+        // A review's cost: only the reviews the page counts.
+        $perReview = $this->currency->convert((float) $runs->sum(fn (ReviewRun $run): float => (float) $run->cost), $repository->tenant);
 
         return [
             [
@@ -101,7 +104,7 @@ class RepositoryOverview extends TenantOverview
             ],
             [
                 'label' => __('Cost'), 'value' => Currency::showOwn($cost, $repository->tenant), 'tone' => 'neutral', 'bar' => null,
-                'note' => $runs->isEmpty() ? __('No reviews in the period') : __('about :cost a review', ['cost' => Currency::showOwn($cost / $runs->count(), $repository->tenant)]),
+                'note' => $runs->isEmpty() ? __('No reviews in the period') : __('about :cost a review', ['cost' => Currency::showOwn($perReview / $runs->count(), $repository->tenant)]),
             ],
             [
                 'label' => __('Open findings'), 'value' => (string) $openFindings, 'tone' => $openFindings > 0 ? 'danger' : 'neutral', 'bar' => null,
