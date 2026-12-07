@@ -7,6 +7,7 @@ namespace App\Runners\Security;
 use App\Exceptions\CheckoutFailed;
 use App\Jobs\RunSecurityUpdate;
 use App\Models\Repository;
+use App\Models\RepositoryVulnerability;
 use App\Runners\Container\Checkout;
 use App\Runners\Container\Sandbox;
 use App\Runners\Container\Sandboxes;
@@ -79,13 +80,22 @@ class SecurityUpdate
      *
      * @param  array{lock: string|null, found: list<array<string, mixed>>, ...}  $audit  what the main branch has: the pull request is made from there, whatever production runs
      * @param  bool  $force  tries again what was impossible, closed or failed for this same lock file
+     * @param  bool  $ask  a person asks for the pull request, also where the setting opens none
      */
-    public function after(Repository $repository, array $audit, bool $force = false): void
+    public function after(Repository $repository, array $audit, bool $force = false, bool $ask = false): void
     {
         $host = $this->host($repository);
 
+        $oneOff = DependencyAudit::mode($repository) === DependencyAudit::CHECK;
+
+        // Only where one can be opened: a request a connection that only reads
+        // cannot fulfil would be kept, and failed again by every audit.
+        if ($ask && $oneOff && $host !== null) {
+            $repository->forceFill(['security_update_asked' => true])->save();
+        }
+
         // No longer asked for: what was open is closed, as when nothing is affected.
-        if (DependencyAudit::mode($repository) !== DependencyAudit::FIX) {
+        if (! self::wanted($repository)) {
             $this->retire($repository, $host);
 
             return;
@@ -111,11 +121,24 @@ class SecurityUpdate
             return;
         }
 
+        // Asked for once, where the setting opens none: that is over once the
+        // pull request was merged or closed, and a later advisory opens no other.
+        // Nor does a check a person asks for now: only asking for it again does.
+        if (! $ask && $oneOff && $repository->security_update_asked
+            && in_array($repository->security_update_status, [self::OPEN, self::CLOSED], true)
+            && $this->openOne($host, (string) config('review.security_updates.branch')) === null) {
+            $this->settle($repository, null, null, null);
+
+            return;
+        }
+
         if (! $force && $repository->security_update_key === $key && $this->stands($repository, $host)) {
             return;
         }
 
-        $this->settle($repository, self::QUEUED, null, $key, $repository->security_update_pull_request);
+        // One that is asked for anew is not the pull request an earlier request
+        // opened: the job takes that one's closing for the end of its request.
+        $this->settle($repository, self::QUEUED, null, $key, $ask && $oneOff ? null : $repository->security_update_pull_request);
 
         RunSecurityUpdate::dispatch((int) $repository->getKey())
             ->onConnection(config('review.container.connection') ?: null)
@@ -133,7 +156,7 @@ class SecurityUpdate
 
         // Turned off while the job waited: nothing is pushed, and the next audit
         // sees to a pull request that is still open.
-        if (DependencyAudit::mode($repository) !== DependencyAudit::FIX) {
+        if (! self::wanted($repository)) {
             $this->settle($repository, $repository->security_update_pull_request === null ? null : self::OPEN, null, $repository->security_update_key, $repository->security_update_pull_request);
 
             return;
@@ -148,6 +171,15 @@ class SecurityUpdate
 
             if ($host === null || ! is_string($main) || $main === '') {
                 $this->settle($repository, self::FAILED, 'The repository\'s main branch could not be read from its host.', $repository->security_update_key, $repository->security_update_pull_request);
+
+                return;
+            }
+
+            // Asked for once, and the pull request that came of it was merged or
+            // closed while this waited: the request is over, and no other is opened.
+            if ($repository->security_update_asked && DependencyAudit::mode($repository) !== DependencyAudit::FIX
+                && $repository->security_update_pull_request !== null && $this->openOne($host, $branch) === null) {
+                $this->settle($repository, null, null, null);
 
                 return;
             }
@@ -223,6 +255,12 @@ class SecurityUpdate
 
                     return;
                 }
+            } elseif ($repository->security_update_asked && DependencyAudit::mode($repository) !== DependencyAudit::FIX && $repository->security_update_pull_request !== null) {
+                // Asked for once, and this was building its pull request again: it
+                // was closed while Composer worked, and no other is opened unasked.
+                $this->settle($repository, null, null, null);
+
+                return;
             } else {
                 $id = $host->openPullRequest($branch, $main, $title, $description, false)['id'];
             }
@@ -235,6 +273,29 @@ class SecurityUpdate
         } finally {
             File::deleteDirectory($directory);
         }
+    }
+
+    /**
+     * Whether the pull request is made and kept up for the repository: its
+     * setting has them opened, or a person asked for this one.
+     */
+    public static function wanted(Repository $repository): bool
+    {
+        $mode = DependencyAudit::mode($repository);
+
+        return $mode === DependencyAudit::FIX || ($mode === DependencyAudit::CHECK && $repository->security_update_asked);
+    }
+
+    /**
+     * Whether a person can ask for the pull request now: the main branch is
+     * affected, none is open or being made, and the connection may open one.
+     */
+    public static function askable(Repository $repository): bool
+    {
+        return DependencyAudit::mode($repository) !== null
+            && rescue(fn (): bool => self::publisher($repository) !== null, false, false)
+            && ! in_array($repository->security_update_status, [self::OPEN, self::QUEUED], true)
+            && $repository->vulnerabilities()->where('target', RepositoryVulnerability::MAIN)->exists();
     }
 
     /**
@@ -252,7 +313,7 @@ class SecurityUpdate
      * request where there is one, and what there is to say. Null where there is
      * nothing to tell.
      *
-     * @return array<string, mixed>|null label, tone, url, pull_request and note
+     * @return array<string, mixed>|null status, label, tone, url, pull_request and note
      */
     public static function describe(Repository $repository): ?array
     {
@@ -265,6 +326,7 @@ class SecurityUpdate
         $id = $repository->security_update_pull_request;
 
         return [
+            'status' => $status,
             'label' => self::label($repository),
             'tone' => match ($status) {
                 self::OPEN => 'primary',
@@ -351,7 +413,7 @@ class SecurityUpdate
      */
     protected function retire(Repository $repository, (SourceControl&OpensPullRequests)|null $host): void
     {
-        if ($repository->security_update_status === null) {
+        if ($repository->security_update_status === null && ! $repository->security_update_asked) {
             return;
         }
 
@@ -487,6 +549,15 @@ class SecurityUpdate
      */
     protected function host(Repository $repository): (SourceControl&OpensPullRequests)|null
     {
+        return self::publisher($repository);
+    }
+
+    /**
+     * The same, for what is asked before there is anything to run: a connection
+     * that only reads, or a host without pull requests, opens none.
+     */
+    protected static function publisher(Repository $repository): (SourceControl&OpensPullRequests)|null
+    {
         $client = $repository->sourceControl();
 
         return $client instanceof OpensPullRequests && $client->publishes() ? $client : null;
@@ -499,6 +570,8 @@ class SecurityUpdate
             'security_update_note' => $note,
             'security_update_key' => $key,
             'security_update_pull_request' => $pullRequest,
+            // With nothing left to tell, what a person asked for is over too.
+            'security_update_asked' => $status !== null && $repository->security_update_asked,
             'security_update_at' => $status === null ? null : now(),
         ])->save();
     }

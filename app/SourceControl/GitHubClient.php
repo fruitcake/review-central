@@ -33,12 +33,15 @@ use Throwable;
  * comment that names its parent in a hidden marker, and one is resolved by
  * minimising it as resolved, which is how GitHub folds it away.
  */
-class GitHubClient implements FiltersSecrets, OpensPullRequests, SourceControl
+class GitHubClient implements FiltersSecrets, OpensPullRequests, ReadsBuilds, SourceControl
 {
     use SecretFiltering;
 
     /** Pages of 100 read before giving up on a list. */
     public const MAX_PAGES = 20;
+
+    /** Pages of 100 builds of one kind read of a commit; with more left, the answer is not complete. */
+    protected const BUILD_PAGES = 5;
 
     /** The name a review's commit status goes by; a later one of the same name replaces it. */
     public const STATUS_CONTEXT = 'AI Review';
@@ -579,6 +582,118 @@ class GitHubClient implements FiltersSecrets, OpensPullRequests, SourceControl
         }
 
         return $response->throw()->body();
+    }
+
+    /**
+     * GitHub keeps two kinds: the check runs of GitHub Actions and of apps, and
+     * the commit statuses other services set. Both are read, the newest of each
+     * name. A token that may not read one kind still gets the other, and the
+     * answer says it is not complete.
+     */
+    public function builds(string $commit): array
+    {
+        $builds = [];
+        $complete = true;
+        $ref = rawurlencode($commit);
+
+        foreach ($this->buildPages("commits/{$ref}/check-runs", 'check_runs', ['filter' => 'latest'], $complete) as $run) {
+            if ($this->isOwnCheckRun($run)) {
+                continue;
+            }
+
+            $builds[] = [
+                'name' => (string) ($run['name'] ?? ''),
+                'state' => match (true) {
+                    ($run['status'] ?? null) !== 'completed' => BuildState::InProgress,
+                    in_array($run['conclusion'] ?? null, ['success', 'neutral', 'skipped'], true) => BuildState::Successful,
+                    in_array($run['conclusion'] ?? null, ['cancelled', 'stale'], true) => BuildState::Stopped,
+                    default => BuildState::Failed,
+                },
+                'url' => is_string($run['html_url'] ?? null) ? $run['html_url'] : null,
+            ];
+        }
+
+        // The combined status has the newest of each context.
+        foreach ($this->buildPages("commits/{$ref}/status", 'statuses', [], $complete) as $status) {
+            if ($this->isOwnStatus($status)) {
+                continue;
+            }
+
+            $builds[] = [
+                'name' => (string) ($status['context'] ?? ''),
+                'state' => match ($status['state'] ?? null) {
+                    'success' => BuildState::Successful,
+                    'failure', 'error' => BuildState::Failed,
+                    default => BuildState::InProgress,
+                },
+                'url' => is_string($status['target_url'] ?? null) && $status['target_url'] !== '' ? $status['target_url'] : null,
+            ];
+        }
+
+        return ['builds' => $builds, 'complete' => $complete];
+    }
+
+    /**
+     * Whether a check run is the review's own: of its name, and made by this
+     * app. A job of GitHub Actions that happens to be called the same is a build.
+     *
+     * @param  array<string, mixed>  $run
+     */
+    protected function isOwnCheckRun(array $run): bool
+    {
+        return $this->isApp()
+            && ($run['name'] ?? null) === self::STATUS_CONTEXT
+            && ($run['app']['slug'] ?? null) === app(GitHubApp::class)->slug();
+    }
+
+    /**
+     * Whether a commit status is the review's own: of its name, and leading to
+     * this installation, which is where the review's status sends its reader.
+     * That holds for one a token set before the repository moved to the app, and
+     * not for another service's status of the same name.
+     *
+     * @param  array<string, mixed>  $status
+     */
+    protected function isOwnStatus(array $status): bool
+    {
+        return ($status['context'] ?? null) === self::STATUS_CONTEXT
+            && is_string($status['target_url'] ?? null)
+            && str_starts_with($status['target_url'], rtrim(url('/'), '/').'/');
+    }
+
+    /**
+     * Every entry of one kind of build of a commit, a page of a hundred at a
+     * time. Where the token may not read the kind, more pages are left than are
+     * read, or a later page fails, what was read is given and the answer is
+     * marked as not complete: a failure among it still counts.
+     *
+     * @param  array<string, mixed>  $query
+     * @return list<array<string, mixed>>
+     */
+    protected function buildPages(string $path, string $key, array $query, bool &$complete): array
+    {
+        $entries = [];
+
+        for ($page = 1; $page <= self::BUILD_PAGES; $page++) {
+            $response = $this->request(10)->get($this->url($path), $query + ['per_page' => 100, 'page' => $page]);
+
+            if ($response->status() === 403 || ($page > 1 && $response->failed())) {
+                $complete = false;
+
+                return $entries;
+            }
+
+            $batch = array_values(array_filter((array) $response->throw()->json($key), is_array(...)));
+            $entries = [...$entries, ...$batch];
+
+            if (count($batch) < 100) {
+                return $entries;
+            }
+        }
+
+        $complete = false;
+
+        return $entries;
     }
 
     /**

@@ -163,9 +163,17 @@
                 <section class="rc-card rc-grow-1" aria-labelledby="rc-dependencies">
                     <div class="rc-card-bar">
                         <h2 id="rc-dependencies">{{ __('Composer packages with a security advisory') }}</h2>
-                        @if ($repository->audited_at !== null)
-                            <span class="rc-muted">{{ __('Checked :when', ['when' => $repository->audited_at->diffForHumans()]) }}</span>
-                        @endif
+                        <span class="rc-meta">
+                            @if ($repository->audited_at !== null)
+                                <span class="rc-muted">{{ __('Checked :when', ['when' => $repository->audited_at->diffForHumans()]) }}</span>
+                            @endif
+                            {{-- The pull request where one is open, else the button that asks for it. --}}
+                            @if (($dependencies['update']['status'] ?? null) === 'open' && $dependencies['update']['url'] !== null)
+                                <a href="{{ $dependencies['update']['url'] }}" target="_blank" rel="noopener">{{ __('Open pull request #:number', ['number' => $dependencies['update']['pull_request']]) }} →</a>
+                            @else
+                                {{ $this->securityUpdateAction }}
+                            @endif
+                        </span>
                     </div>
                     @if ($dependencies['update'] !== null)
                         <div class="rc-pad rc-update">

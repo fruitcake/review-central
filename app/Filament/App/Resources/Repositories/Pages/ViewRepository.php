@@ -102,6 +102,14 @@ class ViewRepository extends ViewRecord
     }
 
     /**
+     * The button on the advisories that asks for the pull request with the updates.
+     */
+    public function securityUpdateAction(): Action
+    {
+        return RepositoryResource::securityUpdateAction()->record($this->record);
+    }
+
+    /**
      * A period typed into the address counts only when it is one of the three.
      */
     protected function period(): int

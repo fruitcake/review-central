@@ -163,6 +163,7 @@ class RepositoryResource extends Resource
                     // Where the host keeps deployments, for a connection that has its lock files audited.
                     ->visible(fn (?Repository $record, string $operation): bool => $operation === 'edit' && $record !== null && DependencyAudit::mode($record) !== null && DependencyAudit::deployments($record) !== null)
                     ->helperText(__('The environment that is live, of those the repository deploys to. The audit also checks the lock file of the commit it runs, when that is another than the main branch\'s. Left empty, it is the first environment of the type Production; choose it when another one is live.')),
+                DependencyAudit::repositoryField(fn (Get $get): ?Connection => self::connections()->whereKey($get('connection_id'))->first()),
                 CheckboxList::make('review_stack')
                     ->label(__('Stack'))
                     ->options(fn (): array => array_combine($stacks = ReviewStack::known(CurrentTenant::get()), array_map('ucfirst', $stacks)))
@@ -300,6 +301,8 @@ class RepositoryResource extends Resource
     {
         return $query
             ->whereIn('connection_id', self::auditedConnections())
+            // One that has it off for itself keeps what was found before, and is not audited.
+            ->where(fn (Builder $own) => $own->whereNull('security_updates')->orWhere('security_updates', '!=', DependencyAudit::OFF))
             ->where(fn (Builder $either) => $either
                 ->when($main, fn (Builder $found) => $found->orWhere(fn (Builder $repository) => $repository
                     ->whereNotNull('audited_at')
@@ -424,33 +427,61 @@ class RepositoryResource extends Resource
             ->icon(Heroicon::OutlinedShieldExclamation)
             ->color('gray')
             ->visible(fn (Repository $record): bool => TenantRole::isAdmin() && DependencyAudit::mode($record) !== null)
-            ->action(function (Repository $record, DependencyAudit $audit, SecurityUpdate $update): void {
-                try {
-                    // Asked for now: what the followed repositories published is read again, not from what was kept.
-                    app(RepositoryAdvisories::class)->forget();
-                    $found = $audit->audit($record);
+            ->action(fn (Repository $record) => self::checkAdvisories($record));
+    }
 
-                    if ($found !== null) {
-                        $update->after($record, $found, force: true);
-                    }
-                } catch (Throwable $exception) {
-                    Notification::make()->title(__('The lock file could not be checked'))->body($exception->getMessage())->danger()->send();
+    /**
+     * Asks for the pull request with the updates, also where the setting opens
+     * none: the lock file on the main branch is audited again first, and the pull
+     * request is made for what that finds.
+     */
+    public static function securityUpdateAction(): Action
+    {
+        return Action::make('securityUpdate')
+            ->label(__('Create pull request'))
+            ->icon(Heroicon::OutlinedShieldCheck)
+            ->color('gray')
+            ->size('sm')
+            ->visible(fn (Repository $record): bool => TenantRole::isAdmin() && SecurityUpdate::askable($record))
+            ->requiresConfirmation()
+            ->modalHeading(__('Create a pull request with the security updates?'))
+            ->modalDescription(__('The lock file on the main branch is checked for advisories again first. Composer then moves the affected packages to a version without an advisory, and other packages only where that is needed to get there. One pull request holds the result.'))
+            ->modalSubmitActionLabel(__('Create pull request'))
+            ->action(fn (Repository $record) => self::checkAdvisories($record, ask: true));
+    }
 
-                    return;
-                }
+    /**
+     * Audits the repository now and sees to its pull request, and says what came of it.
+     *
+     * @param  bool  $ask  the pull request is asked for, also where the setting opens none
+     */
+    protected static function checkAdvisories(Repository $record, bool $ask = false): void
+    {
+        try {
+            // Asked for now: what the followed repositories published is read again, not from what was kept.
+            app(RepositoryAdvisories::class)->forget();
+            $found = app(DependencyAudit::class)->audit($record);
 
-                if ($found === null) {
-                    Notification::make()->title(__('The lock file could not be checked'))->body(__('The host would not show composer.lock on the main branch.'))->danger()->send();
+            if ($found !== null) {
+                app(SecurityUpdate::class)->after($record, $found, force: true, ask: $ask);
+            }
+        } catch (Throwable $exception) {
+            Notification::make()->title(__('The lock file could not be checked'))->body($exception->getMessage())->danger()->send();
 
-                    return;
-                }
+            return;
+        }
 
-                Notification::make()
-                    ->title($found['found'] === [] ? __('No package has a security advisory') : (count($found['found']) === 1 ? __(':count advisory affects this repository', ['count' => 1]) : __(':count advisories affect this repository', ['count' => count($found['found'])])))
-                    ->body(SecurityUpdate::label($record->refresh()))
-                    ->success()
-                    ->send();
-            });
+        if ($found === null) {
+            Notification::make()->title(__('The lock file could not be checked'))->body(__('The host would not show composer.lock on the main branch.'))->danger()->send();
+
+            return;
+        }
+
+        Notification::make()
+            ->title($found['found'] === [] ? __('No package has a security advisory') : (count($found['found']) === 1 ? __(':count advisory affects this repository', ['count' => 1]) : __(':count advisories affect this repository', ['count' => count($found['found'])])))
+            ->body(SecurityUpdate::label($record->refresh()))
+            ->success()
+            ->send();
     }
 
     /**
