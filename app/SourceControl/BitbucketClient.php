@@ -183,16 +183,20 @@ class BitbucketClient implements FiltersSecrets, OpensPullRequests, ReadsDeploym
             ->json() ?? [];
     }
 
+    /**
+     * The state is part of the query: Bitbucket drops its `state` parameter once
+     * a query is given, and would answer with the branch's merged or declined
+     * pull request. What it answers is checked for the same reason.
+     */
     public function findOpenPullRequestFromBranch(string $branch): ?array
     {
         $found = $this->request(10)->get($this->url('pullrequests'), [
-            'state' => 'OPEN',
-            'q' => 'source.branch.name="'.addcslashes($branch, '"\\').'" AND source.repository.full_name="'.addcslashes("{$this->workspace}/{$this->slug}", '"\\').'"',
+            'q' => 'state="OPEN" AND source.branch.name="'.addcslashes($branch, '"\\').'" AND source.repository.full_name="'.addcslashes("{$this->workspace}/{$this->slug}", '"\\').'"',
             'sort' => '-updated_on',
             'pagelen' => 1,
         ])->throw()->json('values.0');
 
-        return is_array($found) ? $found : null;
+        return is_array($found) && ($found['state'] ?? 'OPEN') === 'OPEN' ? $found : null;
     }
 
     /**

@@ -856,6 +856,20 @@ it('closes the pull request once the main branch has no advisory left', function
     Http::assertSent(fn (Request $request): bool => str_ends_with($request->url(), '/pullrequests/27/decline'));
 });
 
+it('leaves a merged pull request of the branch alone, and no longer calls it open', function () {
+    $clean = ($this->lock)(['acme/http' => '2.4.5']);
+    ($this->hosts)($clean, [['id' => 27, 'state' => 'MERGED']]);
+    $this->repository->forceFill(['security_update_status' => SecurityUpdate::OPEN, 'security_update_pull_request' => 27, 'security_update_key' => 'old'])->save();
+
+    (new AuditDependencies($this->repository->id))->handle(app(DependencyAudit::class), app(SecurityUpdate::class));
+
+    expect($this->repository->refresh()->only(['security_update_status', 'security_update_pull_request']))
+        ->toBe(['security_update_status' => null, 'security_update_pull_request' => null]);
+
+    Http::assertSent(fn (Request $request): bool => str_contains(urldecode($request->url()), '/pullrequests?q=state="OPEN" AND source.branch.name='));
+    Http::assertNotSent(fn (Request $request): bool => str_contains($request->url(), '/pullrequests/27/'));
+});
+
 it('opens no pull request through a connection that only reads', function () {
     Queue::fake([RunSecurityUpdate::class]);
     ($this->mode)(DependencyAudit::FIX, ['posting' => 'read']);
