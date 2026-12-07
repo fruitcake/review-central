@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Runners;
 
 use App\Exceptions\UnknownDriver;
+use App\Runners\Local\ManualReviews;
 use App\Services\PlatformSettings;
 
 /**
@@ -90,6 +91,19 @@ class Runners
         }
 
         return app(ContainerRunner::class);
+    }
+
+    /**
+     * A run's runner in one word, as a table or its page shows it: also a review
+     * by hand, which no runner of this server ran. Null for a name none goes by.
+     */
+    public function shortLabelOf(?string $name): ?string
+    {
+        if ($name === ManualReviews::RUNNER) {
+            return __('By hand');
+        }
+
+        return rescue(fn (): string => $this->get((string) $name)->shortLabel(), null, false);
     }
 
     /**
