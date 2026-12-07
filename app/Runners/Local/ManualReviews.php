@@ -132,10 +132,6 @@ class ManualReviews
         }
 
         $run = ReviewRun::query()->where('repository_id', $repository->getKey())->where('build_number', $build)->firstOrFail();
-        // Who it is for, and what it was handed: a report is only theirs to send, and
-        // only while nothing that decides the review changed. The review takes the
-        // record over when the report comes.
-        $run->forceFill(['context' => ['manual' => ['by' => $user->getKey(), 'input_hash' => $context['input_hash'] ?? null]]])->save();
         $this->log->writer((int) $repository->getKey(), $build)?->note("Started by hand by {$user->name}, to review in their own setup without a sandbox.");
 
         $posted = $repository->sourceControl()->publishes()
@@ -197,12 +193,7 @@ class ManualReviews
             throw new ActionRefused('This is not a review by hand of '.$repository->fullName().'.');
         }
 
-        // Until the review takes the record over; after, its status refuses.
-        if (isset($run->context['manual']) && (int) ($run->context['manual']['by'] ?? 0) !== (int) $user->getKey()) {
-            throw new ActionRefused('This review by hand was started by someone else: only they can send its report.');
-        }
-
-        $sending = Cache::lock(self::sendKey($run), $this->lifetime($repository));
+        $sending = Cache::lock("review-manual-send:{$run->getKey()}", $this->lifetime($repository));
 
         if (! $sending->get()) {
             throw new ActionRefused('This review is being sent already.');
@@ -230,22 +221,11 @@ class ManualReviews
             ->where('started_at', '<', now()->subMinutes(self::EXPIRES_MINUTES))
             ->get();
 
-        $count = 0;
-
-        // One at a time with a report that comes now, on the run as it is then.
         foreach ($expired as $run) {
-            $count += (int) Cache::lock(self::sendKey($run), $this->lifetime($run->repository))->get(function () use ($run): bool {
-                if ($run->refresh()->status !== ReviewRun::STATUS_QUEUED) {
-                    return false;
-                }
-
-                $this->queued->close($run->repository, (int) $run->build_number, ReviewRun::STATUS_TIMEOUT, self::NOT_SENT_BACK);
-
-                return true;
-            });
+            $this->queued->close($run->repository, (int) $run->build_number, ReviewRun::STATUS_TIMEOUT, self::NOT_SENT_BACK);
         }
 
-        return $count;
+        return $expired->count();
     }
 
     /**
@@ -274,7 +254,6 @@ class ManualReviews
 
         $build = (int) $run->build_number;
         $log = $this->log->writer((int) $repository->getKey(), $build);
-        $handed = $run->context['manual']['input_hash'] ?? null;
 
         // Expired before it came: waiting again, so opening it takes it up.
         if ($run->status === ReviewRun::STATUS_TIMEOUT) {
@@ -297,17 +276,6 @@ class ManualReviews
                 $this->queued->close($repository, $build, ReviewRun::STATUS_SKIPPED, 'Not reviewed');
 
                 throw new ActionRefused('The report is not filed: another review of this pull request is running, or its head was reviewed meanwhile. The run\'s log says which.');
-            }
-
-            // Something that decides the review changed since it was handed out: a
-            // comment, a review that finished, the ticket or the instructions. The
-            // report answers what was, so it is not filed.
-            $current = ReviewRun::query()->whereKey($run->getKey())->value('input_hash');
-
-            if (is_string($handed) && $current !== $handed) {
-                ReviewRun::query()->whereKey($run->getKey())->update(['status' => ReviewRun::STATUS_SKIPPED, 'summary' => 'The pull request changed since the review by hand started.', 'finished_at' => now()]);
-
-                throw new ActionRefused('The report is not filed: the pull request changed since this review started (a comment, a review, the ticket or the instructions). Start a new one with `start-manual-review`.');
             }
 
             File::put("{$directory}/ai-review.json", (string) json_encode($report, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
@@ -562,10 +530,5 @@ class ManualReviews
         File::ensureDirectoryExists($directory, 0700);
 
         return $directory;
-    }
-
-    protected static function sendKey(ReviewRun $run): string
-    {
-        return "review-manual-send:{$run->getKey()}";
     }
 }

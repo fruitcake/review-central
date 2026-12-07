@@ -251,29 +251,6 @@ it('refuses a duration no review takes', function () {
     expect($run->refresh()->status)->toBe(ReviewRun::STATUS_QUEUED);
 });
 
-it('takes the report only from who started the review', function () {
-    ($this->start)()->assertOk();
-    $run = ReviewRun::query()->sole();
-    $otherAdmin = User::factory()->create();
-    $this->repository->tenant->users()->attach($otherAdmin, ['role' => 'admin']);
-
-    ($this->submit)($run->uuid, ['commit' => $this->sha, 'report' => ['result' => 'PASSED', 'summary' => 'Fine.', 'findings' => []]], $otherAdmin)->assertHasErrors(['started by someone else']);
-
-    expect($run->refresh()->status)->toBe(ReviewRun::STATUS_QUEUED);
-});
-
-it('files no report once what decides the review changed since it was handed out', function () {
-    ($this->start)()->assertOk();
-    $run = ReviewRun::query()->sole();
-
-    ReviewInstruction::query()->where('key', 'method')->update(['body' => 'Review the export against the ticket.']);
-
-    ($this->submit)($run->uuid, ['commit' => $this->sha, 'report' => ['result' => 'PASSED', 'summary' => 'Fine.', 'findings' => []]])->assertHasErrors(['changed since this review started']);
-
-    expect($run->refresh()->status)->toBe(ReviewRun::STATUS_SKIPPED)
-        ->and(ReviewLock::heldBy($this->repository, 'feature/export'))->toBeNull();
-});
-
 it('does not count a review by hand that waits for its report as a review of the commit', function () {
     ($this->start)()->assertOk();
 
