@@ -80,3 +80,14 @@ it('gives the median duration of an even number of reviews as the middle of the 
 
     expect($reviewers[0]['median'])->toBe(RunPresenter::duration(30));
 });
+
+it('counts every paid run of the period in the cost, and only the reviews in the cost of a review', function () {
+    ($this->run)($this->repository, 12, 'One', ['cost' => 2]);
+    // Kept off the pull request: not a review to count, but paid for.
+    ($this->run)($this->repository, 13, 'Two', ['status' => ReviewRun::STATUS_UNPUBLISHED, 'cost' => 1]);
+
+    $figures = collect(app(RepositoryOverview::class)->forRepository($this->repository, 30)['figures'])->keyBy('label');
+
+    expect($figures['Cost'])->toMatchArray(['value' => '$3.00', 'note' => 'about $2.00 a review'])
+        ->and($figures['Reviews']['value'])->toBe('1');
+});
