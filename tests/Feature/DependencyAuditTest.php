@@ -1144,3 +1144,84 @@ it('is a setting of the source control connection, and off until then', function
         ->and(DependencyAudit::mode($other))->toBeNull()
         ->and(collect((new BitbucketDriver)->settingFields())->map->getName())->toContain('security_updates');
 });
+
+it('follows the connection unless the repository says otherwise for itself, and never audits past a connection that has it off', function (?string $connection, ?string $own, ?string $expected) {
+    ($this->mode)($connection);
+    $this->repository->forceFill(['security_updates' => $own])->save();
+
+    expect(DependencyAudit::mode($this->repository->fresh()))->toBe($expected);
+})->with([
+    'as the connection' => [DependencyAudit::CHECK, null, DependencyAudit::CHECK],
+    'the pull request for this one' => [DependencyAudit::CHECK, DependencyAudit::FIX, DependencyAudit::FIX],
+    'no pull request for this one' => [DependencyAudit::FIX, DependencyAudit::CHECK, DependencyAudit::CHECK],
+    'off for this one' => [DependencyAudit::FIX, DependencyAudit::OFF, null],
+    'a connection that has it off' => [null, DependencyAudit::FIX, null],
+]);
+
+it('lets an admin set on the repository what is done about its advisories', function () {
+    ($this->mode)(DependencyAudit::CHECK);
+    ($this->actingAsAdmin)();
+
+    livewire(ViewRepository::class, ['record' => $this->repository->id])
+        ->callAction('edit', ['security_updates' => DependencyAudit::FIX])
+        ->assertHasNoActionErrors();
+
+    expect($this->repository->refresh()->security_updates)->toBe(DependencyAudit::FIX);
+});
+
+it('makes the pull request an admin asks for on the page, where the setting opens none, after auditing again', function () {
+    Queue::fake([RunSecurityUpdate::class]);
+    ($this->mode)(DependencyAudit::CHECK);
+    ($this->hosts)($this->vulnerable);
+    $this->repository->forceFill(['audited_at' => now()])->save();
+    ($this->actingAsAdmin)();
+
+    // Nothing to ask for until the main branch is known to be affected.
+    livewire(ViewRepository::class, ['record' => $this->repository->id])->assertActionHidden('securityUpdate');
+
+    $this->repository->vulnerabilities()->create(['package' => 'acme/http', 'version' => '2.4.4', 'advisory_id' => 'PKSA-1', 'title' => 'Header injection in acme/http', 'severity' => 'high', 'affected_versions' => '<2.4.5']);
+
+    livewire(ViewRepository::class, ['record' => $this->repository->id])
+        ->assertSee('Create pull request')
+        ->callAction('securityUpdate')
+        ->assertNotified('1 advisory affects this repository');
+
+    Queue::assertPushed(RunSecurityUpdate::class);
+    Http::assertSent(fn (Request $request): bool => str_ends_with($request->url(), '/src/main/composer.lock'));
+
+    expect($this->repository->refresh()->only(['security_update_status', 'security_update_asked']))
+        ->toBe(['security_update_status' => SecurityUpdate::QUEUED, 'security_update_asked' => true]);
+
+    // The job makes it, though the setting opens none.
+    ($this->composer)($this->updated);
+    app(SecurityUpdate::class)->run($this->repository);
+
+    expect($this->repository->refresh()->security_update_status)->toBe(SecurityUpdate::OPEN);
+
+    // Open: the page links to it rather than asking again.
+    livewire(ViewRepository::class, ['record' => $this->repository->id])
+        ->assertActionHidden('securityUpdate')
+        ->assertSee('Open pull request #31');
+});
+
+it('keeps the pull request that was asked for while it is open, and opens no other once it was merged', function (array $open, ?string $status) {
+    Queue::fake([RunSecurityUpdate::class]);
+    ($this->mode)(DependencyAudit::CHECK);
+    ($this->hosts)($this->vulnerable, $open);
+    $found = app(DependencyAudit::class)->advisories($this->vulnerable);
+    $this->repository->forceFill([
+        'security_update_asked' => true, 'security_update_status' => SecurityUpdate::OPEN, 'security_update_pull_request' => 27,
+        'security_update_key' => $open === [] ? 'old' : app(DependencyAudit::class)->key($this->vulnerable, $found),
+    ])->save();
+
+    (new AuditDependencies($this->repository->id))->handle(app(DependencyAudit::class), app(SecurityUpdate::class));
+
+    expect($this->repository->refresh()->only(['security_update_status', 'security_update_asked']))
+        ->toBe(['security_update_status' => $status, 'security_update_asked' => $status !== null]);
+
+    Queue::assertNotPushed(RunSecurityUpdate::class);
+    Http::assertNotSent(fn (Request $request): bool => str_ends_with($request->url(), '/decline'));
+})->with([
+    'still open' => [[['id' => 27]], SecurityUpdate::OPEN],
+    'merged, with advisories left' => [[], null],
+]);

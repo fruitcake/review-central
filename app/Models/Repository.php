@@ -40,6 +40,8 @@ use Illuminate\Database\Eloquent\SoftDeletes;
  * @property string|null $production_commit The commit production runs, as the host's deployments say.
  * @property CarbonInterface|null $production_deployed_at
  * @property bool|null $production_differs Whether that commit has another composer.lock than the main branch; null while that is not known, as for a lock file the host would not show. What was found for production is listed apart unless this is false.
+ * @property string|null $security_updates What is done about advisories here, where that is not what the connection has done: see DependencyAudit::mode().
+ * @property bool $security_update_asked A person asked for the pull request with the updates, where the setting opens none.
  * @property string|null $security_update_status How the pull request with the security updates stands: see SecurityUpdate.
  * @property int|null $security_update_pull_request
  * @property string|null $security_update_note
@@ -80,6 +82,7 @@ class Repository extends Model
             'audited_at' => 'datetime',
             'production_deployed_at' => 'datetime',
             'production_differs' => 'boolean',
+            'security_update_asked' => 'boolean',
             'security_update_pull_request' => 'integer',
             'security_update_at' => 'datetime',
         ];

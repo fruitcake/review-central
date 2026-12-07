@@ -39,6 +39,9 @@ class DependencyAudit
     /** As CHECK, and a pull request with the updates is opened. */
     public const FIX = 'fix';
 
+    /** A repository's own setting: not audited, though its connection has that done. */
+    public const OFF = 'off';
+
     /** Packages per request to Packagist. */
     protected const BATCH_SIZE = 100;
 
@@ -62,15 +65,46 @@ class DependencyAudit
     public const SETTING = 'security_updates';
 
     /**
-     * What the repository's connection is set to: CHECK, FIX, or null for
-     * neither. The connection's, since it is its token that reads the lock files
-     * and pushes the updates.
+     * What is done for the repository: CHECK, FIX, or null for neither. The
+     * connection's setting, since it is its token that reads the lock files and
+     * pushes the updates, unless the repository says otherwise for itself. A
+     * connection that has it off decides for all of its repositories.
      */
     public static function mode(Repository $repository): ?string
+    {
+        $mode = self::connectionMode($repository);
+
+        return match (true) {
+            $mode === null, $repository->security_updates === self::OFF => null,
+            in_array($repository->security_updates, [self::CHECK, self::FIX], true) => $repository->security_updates,
+            default => $mode,
+        };
+    }
+
+    /**
+     * What the repository's connection is set to, whatever the repository says for itself.
+     */
+    public static function connectionMode(Repository $repository): ?string
     {
         $mode = $repository->integration?->setting(self::SETTING);
 
         return in_array($mode, [self::CHECK, self::FIX], true) ? $mode : null;
+    }
+
+    /**
+     * The field a repository says it with for itself, where its connection has
+     * the lock files audited.
+     */
+    public static function repositoryField(): Select
+    {
+        return Select::make(self::SETTING)
+            ->label(__('Security advisories on Composer packages'))
+            ->options([self::OFF => __('Off'), self::CHECK => __('Check, and list what is affected'), self::FIX => __('Check, and open a pull request with the updates')])
+            ->placeholder(fn (?Repository $record): string => $record !== null && self::connectionMode($record) === self::FIX
+                ? __('As the connection: check, and open a pull request with the updates')
+                : __('As the connection: check, and list what is affected'))
+            ->visible(fn (?Repository $record, string $operation): bool => $operation === 'edit' && $record !== null && self::connectionMode($record) !== null)
+            ->helperText(__('What this repository has done, where that is not what its connection has done for all of its repositories. Without the pull request, an admin can still ask for one on the repository\'s page.'));
     }
 
     /**

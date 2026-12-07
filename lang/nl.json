@@ -1317,5 +1317,12 @@
     "notification channel": "meldingskanaal",
     "notification channels": "meldingskanalen",
     "The overview was not taken": "Het overzicht is niet aangenomen",
-    "The service did not answer. Try again in a moment.": "De dienst gaf geen antwoord. Probeer het zo nog eens."
+    "The service did not answer. Try again in a moment.": "De dienst gaf geen antwoord. Probeer het zo nog eens.",
+    "As the connection: check, and open a pull request with the updates": "Zoals de koppeling: controleren, en een pull request met de updates openen",
+    "As the connection: check, and list what is affected": "Zoals de koppeling: controleren, en tonen wat geraakt is",
+    "What this repository has done, where that is not what its connection has done for all of its repositories. Without the pull request, an admin can still ask for one on the repository's page.": "Wat er voor deze repository gebeurt, waar dat afwijkt van wat de koppeling voor al haar repositories doet. Zonder de pull request kan een beheerder er op de pagina van de repository alsnog om vragen.",
+    "Create pull request": "Pull request maken",
+    "Create a pull request with the security updates?": "Een pull request met de security-updates maken?",
+    "The lock file on the main branch is checked for advisories again first. Composer then moves only the affected packages to a version without an advisory, and one pull request holds the result.": "De lock file op de main branch wordt eerst opnieuw op advisories gecontroleerd. Composer zet daarna alleen de geraakte packages op een versie zonder advisory, en één pull request bevat het resultaat.",
+    "Open pull request #:number": "Open pull request #:number"
 }
