@@ -63,8 +63,8 @@ it('counts the period\'s reviews, how they ended and what they cost against the 
         ->and(($this->figure)($overview, 'Changes requested'))->toMatchArray(['value' => '33%', 'note' => '1 of 3 finished'])
         ->and(($this->figure)($overview, 'Median duration'))->toMatchArray(['value' => '02:00', 'note' => 'p90 05:00'])
         ->and(($this->figure)($overview, 'Did not finish'))->toMatchArray(['value' => '1', 'note' => '25% of runs', 'tone' => 'danger'])
-        // The month's runs, also those before the period: 2.5, 1, 0.5, 1 and 1 dollar.
-        ->and(($this->figure)($overview, 'Cost this month'))->toMatchArray(['value' => '$6.00', 'note' => '60% of $10 budget', 'bar' => 60, 'tone' => 'neutral']);
+        // The period's runs cost 2.5, 1 and 0.5 dollar; the budget is held against the month, with the runs before the period.
+        ->and(($this->figure)($overview, 'Cost'))->toMatchArray(['value' => '$4.00', 'note' => '$6.00 this month, 60% of $10 budget', 'bar' => 60, 'tone' => 'neutral']);
 
     $today = collect($overview['days']['bars'])->firstWhere('date', '2026-11-17');
 
@@ -139,8 +139,10 @@ it('shows the overview and the views of the list to a tenant\'s user', function 
         ->assertOk()
         ->assertSee('Acme · last 30 days')
         ->assertSee('1 review did not finish')
-        ->set('days', 7)
+        ->callAction('period7')
         ->assertSee('Acme · last 7 days')
+        ->assertActionHasColor('period7', 'primary')
+        ->assertActionHasColor('period30', 'gray')
         // Not one of the three periods: typed into the address.
         ->set('days', 5000)
         ->assertSee('Acme · last 30 days');
@@ -177,7 +179,7 @@ it('shows an administrator every tenant with its cost and what blocks it', funct
     $platform = app(PlatformOverview::class)->for(now()->subDays(7));
     $rows = collect($platform['tenants'])->keyBy(fn (array $row): string => $row['tenant']->slug);
 
-    expect($rows['acme'])->toMatchArray(['reviews' => 2, 'spent' => 9.0, 'budget' => 10.0, 'percent' => 90, 'health' => ['label' => 'Near budget', 'tone' => 'failed'], 'connections' => 'Bitbucket Cloud'])
+    expect($rows['acme'])->toMatchArray(['reviews' => 2, 'money' => '$9.00', 'month' => '$9.00 of $10 this month', 'spent' => 9.0, 'budget' => 10.0, 'percent' => 90, 'health' => ['label' => 'Near budget', 'tone' => 'failed'], 'connections' => 'Bitbucket Cloud'])
         ->and($rows['newcomer']['health'])->toBe(['label' => 'Not set up', 'tone' => 'neutral'])
         ->and($rows['blocked']['health'])->toBe(['label' => '1 repo blocked', 'tone' => 'changes'])
         ->and(collect($platform['figures'])->pluck('value', 'label')->all())->toBe([
@@ -189,7 +191,13 @@ it('shows an administrator every tenant with its cost and what blocks it', funct
 
     livewire(Platform::class)
         ->assertOk()
+        ->assertSee('All tenants · last 30 days')
+        ->assertActionHasColor('period30', 'primary')
+        // The button pressed is the one that lights up.
+        ->callAction('period7')
         ->assertSee('All tenants · last 7 days')
+        ->assertActionHasColor('period7', 'primary')
+        ->assertActionHasColor('period30', 'gray')
         ->assertSee('Near budget')
         ->assertSee('/app/newcomer')
         ->assertSee('No measurements yet');

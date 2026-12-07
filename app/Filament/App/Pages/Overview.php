@@ -54,8 +54,8 @@ class Overview extends Dashboard
     {
         $periods = array_map(fn (int $days): Action => Action::make("period{$days}")
             ->label("{$days}d")
-            ->color($this->period() === $days ? 'primary' : 'gray')
-            ->outlined($this->period() !== $days)
+            ->color(fn (): string => $this->period() === $days ? 'primary' : 'gray')
+            ->outlined(fn (): bool => $this->period() !== $days)
             ->action(fn () => $this->days = $days), self::PERIODS);
 
         return [

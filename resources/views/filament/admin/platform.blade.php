@@ -35,7 +35,7 @@
                             <th scope="col" class="rc-num">Repos</th>
                             <th scope="col" class="rc-num">Reviews</th>
                             <th scope="col" class="rc-num">Accepted</th>
-                            <th scope="col">Cost this month</th>
+                            <th scope="col">Cost</th>
                             <th scope="col">Health</th>
                             <th scope="col" aria-label="Actions"></th>
                         </tr>
@@ -59,9 +59,12 @@
                                 <td>
                                     <div class="rc-budget">
                                         <span>{{ $row['money'] }}</span>
+                                        @if ($row['month'] !== null)
+                                            <span class="rc-muted">{{ $row['month'] }}</span>
+                                        @endif
                                         @if ($row['percent'] !== null)
                                             <div class="rc-bar"><div class="rc-bar-fill {{ $row['percent'] >= \App\Services\PlatformOverview::NEAR_BUDGET_PERCENT ? 'rc-fill-danger' : 'rc-fill-primary' }}" style="width: {{ min(100, $row['percent']) }}%"></div></div>
-                                        @else
+                                        @elseif ($row['month'] === null)
                                             <span class="rc-muted">No budget set</span>
                                         @endif
                                     </div>

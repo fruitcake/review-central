@@ -43,6 +43,7 @@ class PlatformOverview
             ->get()
             ->map(function (Tenant $tenant) use ($runs, $monthly, $rated): array {
                 $own = $runs->where('tenant_id', $tenant->getKey());
+                $cost = $this->currency->convert((float) $own->sum(fn (ReviewRun $run): float => (float) $run->cost), $tenant);
                 // In the tenant's currency, as its budget is.
                 $spent = $this->currency->convert((float) ($monthly[$tenant->getKey()] ?? 0), $tenant);
                 $budget = $tenant->monthly_budget === null ? null : (float) $tenant->monthly_budget;
@@ -57,7 +58,8 @@ class PlatformOverview
                     'accepted' => $verdicts['rated'] === 0 ? '—' : round($verdicts['accepted'] / $verdicts['rated'] * 100).'%',
                     'spent' => $spent,
                     'budget' => $budget,
-                    'money' => Currency::showOwn($spent, $tenant).($budget === null ? '' : ' of '.Currency::showOwn($budget, $tenant, 0)),
+                    'money' => Currency::showOwn($cost, $tenant),
+                    'month' => $budget === null ? null : Currency::showOwn($spent, $tenant).' of '.Currency::showOwn($budget, $tenant, 0).' this month',
                     'percent' => $percent,
                     'health' => match (true) {
                         $tenant->repositories_count === 0 => ['label' => 'Not set up', 'tone' => 'neutral'],

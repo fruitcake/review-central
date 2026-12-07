@@ -31,7 +31,7 @@ class Platform extends Dashboard
     protected string $view = 'filament.admin.platform';
 
     #[Url]
-    public int $days = 7;
+    public int $days = 30;
 
     public function getSubheading(): string|Htmlable|null
     {
@@ -45,8 +45,8 @@ class Platform extends Dashboard
         foreach (self::PERIODS as $days => $label) {
             $periods[] = Action::make("period{$days}")
                 ->label($label)
-                ->color($this->period() === $days ? 'primary' : 'gray')
-                ->outlined($this->period() !== $days)
+                ->color(fn (): string => $this->period() === $days ? 'primary' : 'gray')
+                ->outlined(fn (): bool => $this->period() !== $days)
                 ->action(fn () => $this->days = $days);
         }
 
@@ -85,7 +85,7 @@ class Platform extends Dashboard
 
     protected function period(): int
     {
-        return isset(self::PERIODS[$this->days]) ? $this->days : 7;
+        return isset(self::PERIODS[$this->days]) ? $this->days : 30;
     }
 
     /**

@@ -39,7 +39,8 @@ class TenantOverview
     public function for(Tenant $tenant, int $days): array
     {
         $since = now()->subDays($days);
-        $runs = $this->runs($tenant, $since, now());
+        // What the page counts, without the large columns a review also keeps, such as its context.
+        $runs = $this->runs($tenant, $since, now(), ['id', 'tenant_id', 'repository_id', 'pull_request_id', 'status', 'result', 'custom', 'findings', 'cost', 'sandbox_cost', 'started_at', 'duration_seconds', 'dismissed_at']);
         $previous = $this->runs($tenant, $since->subDays($days), $since, ['id'])->count();
         $repositories = $tenant->repositories()->with('integration')->withCount('openPullRequests')->orderBy('slug')->get();
         $verdicts = $this->feedback->forRuns($runs);
@@ -174,10 +175,11 @@ class TenantOverview
         $durations = $finished->pluck('duration_seconds')->filter()->sort()->values();
         $failed = $runs->whereIn('status', [ReviewRun::STATUS_FAILED, ReviewRun::STATUS_TIMEOUT])->count();
         $acceptance = $this->acceptance($verdicts);
-        // The budget is in the tenant's currency, so the month is compared in it too.
-        $month = $this->currency->convert((float) $tenant->reviewRuns()->where('started_at', '>=', now()->startOfMonth())->sum('cost'), $tenant);
+        $cost = $this->currency->convert((float) $runs->sum(fn (ReviewRun $run): float => (float) $run->cost), $tenant);
         // What the sandboxes cost on top of the AI providers, where a review ran in one that is paid for.
-        $sandboxes = $this->currency->convert((float) $tenant->reviewRuns()->where('started_at', '>=', now()->startOfMonth())->sum('sandbox_cost'), $tenant);
+        $sandboxes = $this->currency->convert((float) $runs->sum(fn (ReviewRun $run): float => (float) $run->sandbox_cost), $tenant);
+        // The budget is per calendar month and in the tenant's currency, so the month is compared in it.
+        $month = $this->currency->convert((float) $tenant->reviewRuns()->where('started_at', '>=', now()->startOfMonth())->sum('cost'), $tenant);
         $budget = $tenant->monthly_budget === null ? null : (float) $tenant->monthly_budget;
         $spent = $budget !== null && $budget > 0 ? (int) round($month / $budget * 100) : null;
 
@@ -202,8 +204,8 @@ class TenantOverview
                 'note' => $durations->isEmpty() ? __('No finished reviews yet') : 'p90 '.RunPresenter::duration((int) $durations[(int) ceil($durations->count() * 0.9) - 1]),
             ],
             [
-                'label' => __('Cost this month'), 'value' => Currency::showOwn($month, $tenant), 'tone' => $spent !== null && $spent > 85 ? 'danger' : 'neutral',
-                'note' => ($spent === null ? __('No budget set') : __(':percent% of :budget budget', ['percent' => $spent, 'budget' => Currency::showOwn($budget, $tenant, 0)]))
+                'label' => __('Cost'), 'value' => Currency::showOwn($cost, $tenant), 'tone' => $spent !== null && $spent > 85 ? 'danger' : 'neutral',
+                'note' => ($spent === null ? __('No budget set') : __(':cost this month, :percent% of :budget budget', ['cost' => Currency::showOwn($month, $tenant), 'percent' => $spent, 'budget' => Currency::showOwn($budget, $tenant, 0)]))
                     .($sandboxes > 0 ? ' · '.__('sandboxes :cost', ['cost' => Currency::showOwn($sandboxes, $tenant)]) : ''),
                 'bar' => $spent === null ? null : min(100, $spent),
             ],
