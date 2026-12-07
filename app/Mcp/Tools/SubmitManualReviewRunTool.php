@@ -13,9 +13,9 @@ use Laravel\Mcp\ResponseFactory;
 use Laravel\Mcp\Server\Attributes\Description;
 
 #[Description(<<<'TXT'
-    Sends the report of a review by hand that `start-manual-review` opened, and Review Central files it as the pull request's review: posted on it, with the summary, a comment per finding, and an approval or a request for changes, unless the repository's connection keeps its reviews in Review Central. Only the person who opened the run may send it, for the commit it was opened for, while the tenant still lets them.
+    Sends the report of a review by hand that `start-manual-review` started, and Review Central files it as the pull request's review: posted on it, with the summary, a comment per finding, and an approval or a request for changes, unless the repository's connection keeps its reviews in Review Central. Also after the hour the pull request said it was started for. Refused when the pull request moved on to another commit, another review of it is running, or the run was stopped or sent already.
 
-    `report` is the review as `report_schema` describes it; one that is not is refused, and the run stays yours to send again. `seconds` is how long the review took, when you know it. No cost is recorded: the review ran on the reviewer's own account, not the team's budget. With `abandon` and a reason instead of a report, the run is given up and the pull request is free for the next review at once.
+    `report` is the review as `report_schema` describes it; one that is not is refused, and can be sent again. `seconds` is how long the review took, when you know it. No cost is recorded: the review ran on the reviewer's own account, not the team's budget.
     TXT)]
 class SubmitManualReviewRunTool extends ReviewTool
 {
@@ -28,25 +28,15 @@ class SubmitManualReviewRunTool extends ReviewTool
             'tenant' => ['nullable', 'string', 'max:255'],
             'connection' => ['nullable', 'integer', 'min:1'],
             'run' => ['required', 'string', 'max:64'],
-            'commit' => ['required_without:abandon', 'nullable', 'string', 'max:64'],
-            'report' => ['required_without:abandon', 'nullable', 'array'],
-            'seconds' => ['nullable', 'integer', 'min:0', 'max:'.ManualReviews::HOLD_SECONDS * 24],
-            'abandon' => ['nullable', 'string', 'max:2000'],
+            'commit' => ['required', 'string', 'max:64'],
+            'report' => ['required', 'array'],
+            'seconds' => ['nullable', 'integer', 'min:0', 'max:86400'],
         ]);
 
         return $this->answer(function () use ($request, $reviews, $validated): array {
-            $user = $this->user($request);
-            $repository = $this->repository($request);
-
-            if (filled($validated['abandon'] ?? null)) {
-                $reviews->abandon($user, $repository, $validated['run'], $validated['abandon']);
-
-                return ['abandoned' => true, 'run' => $validated['run']];
-            }
-
             $filed = $reviews->submit(
-                $user,
-                $repository,
+                $this->user($request),
+                $this->repository($request),
                 $validated['run'],
                 $validated['commit'],
                 $validated['report'],
@@ -58,7 +48,7 @@ class SubmitManualReviewRunTool extends ReviewTool
                 'run' => $validated['run'],
                 'next' => $filed['filed']
                     ? 'Read it back with `pull-request-feedback`.'
-                    : 'Nothing was posted: the report was no report that can be published, or the review was stopped. `review-run` with this run shows its log.',
+                    : 'Nothing was posted: the report was no report that can be published. `review-run` with this run shows its log.',
             ];
         });
     }
@@ -71,10 +61,9 @@ class SubmitManualReviewRunTool extends ReviewTool
         return [
             ...$this->repositorySchema($schema),
             'run' => $schema->string()->description('The run\'s id, as `start-manual-review` returned it.')->required(),
-            'commit' => $schema->string()->description('The commit you reviewed: the one `start-manual-review` returned.'),
-            'report' => $schema->object()->description('The review: one object matching `report_schema` from `start-manual-review`.'),
+            'commit' => $schema->string()->description('The commit you reviewed: the one `start-manual-review` returned.')->required(),
+            'report' => $schema->object()->description('The review: one object matching `report_schema` from `start-manual-review`.')->required(),
             'seconds' => $schema->integer()->description('How long the review took, in seconds; at most a day.'),
-            'abandon' => $schema->string()->description('Instead of a report: why the review is given up.'),
         ];
     }
 }

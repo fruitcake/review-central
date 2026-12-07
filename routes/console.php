@@ -24,5 +24,5 @@ Schedule::command('horizon:snapshot')->everyFiveMinutes();
 // What the installation is doing, for the admin panel's capacity figures.
 Schedule::command('review:sample-capacity')->everyMinute();
 // The reviews no machine of the local runner took, or stopped answering on, and
-// the reviews by hand nobody sent back.
+// the reviews by hand that were not sent back.
 Schedule::command('review:hand-on-local')->everyMinute()->withoutOverlapping();

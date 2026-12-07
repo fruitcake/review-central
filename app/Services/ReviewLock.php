@@ -64,25 +64,6 @@ class ReviewLock
     }
 
     /**
-     * Keeps the lock for the run that holds it for longer than the usual TTL: for
-     * a review that may take longer, such as one done by hand.
-     *
-     * @return bool whether the run held it
-     */
-    public static function extend(Repository $repository, string $branch, string $holder, int $seconds): bool
-    {
-        $key = self::key($repository, $branch);
-
-        if (Cache::get($key) !== $holder) {
-            return false;
-        }
-
-        Cache::put($key, $holder, max($seconds, self::TTL_SECONDS));
-
-        return true;
-    }
-
-    /**
      * Releases the lock, but only for the run that holds it: a run that was turned
      * away must not free the lock of the run that turned it away.
      */

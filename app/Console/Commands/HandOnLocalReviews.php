@@ -12,7 +12,7 @@ class HandOnLocalReviews extends Command
 {
     protected $signature = 'review:hand-on-local';
 
-    protected $description = 'Hand the reviews no local runner took in time, or stopped answering on, to the fallback runner, and end the reviews by hand nobody sent back';
+    protected $description = 'Hand the reviews no local runner took in time, or stopped answering on, to the fallback runner, and say which reviews by hand were not sent back';
 
     /**
      * A machine of someone's own is not always there: a laptop is closed, or goes
@@ -28,11 +28,10 @@ class HandOnLocalReviews extends Command
             $this->info("Handed {$handed} review(s) on to another runner.");
         }
 
-        // A review by hand whose hold ran out: what waited for its lock starts now.
-        $ended = $manual->sweep();
+        $expired = $manual->expire();
 
-        if ($ended > 0) {
-            $this->info("Ended {$ended} review(s) by hand that nobody sent back.");
+        if ($expired > 0) {
+            $this->info("{$expired} review(s) by hand were not sent back within the hour.");
         }
 
         return self::SUCCESS;

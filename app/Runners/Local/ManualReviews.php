@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace App\Runners\Local;
 
-use App\Enums\BuildState;
 use App\Enums\ManualReviewAccess;
 use App\Enums\ReviewProvider;
 use App\Exceptions\ActionRefused;
@@ -21,10 +20,8 @@ use App\Runners\RunConclusion;
 use App\Services\PersonalConnections;
 use App\Services\PullRequestFeedback;
 use App\Services\RepositoryAccess;
+use App\Services\ReviewContext;
 use App\Services\ReviewInstructions;
-use App\Services\ReviewLock;
-use App\Services\ReviewStops;
-use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Str;
@@ -33,13 +30,17 @@ use Throwable;
 
 /**
  * A review someone of the tenant does by hand, in their own coding agent and
- * checkout, without a sandbox: this server opens it as it opens any review,
- * deciding, gathering and locking, hands over what the reviewer reads, and files
- * the report that comes back, read as data, as the review of the pull request.
+ * checkout, without a sandbox.
+ *
+ * Starting it holds nothing: it gathers what the review reads, as any review
+ * does, and says on the pull request that a review by hand started. That says
+ * so for an hour; a report that comes back later is filed all the same. Sending
+ * the report opens the review, files it and ends it in one go, as a machine's
+ * review would.
  *
  * As with a machine of the team's own, the team trusts what comes back: who may
- * open one is the tenant's choice, its admins unless it chose more, and the run's
- * log names who did.
+ * is the tenant's choice, its admins unless it chose more, and the run's log
+ * names who started it and who sent it.
  */
 class ManualReviews
 {
@@ -48,19 +49,10 @@ class ManualReviews
     public const RUNNER = 'manual';
 
     /**
-     * Seconds the review is held for the person who opened it: the review lock,
-     * the run and the holder all expire together. Nobody says they are still at
-     * it, so a review that is never sent back frees the pull request after this.
+     * Minutes the pull request says a review by hand started before it says the
+     * review was not sent back: a report sent after that is still filed.
      */
-    public const HOLD_SECONDS = 3600;
-
-    public const REVIEWING = 'Reviewing by hand';
-
-    /**
-     * The host a person signed in at for a repository's connection: who they are
-     * there, whichever way the connection itself reaches the host.
-     */
-    protected const IDENTITY_HOSTS = ['bitbucket' => PersonalConnections::BITBUCKET, 'github' => PersonalConnections::GITHUB, 'github-app' => PersonalConnections::GITHUB];
+    public const EXPIRES_MINUTES = 60;
 
     /**
      * The parts of the review that only run in the review server's sandbox, off
@@ -68,25 +60,36 @@ class ManualReviews
      */
     public const MODULES = ['ocr' => false, 'scan' => false, 'floor_guard' => false, 'reach' => false, 'code_index' => false, 'extra_passes' => false, 'verify' => false];
 
+    /**
+     * The host a person signed in at for a repository's connection: who they are
+     * there, whichever way the connection itself reaches the host.
+     */
+    protected const IDENTITY_HOSTS = ['bitbucket' => PersonalConnections::BITBUCKET, 'github' => PersonalConnections::GITHUB, 'github-app' => PersonalConnections::GITHUB];
+
+    /** What the pull request says once a review by hand expired. */
+    protected const NOT_SENT_BACK = 'The review by hand was not sent back';
+
     public function __construct(
         protected Precheck $precheck,
         protected Report $report,
         protected QueuedRuns $queued,
         protected RunConclusion $conclusion,
-        protected ReviewStops $stops,
         protected RunLog $log,
         protected RepositoryAccess $access,
         protected PersonalConnections $personal,
     ) {}
 
+    /**
+     * Seconds the filing of a report may take.
+     */
     public function lifetime(Repository $repository): int
     {
-        return self::HOLD_SECONDS;
+        return 600;
     }
 
     /**
-     * Opens the review of the pull request's head for the user, and hands them
-     * what the reviewer reads.
+     * Gathers what the reviewer reads for the pull request's head, and says on
+     * the pull request that a review by hand started.
      *
      * @return array<string, mixed>
      *
@@ -96,64 +99,14 @@ class ManualReviews
     {
         $this->mustBeAllowed($user, $repository);
 
-        $resolved = app(PullRequestFeedback::class)->resolve($repository, $pullRequestId, $branch);
-        $branch = $resolved['branch'];
-        // Only a number someone named is held to: a branch alone is the host's open
-        // pull request from it, whatever an older record here says.
-        $wanted = $pullRequestId;
-
-        if (! is_string($branch) || $branch === '') {
-            throw new ActionRefused('Name the pull request by its number or its branch.');
-        }
-
-        $build = $this->nextBuild($repository);
-        $this->markRunning($repository, $build);
-
-        $commit = $this->queued->announce($repository, $branch, null, $build, self::REVIEWING, self::RUNNER);
-
-        if ($commit === null) {
-            $this->markEnded($repository, $build);
-
-            throw new ActionRefused("The review of {$branch} could not be put on record: the host did not answer, or has no open pull request for it.");
-        }
-
+        ['id' => $id, 'branch' => $branch, 'commit' => $commit] = $this->head($repository, $pullRequestId, $branch);
         $directory = $this->directory();
-        $log = $this->log->writer((int) $repository->getKey(), $build);
-        $needed = false;
-        $handed = false;
 
         try {
-            $recorded = ReviewRun::query()->where('repository_id', $repository->getKey())->where('build_number', $build)->value('pull_request_id');
+            $outcome = $this->precheck->run($repository, $branch, $commit, 0, $directory, null, null, self::RUNNER, [ReviewProvider::ClaudeCode->value], self::MODULES, opens: false);
 
-            if ($wanted !== null && $wanted !== (int) $recorded) {
-                $this->queued->close($repository, $build, ReviewRun::STATUS_SKIPPED, 'Not reviewed');
-
-                throw new ActionRefused("The open pull request from {$branch} is #{$recorded}, not #{$wanted}: nothing was opened.");
-            }
-
-            $log?->note("Opened by hand by {$user->name}, to review in their own setup without a sandbox.");
-            $log?->note('── precheck ──');
-
-            $outcome = $this->precheck->run($repository, $branch, $commit, $build, $directory, null, $log, self::RUNNER, [ReviewProvider::ClaudeCode->value], self::MODULES);
-            $needed = $outcome['REVIEW_NEEDED'] === 'true';
-
-            if (! $needed) {
-                $this->queued->close($repository, $build, ReviewRun::STATUS_SKIPPED, 'Nothing to review');
-
-                throw new ActionRefused('There is nothing to review now: the head was reviewed already and nobody commented since, the pull request is a draft, or another review of it is running. The run\'s log says which.');
-            }
-
-            // Opened for the pull request as the host has it now, which a second one
-            // from the branch could have changed since it was put on record.
-            if ((int) $outcome['REVIEW_PR_ID'] !== (int) ($wanted ?? $recorded)) {
-                throw new ActionRefused("The review was opened for #{$outcome['REVIEW_PR_ID']}, not #".($wanted ?? $recorded).', which is no longer the open pull request from its branch alone: nothing was handed over.');
-            }
-
-            // Stopped while it was being opened: it stays stopped.
-            if (($by = $this->stops->requested($repository, $build)) !== null) {
-                $this->stops->stopped($repository, $build, $by);
-
-                throw new ActionRefused("{$by} stopped this review while it was being opened.");
+            if ($outcome['REVIEW_NEEDED'] !== 'true') {
+                throw new ActionRefused("There is nothing to review on #{$id} now: its head was reviewed already and nobody commented since, it is a draft, or its reviews have cost its budget.");
             }
 
             $files = [];
@@ -161,71 +114,47 @@ class ManualReviews
             foreach ((new Finder)->files()->ignoreDotFiles(false)->in($directory) as $file) {
                 $files[$file->getRelativePathname()] = $file->getContents();
             }
-
-            $context = json_decode($files['review-context.json'] ?? '', true);
-            $context = is_array($context) ? $context : [];
-            [$files, $context] = $this->withInstructions($files, $context);
-
-            $run = ReviewRun::query()
-                ->where('repository_id', $repository->getKey())
-                ->where('commit', $commit)
-                ->where('build_number', $build)
-                ->firstOrFail();
-
-            // Everything that can fail first: once the hold is given, the review is the
-            // person's, and nothing of it may be left half handed over.
-            $skill = $files['.review-instructions/skill.md'] ?? File::get(resource_path('review/skill/SKILL.md'));
-            unset($files['.review-instructions/skill.md']);
-            $destination = $outcome['REVIEW_DESTINATION_BRANCH'];
-            $posted = $repository->sourceControl()->publishes()
-                ? 'Review Central posts it on the pull request as its review.'
-                : 'This repository\'s connection keeps its reviews in Review Central: the review is recorded there, and nothing is posted on the pull request.';
-            $until = now()->addSeconds(self::HOLD_SECONDS);
-
-            $handover = [
-                'run' => $run->uuid,
-                'repository' => $repository->fullName(),
-                'pull_request_id' => (int) $outcome['REVIEW_PR_ID'],
-                'branch' => $branch,
-                'commit' => $commit,
-                'destination_branch' => $destination,
-                'held_until' => $until->toIso8601String(),
-                'steps' => [
-                    "Check out {$commit} in a clean worktree of the repository, and fetch origin/{$destination}.",
-                    'Make a new, empty directory outside that worktree, such as one from `mktemp -d`, and write each of `files` under its name there. Never into the worktree: a pull request can commit a link under those names that points elsewhere.',
-                    'Review from the worktree as `prompt` says, reading those files from that directory, and write the report as one JSON object that matches `report_schema`.',
-                    "Send it with `submit-manual-review-run`, with this `run` and `commit`. {$posted}",
-                    'Cannot finish? Call `submit-manual-review-run` with `abandon` and the reason, so the pull request is not held until '.$until->format('H:i').'.',
-                ],
-                'prompt' => $this->prompt($skill, $context, isset($files['review-ticket.md']), $commit, $destination),
-                'report_schema' => self::schema(),
-                'files' => $files,
-            ];
-
-            // The hold, the run and the lock end together, counted from now.
-            $this->markRunning($repository, $build);
-            ReviewLock::extend($repository, $branch, (string) $build, self::HOLD_SECONDS + 300);
-            Cache::put(self::holderKey($run), $user->getKey(), self::HOLD_SECONDS);
-            $this->conclusion->show($repository, $commit, $build, BuildState::InProgress, self::REVIEWING);
-            $log?->note('── review ──');
-            $handed = true;
-
-            return $handover;
-        } catch (ActionRefused $exception) {
-            throw $exception;
-        } catch (Throwable $exception) {
-            report($exception);
-            $log?->note('The review could not start: '.$exception->getMessage());
-            $this->queued->close($repository, $build, ReviewRun::STATUS_FAILED, 'The review could not start');
-
-            throw new ActionRefused('The review could not start, and nothing is held: '.$exception->getMessage());
         } finally {
             File::deleteDirectory($directory);
-
-            if (! $handed) {
-                $this->end($repository, $branch, $commit, $build, reviewing: $needed);
-            }
         }
+
+        $context = json_decode($files['review-context.json'] ?? '', true);
+        $context = is_array($context) ? $context : [];
+        [$files, $context] = $this->withInstructions($files, $context);
+        $skill = $files['.review-instructions/skill.md'] ?? File::get(resource_path('review/skill/SKILL.md'));
+        unset($files['.review-instructions/skill.md']);
+        $destination = $outcome['REVIEW_DESTINATION_BRANCH'];
+
+        $build = $this->nextBuild($repository);
+
+        if ($this->queued->announce($repository, $branch, $commit, $build, "Review by hand started by {$user->name}", self::RUNNER) === null) {
+            throw new ActionRefused("The review of #{$id} could not be put on record: the host did not answer.");
+        }
+
+        $run = ReviewRun::query()->where('repository_id', $repository->getKey())->where('build_number', $build)->firstOrFail();
+        $this->log->writer((int) $repository->getKey(), $build)?->note("Started by hand by {$user->name}, to review in their own setup without a sandbox.");
+
+        $posted = $repository->sourceControl()->publishes()
+            ? 'Review Central posts it on the pull request as its review.'
+            : 'This repository\'s connection keeps its reviews in Review Central: the review is recorded there, and nothing is posted on the pull request.';
+
+        return [
+            'run' => $run->uuid,
+            'repository' => $repository->fullName(),
+            'pull_request_id' => $id,
+            'branch' => $branch,
+            'commit' => $commit,
+            'destination_branch' => $destination,
+            'steps' => [
+                "Check out {$commit} in a clean worktree of the repository, and fetch origin/{$destination}.",
+                'Make a new, empty directory outside that worktree, such as one from `mktemp -d`, and write each of `files` under its name there. Never into the worktree: a pull request can commit a link under those names that points elsewhere.',
+                'Review from the worktree as `prompt` says, reading those files from that directory, and write the report as one JSON object that matches `report_schema`.',
+                "Send it with `submit-manual-review-run`, with this `run` and `commit`. {$posted}",
+            ],
+            'prompt' => $this->prompt($skill, $context, isset($files['review-ticket.md']), $commit, $destination),
+            'report_schema' => self::schema(),
+            'files' => $files,
+        ];
     }
 
     /**
@@ -244,173 +173,167 @@ class ManualReviews
     }
 
     /**
-     * Files the report the user's reviewer wrote, as a container's report is
-     * filed: read as data, checked to be a report, and posted on the pull request.
+     * Files the report a reviewer wrote by hand: the review is opened as any is,
+     * the report read as data, checked to be one, filed as the pull request's
+     * review, and the review ended, all in this one call.
      *
      * @param  array<string, mixed>  $report  ai-review.json
      * @return array{filed: bool}
      *
-     * @throws ActionRefused when the review is not this user's to send, is of another commit, or is no report
+     * @throws ActionRefused when the user may not, the run is not one to send, the pull request moved on, or it is no report
      */
     public function submit(User $user, Repository $repository, string $uuid, string $commit, array $report, ?int $seconds = null): array
     {
         $this->mustBeReport($report);
+        $this->mustBeAllowed($user, $repository);
 
-        return $this->claimed($user, $repository, $uuid, function (ReviewRun $run) use ($user, $repository, $commit, $report, $seconds): array {
-            // Who may is asked again: the tenant can have narrowed it since.
-            $this->mustBeAllowed($user, $repository);
+        $run = $this->access->run($user, $uuid);
 
-            if (! hash_equals($run->commit, $commit)) {
-                throw new ActionRefused("This review is of {$run->commit}; a report on {$commit} is not filed. Review that commit, or abandon this run and start again.");
-            }
-
-            $build = (int) $run->build_number;
-
-            // Stopped before the stop could end it: nothing of it is filed.
-            if (($by = $this->stops->requested($repository, $build)) !== null) {
-                $this->stops->stopped($repository, $build, $by);
-                Cache::forget(self::holderKey($run));
-                $this->end($repository, $run->branch, $run->commit, $build, reviewing: true);
-
-                throw new ActionRefused("{$by} stopped this review; the report is not filed.");
-            }
-
-            // This server's from here: filing may take longer than what is left of the hold.
-            $this->markRunning($repository, $build);
-            ReviewLock::extend($repository, $run->branch, (string) $build, self::HOLD_SECONDS);
-            $directory = $this->directory();
-            $filed = false;
-
-            try {
-                // Nothing of the cost: it was spent on the reviewer's own account, not the team's budget.
-                File::put("{$directory}/ai-review.json", (string) json_encode($report, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
-
-                $log = $this->log->writer((int) $repository->getKey(), $build);
-                $log?->note("Report sent by {$user->name}.");
-                $log?->note('── report ──');
-
-                $filed = $this->report->run($repository, $run->branch, $run->commit, $build, (int) $run->pull_request_id, $directory, null, $log);
-
-                // The server's clock counts from the start to the report, which holds
-                // the time before the reviewer began; what the reviewer measured is the review.
-                if ($seconds !== null) {
-                    ReviewRun::query()->whereKey($run->getKey())->update(['duration_seconds' => min($seconds, self::HOLD_SECONDS * 24)]);
-                }
-            } finally {
-                File::deleteDirectory($directory);
-                Cache::forget(self::holderKey($run));
-                $this->end($repository, $run->branch, $run->commit, $build, reviewing: true);
-            }
-
-            return ['filed' => $filed];
-        });
-    }
-
-    /**
-     * Gives the review up: the pull request is free for the next review at once.
-     * The holder may always, also once the tenant no longer lets them start one.
-     *
-     * @throws ActionRefused when the review is not this user's
-     */
-    public function abandon(User $user, Repository $repository, string $uuid, string $reason): void
-    {
-        $this->claimed($user, $repository, $uuid, function (ReviewRun $run) use ($user, $repository, $reason): void {
-            $this->log->writer((int) $repository->getKey(), (int) $run->build_number)?->note("{$user->name} gave the review up: ".Str::limit($reason, 500));
-            Cache::forget(self::holderKey($run));
-            $this->end($repository, $run->branch, $run->commit, (int) $run->build_number, reviewing: true);
-        });
-    }
-
-    /**
-     * Stops a review by hand someone pressed Stop on: nobody is asked whether it
-     * is still at it, so it ends at once, and a report sent after is refused.
-     */
-    public function stop(ReviewRun $run, string $by): void
-    {
-        Cache::lock(self::claimKey($run), 120)->block(15, function () use ($run, $by): void {
-            if ($run->refresh()->status !== ReviewRun::STATUS_RUNNING) {
-                return;
-            }
-
-            $this->stops->stopped($run->repository, (int) $run->build_number, $by);
-            Cache::forget(self::holderKey($run));
-            $this->end($run->repository, $run->branch, $run->commit, (int) $run->build_number, reviewing: true);
-        });
-    }
-
-    /**
-     * Ends the reviews by hand whose hold ran out without a report: the pull
-     * request is told, and what waited for the lock starts. Run every minute.
-     *
-     * @return int how many were ended
-     */
-    public function sweep(): int
-    {
-        $ended = 0;
-
-        $running = ReviewRun::query()->with('repository')
-            ->where('runner', self::RUNNER)
-            ->where('status', ReviewRun::STATUS_RUNNING)
-            ->get();
-
-        foreach ($running as $run) {
-            if ($this->isRunning($run->repository, (string) $run->build_number) === true) {
-                continue;
-            }
-
-            $ended += (int) Cache::lock(self::claimKey($run), 120)->get(function () use ($run): bool {
-                if ($run->refresh()->status !== ReviewRun::STATUS_RUNNING || $this->isRunning($run->repository, (string) $run->build_number) === true) {
-                    return false;
-                }
-
-                $this->log->writer((int) $run->repository_id, (int) $run->build_number)?->note('No report came within the hold; the review is given up.');
-                Cache::forget(self::holderKey($run));
-                // A lock that ran out first is taken back for a moment, so ending the
-                // run releases it and starts what waited, as a release in time would.
-                ReviewLock::acquire($run->repository, $run->branch, (string) $run->build_number);
-                $this->end($run->repository, $run->branch, $run->commit, (int) $run->build_number, reviewing: true);
-
-                return true;
-            });
+        if ($run->repository_id !== $repository->getKey() || $run->runner !== self::RUNNER) {
+            throw new ActionRefused('This is not a review by hand of '.$repository->fullName().'.');
         }
 
-        return $ended;
+        $sending = Cache::lock("review-manual-send:{$run->getKey()}", $this->lifetime($repository));
+
+        if (! $sending->get()) {
+            throw new ActionRefused('This review is being sent already.');
+        }
+
+        try {
+            return $this->file($user, $repository, $run->refresh(), $commit, $report, $seconds);
+        } finally {
+            $sending->release();
+        }
     }
 
     /**
-     * Runs a step that ends the review, one at a time per run, on the run as it is
-     * once it is this request's turn: a report and an abandon that come together
-     * cannot both go through.
+     * Says on the pull requests whose review by hand was not sent back within the
+     * hour that it was not: their runs stay, and are taken up again when a report
+     * still comes. Run every minute.
      *
-     * @template T
-     *
-     * @param  callable(ReviewRun): T  $step
-     * @return T
+     * @return int how many expired
+     */
+    public function expire(): int
+    {
+        $expired = ReviewRun::query()->with('repository')
+            ->where('runner', self::RUNNER)
+            ->where('status', ReviewRun::STATUS_QUEUED)
+            ->where('started_at', '<', now()->subMinutes(self::EXPIRES_MINUTES))
+            ->get();
+
+        foreach ($expired as $run) {
+            $this->queued->close($run->repository, (int) $run->build_number, ReviewRun::STATUS_TIMEOUT, self::NOT_SENT_BACK);
+        }
+
+        return $expired->count();
+    }
+
+    /**
+     * @param  array<string, mixed>  $report
+     * @return array{filed: bool}
      *
      * @throws ActionRefused
      */
-    protected function claimed(User $user, Repository $repository, string $uuid, callable $step): mixed
+    protected function file(User $user, Repository $repository, ReviewRun $run, string $commit, array $report, ?int $seconds): array
     {
-        $run = $this->access->run($user, $uuid);
+        // Waiting for its report, or expired before it came: anything else was
+        // sent already, or stopped.
+        if (! in_array($run->status, [ReviewRun::STATUS_QUEUED, ReviewRun::STATUS_TIMEOUT], true)) {
+            throw new ActionRefused("This review by hand is {$run->status}: nothing more is filed for it. Start a new one with `start-manual-review`.");
+        }
+
+        if (! ReviewContext::isSameCommit($run->commit, $commit)) {
+            throw new ActionRefused("This review is of {$run->commit}; a report on {$commit} is not filed.");
+        }
+
+        $head = $this->head($repository, (int) $run->pull_request_id, null);
+
+        if (! ReviewContext::isSameCommit($head['commit'], $run->commit)) {
+            throw new ActionRefused("#{$run->pull_request_id} moved on to {$head['commit']} since this review started, and a report on {$run->commit} is not filed. Start a new one with `start-manual-review`.");
+        }
+
+        $build = (int) $run->build_number;
+        $log = $this->log->writer((int) $repository->getKey(), $build);
+
+        // Expired before it came: waiting again, so opening it takes it up.
+        if ($run->status === ReviewRun::STATUS_TIMEOUT) {
+            $run->forceFill(['status' => ReviewRun::STATUS_QUEUED, 'finished_at' => null, 'summary' => null])->save();
+            $log?->note('The report came after the hour; the review is taken up again.');
+        }
+
+        $this->markRunning($repository, $build);
+        $directory = $this->directory();
+        $opened = false;
 
         try {
-            return Cache::lock(self::claimKey($run), 120)->block(15, function () use ($user, $repository, $run, $step): mixed {
-                $run->refresh();
+            $log?->note("Report sent by {$user->name}.");
+            $log?->note('── precheck ──');
 
-                if ($run->repository_id !== $repository->getKey()
-                    || $run->runner !== self::RUNNER
-                    || $run->status !== ReviewRun::STATUS_RUNNING
-                    || (int) Cache::get(self::holderKey($run)) !== (int) $user->getKey()
-                    || $this->isRunning($repository, (string) $run->build_number) !== true
-                    || ReviewLock::heldBy($repository, $run->branch) !== (string) $run->build_number) {
-                    throw new ActionRefused('This is not a review by hand you opened that is still running: it was sent, given up, stopped, or held for longer than '.(self::HOLD_SECONDS / 60).' minutes. Start a new one with `start-manual-review`.');
-                }
+            $outcome = $this->precheck->run($repository, $run->branch, $run->commit, $build, $directory, null, $log, self::RUNNER, [ReviewProvider::ClaudeCode->value], self::MODULES);
+            $opened = $outcome['REVIEW_NEEDED'] === 'true';
 
-                return $step($run);
-            });
-        } catch (LockTimeoutException) {
-            throw new ActionRefused('This review is being sent or given up already; look at it again in a moment.');
+            if (! $opened) {
+                $this->queued->close($repository, $build, ReviewRun::STATUS_SKIPPED, 'Not reviewed');
+
+                throw new ActionRefused('The report is not filed: another review of this pull request is running, or its head was reviewed meanwhile. The run\'s log says which.');
+            }
+
+            File::put("{$directory}/ai-review.json", (string) json_encode($report, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+            $log?->note('── report ──');
+
+            // Nothing of the cost: it was spent on the reviewer's own account, not the team's budget.
+            $filed = $this->report->run($repository, $run->branch, $run->commit, $build, (int) $run->pull_request_id, $directory, null, $log);
+
+            // The server's clock counts from the start to the report; what the reviewer measured is the review.
+            if ($seconds !== null) {
+                ReviewRun::query()->whereKey($run->getKey())->update(['duration_seconds' => min($seconds, 86400)]);
+            }
+
+            return ['filed' => $filed];
+        } catch (ActionRefused $exception) {
+            throw $exception;
+        } catch (Throwable $exception) {
+            report($exception);
+            $log?->note('The report could not be filed: '.$exception->getMessage());
+            $this->queued->close($repository, $build, ReviewRun::STATUS_FAILED, 'The review could not be filed');
+
+            throw new ActionRefused('The report could not be filed: '.$exception->getMessage());
+        } finally {
+            File::deleteDirectory($directory);
+
+            // Also when it failed halfway: the lock it may hold goes back.
+            $this->conclusion->conclude($repository, $run->branch, $run->commit, $build, reviewing: $opened);
+            $this->markEnded($repository, $build);
         }
+    }
+
+    /**
+     * The open pull request a number or a branch names, as the host has it now.
+     *
+     * @return array{id: int, branch: string, commit: string}
+     *
+     * @throws ActionRefused
+     */
+    protected function head(Repository $repository, ?int $pullRequestId, ?string $branch): array
+    {
+        $branch = app(PullRequestFeedback::class)->resolve($repository, $pullRequestId, $branch)['branch'];
+        $pullRequest = is_string($branch) && $branch !== '' ? $repository->sourceControl()->findOpenPullRequestByBranch($branch) : null;
+        $head = (string) ($pullRequest['source']['commit']['hash'] ?? '');
+
+        if ($pullRequest === null || $head === '') {
+            throw new ActionRefused('There is no open pull request '.($pullRequestId === null ? "from {$branch}" : "#{$pullRequestId}").' to review.');
+        }
+
+        // A branch can have two open pull requests; a number is held to.
+        if ($pullRequestId !== null && (int) $pullRequest['id'] !== $pullRequestId) {
+            throw new ActionRefused("The open pull request from {$branch} is #{$pullRequest['id']}, not #{$pullRequestId}.");
+        }
+
+        return [
+            'id' => (int) $pullRequest['id'],
+            'branch' => (string) $branch,
+            'commit' => $repository->sourceControl()->resolveCommit($head) ?? $head,
+        ];
     }
 
     /**
@@ -601,31 +524,11 @@ class ManualReviews
         ]));
     }
 
-    /**
-     * Ends the run as any run this server started ends: the lock goes back, a run
-     * that never reported is closed, and the pull request is told.
-     */
-    protected function end(Repository $repository, string $branch, string $commit, int $build, bool $reviewing): void
-    {
-        $this->conclusion->conclude($repository, $branch, $commit, $build, $reviewing);
-        $this->markEnded($repository, $build);
-    }
-
     protected function directory(): string
     {
         $directory = rtrim((string) config('review.container.work_directory'), '/').'/manual-'.Str::random(20);
         File::ensureDirectoryExists($directory, 0700);
 
         return $directory;
-    }
-
-    protected static function holderKey(ReviewRun $run): string
-    {
-        return "review-manual-holder:{$run->getKey()}";
-    }
-
-    protected static function claimKey(ReviewRun $run): string
-    {
-        return "review-manual-claim:{$run->getKey()}";
     }
 }

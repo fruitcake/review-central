@@ -13,11 +13,11 @@ use Laravel\Mcp\ResponseFactory;
 use Laravel\Mcp\Server\Attributes\Description;
 
 #[Description(<<<'TXT'
-    Opens the AI review of a pull request's head to be done by hand: by you, in the user's own checkout and with their own login, without a sandbox of the review server. Only for whom the tenant allows it (its admins, unless it lets who works on the repository or everyone in it), and only after the user asked for a review by hand: what you send back with `submit-manual-review-run` is filed as the pull request's review, and can approve it.
+    Starts the AI review of a pull request's head to be done by hand: by you, in the user's own checkout and with their own login, without a sandbox of the review server. Only for whom the tenant allows it (its admins, unless it lets who works on the repository or everyone in it), and only after the user asked for a review by hand: what you send back with `submit-manual-review-run` is filed as the pull request's review, and can approve it.
 
-    It decides and gathers as any review does, and holds the pull request for an hour, so no other review of it starts meanwhile. It returns the run's id, the commit to review, the `files` the review reads (the pull request, its comments and earlier findings, the ticket, the instructions), the `prompt` to review by and the `report_schema` the report matches. Refused when there is nothing to review now.
+    It decides and gathers as any review does, and says on the pull request that a review by hand started; it holds nothing, and says so for an hour. It returns the run's id, the commit to review, the `files` the review reads (the pull request, its comments and earlier findings, the ticket, the instructions), the `prompt` to review by and the `report_schema` the report matches. Refused when there is nothing to review now.
 
-    Follow its `steps`. When you cannot finish, give the run up with `submit-manual-review-run` and `abandon`.
+    Follow its `steps`.
     TXT)]
 class StartManualReviewTool extends ReviewTool
 {

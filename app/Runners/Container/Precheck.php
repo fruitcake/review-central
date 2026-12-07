@@ -53,11 +53,12 @@ class Precheck
      * @param  RunLogWriter|null  $log  where the run's page reads what was decided
      * @param  array<int, string>|null  $reviewers  the reviewers that can run where the review does not run on the tenant's keys: a machine of its own has its own login
      * @param  array<string, bool>|null  $modules  parts of the review turned on or off over the settings, for a review that cannot run them
+     * @param  bool  $opens  false only gathers what the review reads: no lock is taken and no run is recorded
      * @return array{REVIEW_NEEDED: string, REVIEW_REVIEWER: string, REVIEW_PR_ID: string, REVIEW_DESTINATION_BRANCH: string} what the steps after this one are handed
      *
      * @throws ReviewStepFailed when the review cannot start: no reviewer to run, or no context
      */
-    public function run(Repository $repository, string $branch, string $commit, int $build, string $directory, ?Trial $trial = null, ?RunLogWriter $log = null, string $runner = ContainerRunner::NAME, ?array $reviewers = null, ?array $modules = null): array
+    public function run(Repository $repository, string $branch, string $commit, int $build, string $directory, ?Trial $trial = null, ?RunLogWriter $log = null, string $runner = ContainerRunner::NAME, ?array $reviewers = null, ?array $modules = null, bool $opens = true): array
     {
         $say = fn (string $line) => $log?->note($line);
 
@@ -120,8 +121,8 @@ class Precheck
             'branch' => $branch,
             'commit' => $commit,
             // A trial holds no lock: it is not the review of the pull request.
-            'lock' => $trial === null ? (string) $build : null,
-            'build' => (string) $build,
+            'lock' => $trial === null && $opens ? (string) $build : null,
+            'build' => $opens ? (string) $build : null,
             'mode' => 'both',
             'fail_on' => $failOn,
             'model' => $model,
