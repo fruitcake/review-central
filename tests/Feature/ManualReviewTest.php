@@ -11,7 +11,9 @@ use App\Models\ReviewInstruction;
 use App\Models\ReviewRun;
 use App\Models\User;
 use App\Runners\Local\ManualReviews;
+use App\Services\PullRequestTracking;
 use App\Services\ReviewLock;
+use App\Services\ReviewRequest;
 use App\Services\ReviewStops;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Cache;
@@ -247,4 +249,45 @@ it('refuses a duration no review takes', function () {
     ($this->submit)($run->uuid, ['commit' => $this->sha, 'report' => ['result' => 'PASSED', 'summary' => 'Fine.', 'findings' => []], 'seconds' => 10_000_000_000])->assertHasErrors();
 
     expect($run->refresh()->status)->toBe(ReviewRun::STATUS_QUEUED);
+});
+
+it('takes the report only from who started the review', function () {
+    ($this->start)()->assertOk();
+    $run = ReviewRun::query()->sole();
+    $otherAdmin = User::factory()->create();
+    $this->repository->tenant->users()->attach($otherAdmin, ['role' => 'admin']);
+
+    ($this->submit)($run->uuid, ['commit' => $this->sha, 'report' => ['result' => 'PASSED', 'summary' => 'Fine.', 'findings' => []]], $otherAdmin)->assertHasErrors(['started by someone else']);
+
+    expect($run->refresh()->status)->toBe(ReviewRun::STATUS_QUEUED);
+});
+
+it('files no report once what decides the review changed since it was handed out', function () {
+    ($this->start)()->assertOk();
+    $run = ReviewRun::query()->sole();
+
+    ReviewInstruction::query()->where('key', 'method')->update(['body' => 'Review the export against the ticket.']);
+
+    ($this->submit)($run->uuid, ['commit' => $this->sha, 'report' => ['result' => 'PASSED', 'summary' => 'Fine.', 'findings' => []]])->assertHasErrors(['changed since this review started']);
+
+    expect($run->refresh()->status)->toBe(ReviewRun::STATUS_SKIPPED)
+        ->and(ReviewLock::heldBy($this->repository, 'feature/export'))->toBeNull();
+});
+
+it('does not count a review by hand that waits for its report as a review of the commit', function () {
+    ($this->start)()->assertOk();
+
+    $requests = new class(app(PullRequestTracking::class)) extends ReviewRequest
+    {
+        public function reviews(Repository $repository, string $commit): bool
+        {
+            return $this->isReviewing($repository, 570, $commit);
+        }
+    };
+
+    expect($requests->reviews($this->repository, $this->sha))->toBeFalse();
+
+    ReviewRun::query()->update(['status' => ReviewRun::STATUS_RUNNING]);
+
+    expect($requests->reviews($this->repository, $this->sha))->toBeTrue();
 });
