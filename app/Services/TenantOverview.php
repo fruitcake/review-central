@@ -175,9 +175,12 @@ class TenantOverview
         $durations = $finished->pluck('duration_seconds')->filter()->sort()->values();
         $failed = $runs->whereIn('status', [ReviewRun::STATUS_FAILED, ReviewRun::STATUS_TIMEOUT])->count();
         $acceptance = $this->acceptance($verdicts);
-        $cost = $this->currency->convert((float) $runs->sum(fn (ReviewRun $run): float => (float) $run->cost), $tenant);
+        // Every run of the period that was paid for, also one kept off the pull request or stopped.
+        $spent = $tenant->reviewRuns()->where('started_at', '>=', now()->subDays($days))->toBase()
+            ->selectRaw('sum(cost) as cost, sum(sandbox_cost) as sandboxes')->first();
+        $cost = $this->currency->convert((float) ($spent->cost ?? 0), $tenant);
         // What the sandboxes cost on top of the AI providers, where a review ran in one that is paid for.
-        $sandboxes = $this->currency->convert((float) $runs->sum(fn (ReviewRun $run): float => (float) $run->sandbox_cost), $tenant);
+        $sandboxes = $this->currency->convert((float) ($spent->sandboxes ?? 0), $tenant);
         // The budget is per calendar month and in the tenant's currency, so the month is compared in it.
         $month = $this->currency->convert((float) $tenant->reviewRuns()->where('started_at', '>=', now()->startOfMonth())->sum('cost'), $tenant);
         $budget = $tenant->monthly_budget === null ? null : (float) $tenant->monthly_budget;

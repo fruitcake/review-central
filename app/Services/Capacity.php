@@ -67,17 +67,17 @@ class Capacity
         $whileDocker = $samples->filter(fn (array $sample): bool => $sample['running'] - $sample['running_sandboxes'] > 0);
         $dockerLoad = $whileDocker->pluck('load')->filter(fn (?float $percent): bool => $percent !== null);
         $dockerMemory = $whileDocker->pluck('memory')->filter(fn (?float $percent): bool => $percent !== null);
-        $latest = $samples->isEmpty() ? null : CapacitySample::query()->where('sampled_at', '>=', $since)->latest('sampled_at')->first();
+        $latest = $samples->last();
 
         $report = [
             'samples' => $samples->count(),
             'now' => $latest === null ? null : [
-                'running' => $latest->running,
-                'running_sandboxes' => (int) $latest->running_sandboxes,
-                'waiting' => $latest->waiting,
-                'held' => $latest->held,
-                'workers' => $latest->workers,
-                'at' => $latest->sampled_at,
+                'running' => $latest['running'],
+                'running_sandboxes' => $latest['running_sandboxes'],
+                'waiting' => $latest['waiting'],
+                'held' => $latest['held'],
+                'workers' => $latest['workers'],
+                'at' => Date::parse($latest['sampled_at']),
             ],
             'reviews' => $runs->count(),
             'sandbox_share' => $sandboxShare,
@@ -89,7 +89,7 @@ class Capacity
             'peak_running' => $samples->max('running'),
             'peak_waiting' => $samples->max('waiting'),
             'peak_held' => $samples->max('held'),
-            'cpu' => ['average' => $load->isEmpty() ? null : (int) round($load->avg()), 'peak' => $load->isEmpty() ? null : (int) round($load->max()), 'cpus' => $latest?->cpus],
+            'cpu' => ['average' => $load->isEmpty() ? null : (int) round($load->avg()), 'peak' => $load->isEmpty() ? null : (int) round($load->max()), 'cpus' => $latest['cpus'] ?? null],
             'memory' => ['average' => $memory->isEmpty() ? null : (int) round($memory->avg()), 'peak' => $memory->isEmpty() ? null : (int) round($memory->max())],
             // Docker as the repositories are set now, and what the server did while reviews ran on it.
             'docker' => [
@@ -97,7 +97,7 @@ class Capacity
                 'cpu_peak' => $dockerLoad->isEmpty() ? null : (int) round($dockerLoad->max()),
                 'memory_peak' => $dockerMemory->isEmpty() ? null : (int) round($dockerMemory->max()),
             ],
-            'disk' => $latest?->disk_used_percent === null ? null : (int) round((float) $latest->disk_used_percent),
+            'disk' => ($latest['disk'] ?? null) === null ? null : (int) round($latest['disk']),
             'trend' => $this->trend($samples),
         ];
 
@@ -283,7 +283,7 @@ class Capacity
      * minute, and models with their casts for each would take seconds to go
      * through.
      *
-     * @return Collection<int, array{sampled_at: string, running: int, running_sandboxes: int, waiting: int, held: int, workers: int, load: float|null, memory: float|null}>
+     * @return Collection<int, array{sampled_at: string, running: int, running_sandboxes: int, waiting: int, held: int, workers: int, load: float|null, memory: float|null, cpus: int|null, disk: float|null}>
      */
     protected function samples(CarbonInterface $since): Collection
     {
@@ -291,7 +291,7 @@ class Capacity
             ->where('sampled_at', '>=', $since)
             ->orderBy('sampled_at')
             ->toBase()
-            ->get(['sampled_at', 'running', 'running_sandboxes', 'waiting', 'held', 'workers', 'load', 'cpus', 'memory_used_percent'])
+            ->get(['sampled_at', 'running', 'running_sandboxes', 'waiting', 'held', 'workers', 'load', 'cpus', 'memory_used_percent', 'disk_used_percent'])
             ->map(fn (object $row): array => [
                 'sampled_at' => (string) $row->sampled_at,
                 'running' => (int) $row->running,
@@ -302,11 +302,13 @@ class Capacity
                 // The processor's load as a share of its cores.
                 'load' => $row->load === null || $row->cpus === null ? null : (float) $row->load / max(1, (int) $row->cpus) * 100,
                 'memory' => $row->memory_used_percent === null ? null : (float) $row->memory_used_percent,
+                'cpus' => $row->cpus === null ? null : (int) $row->cpus,
+                'disk' => $row->disk_used_percent === null ? null : (float) $row->disk_used_percent,
             ]);
     }
 
     /**
-     * @param  Collection<int, array{sampled_at: string, running: int, running_sandboxes: int, waiting: int, held: int, workers: int, load: float|null, memory: float|null}>  $samples
+     * @param  Collection<int, array{sampled_at: string, running: int, running_sandboxes: int, waiting: int, held: int, workers: int, load: float|null, memory: float|null, cpus: int|null, disk: float|null}>  $samples
      */
     protected function share(Collection $samples, callable $when): ?int
     {
@@ -316,7 +318,7 @@ class Capacity
     /**
      * The period in at most sixty slices, each with its busiest moment, to draw.
      *
-     * @param  Collection<int, array{sampled_at: string, running: int, running_sandboxes: int, waiting: int, held: int, workers: int, load: float|null, memory: float|null}>  $samples
+     * @param  Collection<int, array{sampled_at: string, running: int, running_sandboxes: int, waiting: int, held: int, workers: int, load: float|null, memory: float|null, cpus: int|null, disk: float|null}>  $samples
      * @return array<int, array{at: string, running: int, waiting: int, held: int, workers: int, load: int|null}>
      */
     protected function trend(Collection $samples): array

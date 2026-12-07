@@ -31,6 +31,10 @@ class PlatformOverview
             ->where('started_at', '>=', $since)
             ->get(['id', 'tenant_id', 'status', 'cost', 'findings']);
 
+        // Every run that was paid for, also one kept off the pull request or stopped.
+        $costs = ReviewRun::query()->where('started_at', '>=', $since)
+            ->selectRaw('tenant_id, sum(cost) as cost')->groupBy('tenant_id')->pluck('cost', 'tenant_id');
+
         $monthly = ReviewRun::query()->where('started_at', '>=', now()->startOfMonth())
             ->selectRaw('tenant_id, sum(cost) as cost')->groupBy('tenant_id')->pluck('cost', 'tenant_id');
 
@@ -41,9 +45,9 @@ class PlatformOverview
             ->with(['connections:id,tenant_id,driver,kind', 'repositories:id,tenant_id,connection_id,review_runner'])
             ->orderBy('name')
             ->get()
-            ->map(function (Tenant $tenant) use ($runs, $monthly, $rated): array {
+            ->map(function (Tenant $tenant) use ($runs, $costs, $monthly, $rated): array {
                 $own = $runs->where('tenant_id', $tenant->getKey());
-                $cost = $this->currency->convert((float) $own->sum(fn (ReviewRun $run): float => (float) $run->cost), $tenant);
+                $cost = $this->currency->convert((float) ($costs[$tenant->getKey()] ?? 0), $tenant);
                 // In the tenant's currency, as its budget is.
                 $spent = $this->currency->convert((float) ($monthly[$tenant->getKey()] ?? 0), $tenant);
                 $budget = $tenant->monthly_budget === null ? null : (float) $tenant->monthly_budget;
@@ -71,7 +75,7 @@ class PlatformOverview
             })->all();
 
         $failed = $runs->whereIn('status', [ReviewRun::STATUS_FAILED, ReviewRun::STATUS_TIMEOUT])->count();
-        $cost = (float) $runs->sum(fn (ReviewRun $run): float => (float) $run->cost);
+        $cost = (float) $costs->sum();
         $allRated = array_sum(array_column($rated, 'rated'));
         $active = count(array_filter($tenants, fn (array $row): bool => $row['reviews'] > 0));
         $idle = count($tenants) - $active;

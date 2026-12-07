@@ -53,6 +53,8 @@ it('counts the period\'s reviews, how they ended and what they cost against the 
     ($this->run)(['status' => ReviewRun::STATUS_TIMEOUT, 'result' => null, 'duration_seconds' => 3600, 'cost' => null]);
     // Turned away by the lock: it reviewed nothing.
     ($this->run)(['status' => ReviewRun::STATUS_PENDING, 'result' => null, 'cost' => null]);
+    // Kept off the pull request: not a review to count, but paid for.
+    ($this->run)(['status' => ReviewRun::STATUS_UNPUBLISHED, 'cost' => 0.5, 'sandbox_cost' => 0.25]);
     // Before the period, and the whole of the period before it.
     ($this->run)(['started_at' => now()->subDays(10)]);
     ($this->run)(['started_at' => now()->subDays(11)]);
@@ -63,8 +65,8 @@ it('counts the period\'s reviews, how they ended and what they cost against the 
         ->and(($this->figure)($overview, 'Changes requested'))->toMatchArray(['value' => '33%', 'note' => '1 of 3 finished'])
         ->and(($this->figure)($overview, 'Median duration'))->toMatchArray(['value' => '02:00', 'note' => 'p90 05:00'])
         ->and(($this->figure)($overview, 'Did not finish'))->toMatchArray(['value' => '1', 'note' => '25% of runs', 'tone' => 'danger'])
-        // The period's runs cost 2.5, 1 and 0.5 dollar; the budget is held against the month, with the runs before the period.
-        ->and(($this->figure)($overview, 'Cost'))->toMatchArray(['value' => '$4.00', 'note' => '$6.00 this month, 60% of $10 budget', 'bar' => 60, 'tone' => 'neutral']);
+        // The period's runs cost 2.5, 1, 0.5 and 0.5 dollar; the budget is held against the month, with the runs before the period.
+        ->and(($this->figure)($overview, 'Cost'))->toMatchArray(['value' => '$4.50', 'note' => '$6.50 this month, 65% of $10 budget · sandboxes $0.25', 'bar' => 65, 'tone' => 'neutral']);
 
     $today = collect($overview['days']['bars'])->firstWhere('date', '2026-11-17');
 
@@ -175,15 +177,16 @@ it('shows an administrator every tenant with its cost and what blocks it', funct
 
     ($this->run)(['cost' => 9]);
     ($this->run)(['status' => ReviewRun::STATUS_FAILED, 'result' => null, 'cost' => null]);
+    ($this->run)(['status' => ReviewRun::STATUS_UNPUBLISHED, 'cost' => 0.5]);
 
     $platform = app(PlatformOverview::class)->for(now()->subDays(7));
     $rows = collect($platform['tenants'])->keyBy(fn (array $row): string => $row['tenant']->slug);
 
-    expect($rows['acme'])->toMatchArray(['reviews' => 2, 'money' => '$9.00', 'month' => '$9.00 of $10 this month', 'spent' => 9.0, 'budget' => 10.0, 'percent' => 90, 'health' => ['label' => 'Near budget', 'tone' => 'failed'], 'connections' => 'Bitbucket Cloud'])
+    expect($rows['acme'])->toMatchArray(['reviews' => 2, 'money' => '$9.50', 'month' => '$9.50 of $10 this month', 'spent' => 9.5, 'budget' => 10.0, 'percent' => 95, 'health' => ['label' => 'Near budget', 'tone' => 'failed'], 'connections' => 'Bitbucket Cloud'])
         ->and($rows['newcomer']['health'])->toBe(['label' => 'Not set up', 'tone' => 'neutral'])
         ->and($rows['blocked']['health'])->toBe(['label' => '1 repo blocked', 'tone' => 'changes'])
         ->and(collect($platform['figures'])->pluck('value', 'label')->all())->toBe([
-            'Active tenants' => '1', 'Reviews' => '2', 'Model cost' => '$9.00', 'Did not finish' => '50%', 'Findings accepted' => '—',
+            'Active tenants' => '1', 'Reviews' => '2', 'Model cost' => '$9.50', 'Did not finish' => '50%', 'Findings accepted' => '—',
         ]);
 
     $this->actingAs(User::factory()->create(['is_admin' => true]));
