@@ -13,6 +13,7 @@ use App\Filament\RunPresenter;
 use App\Models\ReviewRun;
 use App\Models\User;
 use App\Runners\DiffRunner;
+use App\Runners\Local\ManualReviews;
 use App\Runners\LocalRunner;
 use App\Runners\Runners;
 use App\Services\Currency;
@@ -120,7 +121,7 @@ class ReviewRunResource extends Resource
                     }),
                 TextColumn::make('runner')
                     ->label(__('Runner · reviewer'))
-                    ->state(fn (ReviewRun $record): string => rescue(fn (): string => app(Runners::class)->get((string) $record->runner)->shortLabel(), __('Unknown'), false))
+                    ->state(fn (ReviewRun $record): string => app(Runners::class)->shortLabelOf($record->runner) ?? __('Unknown'))
                     // Who reviewed and with which model: two reviewers can share one.
                     ->description(fn (ReviewRun $record): ?string => implode(' · ', array_filter([RunPresenter::reviewer($record), $record->model])) ?: null),
                 TextColumn::make('duration_seconds')->label(__('Duration'))
@@ -143,8 +144,8 @@ class ReviewRunResource extends Resource
                 SelectFilter::make('runner')
                     ->label(__('Runner'))
                     ->options(fn (): array => array_map(
-                        fn (string $name): string => app(Runners::class)->get($name)->shortLabel(),
-                        array_combine($names = array_map(strval(...), array_keys((array) config('review.runners'))), $names),
+                        fn (string $name): string => app(Runners::class)->shortLabelOf($name) ?? $name,
+                        array_combine($names = [...array_map(strval(...), array_keys((array) config('review.runners'))), ManualReviews::RUNNER], $names),
                     )),
             ], layout: FiltersLayout::AboveContent)
             ->filtersFormColumns(3)

@@ -16,6 +16,7 @@ use App\Models\Repository;
 use App\Models\ReviewRun;
 use App\Models\Tenant;
 use App\Runners\Container\ReviewSessions;
+use App\Runners\Local\ManualReviews;
 use App\SourceControl\GitHubClient;
 use App\SourceControl\PullRef;
 use App\SourceControl\WebhookEvent;
@@ -637,6 +638,9 @@ class ReviewRequest
             ->where('pull_request_id', $pullRequestId)
             ->where('custom', false)
             ->whereIn('status', self::REVIEWING)
+            // A review by hand that was started is no review of the commit until its
+            // report comes, which it may never.
+            ->where(fn ($query) => $query->where('status', '!=', ReviewRun::STATUS_QUEUED)->orWhereNull('runner')->orWhere('runner', '!=', ManualReviews::RUNNER))
             ->where('commit', 'like', substr($commit, 0, 7).'%')
             ->pluck('commit')
             ->contains(fn (string $runCommit): bool => ReviewContext::isSameCommit($runCommit, $commit));

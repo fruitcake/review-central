@@ -17,6 +17,7 @@ use App\Runners\Security\SecurityUpdate;
 use App\SourceControl\ReadOnlyClient;
 use App\SourceControl\ReadsBuilds;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 
@@ -106,11 +107,15 @@ class SecurityOverview
     }
 
     /**
-     * @return Collection<int, Tenant>
+     * The user's tenants, or only the one named.
+     *
+     * @return EloquentCollection<int, Tenant>
      */
-    protected function tenants(User $user, ?string $tenant): Collection
+    protected function tenants(User $user, ?string $tenant): EloquentCollection
     {
-        return $this->access->tenants($user)->when(filled($tenant), fn (Collection $tenants) => $tenants->where('slug', $tenant))->values();
+        $tenants = $this->access->tenants($user);
+
+        return filled($tenant) ? $tenants->where('slug', $tenant)->values() : $tenants;
     }
 
     /**
@@ -141,7 +146,7 @@ class SecurityOverview
     {
         $productionRead = SecurityDigest::productionRead($repository);
 
-        return $repository->vulnerabilities
+        return array_values($repository->vulnerabilities
             ->groupBy(fn (RepositoryVulnerability $vulnerability): string => "{$vulnerability->package}|{$vulnerability->advisory_id}")
             ->map(function (Collection $rows) use ($productionRead): array {
                 /** @var RepositoryVulnerability $first */
@@ -164,8 +169,7 @@ class SecurityOverview
                 ], fn (mixed $value): bool => $value !== null);
             })
             ->sortBy(fn (array $advisory): int => (int) array_search($advisory['severity'], ViewRepository::SEVERITIES, true))
-            ->values()
-            ->all();
+            ->all());
     }
 
     /**
@@ -217,7 +221,7 @@ class SecurityOverview
 
         return rescue(function () use ($repository, $id, $record, $host): ?array {
             // The head as the webhook last told of it, or else as the host has it.
-            $commit = $record?->commit ?? ($host->getPullRequest((string) $id)['source']['commit']['hash'] ?? null);
+            $commit = $record->commit ?? ($host->getPullRequest((string) $id)['source']['commit']['hash'] ?? null);
 
             if (! is_string($commit) || preg_match('/^[0-9a-f]{40}$/', $commit) !== 1) {
                 return null;
@@ -225,19 +229,19 @@ class SecurityOverview
 
             // Only an answer is kept: a host that fails is asked again the next time.
             return Cache::remember("review.builds.{$repository->getKey()}.{$commit}", self::BUILDS_FOR, function () use ($host, $commit): array {
-                $builds = collect($host->builds($commit))->map(fn (array $build): array => ['name' => $build['name'], 'state' => $build['state']->value, 'url' => $build['url']]);
-                $states = $builds->pluck('state');
+                $builds = array_map(fn (array $build): array => ['name' => $build['name'], 'state' => $build['state']->value, 'url' => $build['url']], $host->builds($commit));
+                $states = array_column($builds, 'state');
 
                 return [
                     'state' => match (true) {
-                        $builds->isEmpty() => 'none',
-                        $states->contains(BuildState::Failed->value) => BuildState::Failed->value,
-                        $states->contains(BuildState::InProgress->value) => BuildState::InProgress->value,
-                        $states->contains(BuildState::Stopped->value) => BuildState::Stopped->value,
+                        $builds === [] => 'none',
+                        in_array(BuildState::Failed->value, $states, true) => BuildState::Failed->value,
+                        in_array(BuildState::InProgress->value, $states, true) => BuildState::InProgress->value,
+                        in_array(BuildState::Stopped->value, $states, true) => BuildState::Stopped->value,
                         default => BuildState::Successful->value,
                     },
-                    'count' => $builds->count(),
-                    'not_successful' => $builds->where('state', '!==', BuildState::Successful->value)->values()->all(),
+                    'count' => count($builds),
+                    'not_successful' => array_values(array_filter($builds, fn (array $build): bool => $build['state'] !== BuildState::Successful->value)),
                 ];
             });
         }, null, false);

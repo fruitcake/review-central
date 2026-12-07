@@ -67,7 +67,7 @@ it('keeps what a failed step printed out of the application\'s log', function ()
     {
         public function __construct() {}
 
-        public function run(Repository $repository, string $branch, string $commit, int $build, string $directory, ?Trial $trial = null, ?RunLogWriter $log = null, string $runner = ContainerRunner::NAME, ?array $reviewers = null): array
+        public function run(Repository $repository, string $branch, string $commit, int $build, string $directory, ?Trial $trial = null, ?RunLogWriter $log = null, string $runner = ContainerRunner::NAME, ?array $reviewers = null, ?array $modules = null, bool $opens = true): array
         {
             return ['REVIEW_NEEDED' => 'true', 'REVIEW_REVIEWER' => 'claude-code', 'REVIEW_PR_ID' => '570', 'REVIEW_DESTINATION_BRANCH' => 'main'];
         }

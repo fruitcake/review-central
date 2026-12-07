@@ -6,6 +6,7 @@ namespace App\Services;
 
 use App\Models\Repository;
 use App\Models\ReviewRun;
+use App\Runners\Local\ManualReviews;
 use App\Tickets\TicketResolver;
 use Throwable;
 
@@ -215,8 +216,12 @@ class ReviewOpening
                 } else {
                     // Turned away, not discarded: this commit still needs reviewing,
                     // and the run that holds the lock cannot see it. Recorded so the
-                    // newest one can be started again when the lock frees up.
-                    $this->recordPending($repository, $context, $lockBranch, $commit, $holder, $inputHash, $input);
+                    // newest one can be started again when the lock frees up. Not a
+                    // review someone asked to do by hand: they are told, and nothing
+                    // starts on another runner in their name.
+                    if (($input['runner'] ?? null) !== ManualReviews::RUNNER) {
+                        $this->recordPending($repository, $context, $lockBranch, $commit, $holder, $inputHash, $input);
+                    }
 
                     return ['status' => 409, 'body' => [
                         'skip' => true,

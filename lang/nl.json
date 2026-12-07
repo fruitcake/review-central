@@ -1324,5 +1324,13 @@
     "Create pull request": "Pull request maken",
     "Create a pull request with the security updates?": "Een pull request met de security-updates maken?",
     "The lock file on the main branch is checked for advisories again first. Composer then moves only the affected packages to a version without an advisory, and one pull request holds the result.": "De lock file op de main branch wordt eerst opnieuw op advisories gecontroleerd. Composer zet daarna alleen de geraakte packages op een versie zonder advisory, en één pull request bevat het resultaat.",
-    "Open pull request #:number": "Open pull request #:number"
+    "Open pull request #:number": "Open pull request #:number",
+    "By hand": "Handmatig",
+    "Only the admins": "Alleen de beheerders",
+    "The admins, and who works on the repository": "De beheerders, en wie aan de repository werkt",
+    "Everyone in this team": "Iedereen in dit team",
+    "Reviews by hand": "Handmatige reviews",
+    "For every repository of this team. Someone can review a pull request by hand, with their own coding agent and login and without a sandbox, and have the result posted as the pull request's review, which can approve it. It is started from the MCP server for agents.": "Voor elke repository van dit team. Iemand kan een pull request handmatig reviewen, met een eigen coding agent en login en zonder sandbox, en het resultaat laten plaatsen als de review van de pull request, die hem ook kan goedkeuren. Dit start je vanuit de MCP-server voor agents.",
+    "Who may review by hand": "Wie mag handmatig reviewen",
+    "Who works on a repository is counted as under My work: who opened one of its pull requests or was asked to review one.": "Wie aan een repository werkt, telt zoals onder Mijn werk: wie er een pull request opende of gevraagd werd er een te reviewen."
 }
