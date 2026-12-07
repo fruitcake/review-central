@@ -33,7 +33,7 @@ use Throwable;
  * comment that names its parent in a hidden marker, and one is resolved by
  * minimising it as resolved, which is how GitHub folds it away.
  */
-class GitHubClient implements FiltersSecrets, OpensPullRequests, SourceControl
+class GitHubClient implements FiltersSecrets, OpensPullRequests, ReadsBuilds, SourceControl
 {
     use SecretFiltering;
 
@@ -579,6 +579,54 @@ class GitHubClient implements FiltersSecrets, OpensPullRequests, SourceControl
         }
 
         return $response->throw()->body();
+    }
+
+    /**
+     * GitHub keeps two kinds: the check runs of GitHub Actions and of apps, and
+     * the commit statuses other services set. Both are read, the newest of each name.
+     */
+    public function builds(string $commit): array
+    {
+        $builds = [];
+        $runs = $this->request(10)->get($this->url('commits/'.rawurlencode($commit).'/check-runs'), ['filter' => 'latest', 'per_page' => 100])->throw()->json('check_runs');
+
+        foreach (is_array($runs) ? $runs : [] as $run) {
+            if (! is_array($run) || ($run['name'] ?? null) === self::STATUS_CONTEXT) {
+                continue;
+            }
+
+            $builds[] = [
+                'name' => (string) ($run['name'] ?? ''),
+                'state' => match (true) {
+                    ($run['status'] ?? null) !== 'completed' => BuildState::InProgress,
+                    in_array($run['conclusion'] ?? null, ['success', 'neutral', 'skipped'], true) => BuildState::Successful,
+                    in_array($run['conclusion'] ?? null, ['cancelled', 'stale'], true) => BuildState::Stopped,
+                    default => BuildState::Failed,
+                },
+                'url' => is_string($run['html_url'] ?? null) ? $run['html_url'] : null,
+            ];
+        }
+
+        // The combined status has the newest of each context.
+        $statuses = $this->request(10)->get($this->url('commits/'.rawurlencode($commit).'/status'), ['per_page' => 100])->throw()->json('statuses');
+
+        foreach (is_array($statuses) ? $statuses : [] as $status) {
+            if (! is_array($status) || ($status['context'] ?? null) === self::STATUS_CONTEXT) {
+                continue;
+            }
+
+            $builds[] = [
+                'name' => (string) ($status['context'] ?? ''),
+                'state' => match ($status['state'] ?? null) {
+                    'success' => BuildState::Successful,
+                    'failure', 'error' => BuildState::Failed,
+                    default => BuildState::InProgress,
+                },
+                'url' => is_string($status['target_url'] ?? null) && $status['target_url'] !== '' ? $status['target_url'] : null,
+            ];
+        }
+
+        return $builds;
     }
 
     /**
