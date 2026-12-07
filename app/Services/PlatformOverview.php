@@ -84,7 +84,7 @@ class PlatformOverview
             'figures' => [
                 ['label' => 'Active tenants', 'value' => (string) $active, 'note' => $idle === 0 ? 'Every tenant ran a review' : "{$idle} without a review", 'tone' => 'neutral'],
                 ['label' => 'Reviews', 'value' => number_format($runs->count()), 'note' => 'Across all tenants', 'tone' => 'neutral'],
-                ['label' => 'Model cost', 'value' => Currency::show($cost), 'note' => $runs->isEmpty() ? 'No reviews yet' : Currency::show($cost / $runs->count()).' per review', 'tone' => 'neutral'],
+                ['label' => 'Model cost', 'value' => Currency::show($cost), 'note' => $runs->isEmpty() ? 'No reviews yet' : Currency::show((float) $runs->sum(fn (ReviewRun $run): float => (float) $run->cost) / $runs->count()).' per review', 'tone' => 'neutral'],
                 ['label' => 'Did not finish', 'value' => $runs->isEmpty() ? '—' : round($failed / $runs->count() * 100, 1).'%', 'note' => "{$failed} ".($failed === 1 ? 'run' : 'runs'), 'tone' => $failed > 0 ? 'danger' : 'neutral'],
                 ['label' => 'Findings accepted', 'value' => $allRated === 0 ? '—' : round(array_sum(array_column($rated, 'accepted')) / $allRated * 100).'%', 'note' => $allRated === 0 ? 'No findings rated yet' : "Of {$allRated} rated findings", 'tone' => 'primary'],
             ],

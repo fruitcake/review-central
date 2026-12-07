@@ -44,14 +44,15 @@ class TenantOverview
         $previous = $this->runs($tenant, $since->subDays($days), $since, ['id'])->count();
         $repositories = $tenant->repositories()->with('integration')->withCount('openPullRequests')->orderBy('slug')->get();
         $verdicts = $this->feedback->forRuns($runs);
+        $spend = $this->spend($tenant, $since);
 
         return [
             'attention' => $this->attention($tenant, $repositories, $runs),
-            'figures' => $this->figures($tenant, $runs, $previous, $verdicts, $days),
+            'figures' => $this->figures($tenant, $runs, $previous, $verdicts, $days, $spend),
             'days' => $this->perDay($runs, $days, $tenant),
             'categories' => $this->categories($runs, $verdicts),
             'outcomes' => $this->outcomes->for($runs),
-            'repositories' => $this->repositories($repositories, $runs, $verdicts),
+            'repositories' => $this->repositories($repositories, $runs, $verdicts, $spend),
             'activity' => $tenant->reviewRuns()->whereIn('status', self::REVIEWS)->latest('started_at')->limit(5)->get(),
             'running' => $runs->where('status', ReviewRun::STATUS_RUNNING)->count(),
         ];
@@ -68,6 +69,23 @@ class TenantOverview
             ->where('started_at', '>=', $from)
             ->where('started_at', '<', $to)
             ->get($columns);
+    }
+
+    /**
+     * What the period's runs cost per repository, in dollars: every run that was
+     * paid for, also one kept off the pull request or stopped, which the reviews
+     * the page counts leave out.
+     *
+     * @return array<int, array{cost: float, sandboxes: float}>
+     */
+    protected function spend(Tenant $tenant, CarbonInterface $since): array
+    {
+        return $tenant->reviewRuns()->where('started_at', '>=', $since)->toBase()
+            ->selectRaw('repository_id, sum(cost) as cost, sum(sandbox_cost) as sandboxes')
+            ->groupBy('repository_id')
+            ->get()
+            ->mapWithKeys(fn (object $row): array => [(int) $row->repository_id => ['cost' => (float) $row->cost, 'sandboxes' => (float) $row->sandboxes]])
+            ->all();
     }
 
     /**
@@ -166,21 +184,19 @@ class TenantOverview
     /**
      * @param  Collection<int, ReviewRun>  $runs
      * @param  array<int, array<int, array{category: string, fair: bool}>>  $verdicts
+     * @param  array<int, array{cost: float, sandboxes: float}>  $spend
      * @return array<int, array{label: string, value: string, note: string, tone: string, bar: int|null}>
      */
-    protected function figures(Tenant $tenant, Collection $runs, int $previous, array $verdicts, int $days): array
+    protected function figures(Tenant $tenant, Collection $runs, int $previous, array $verdicts, int $days, array $spend): array
     {
         $finished = $runs->where('status', ReviewRun::STATUS_FINISHED);
         $blocked = $finished->filter(fn (ReviewRun $run): bool => strtoupper((string) $run->result) === 'FAILED')->count();
         $durations = $finished->pluck('duration_seconds')->filter()->sort()->values();
         $failed = $runs->whereIn('status', [ReviewRun::STATUS_FAILED, ReviewRun::STATUS_TIMEOUT])->count();
         $acceptance = $this->acceptance($verdicts);
-        // Every run of the period that was paid for, also one kept off the pull request or stopped.
-        $spent = $tenant->reviewRuns()->where('started_at', '>=', now()->subDays($days))->toBase()
-            ->selectRaw('sum(cost) as cost, sum(sandbox_cost) as sandboxes')->first();
-        $cost = $this->currency->convert((float) ($spent->cost ?? 0), $tenant);
+        $cost = $this->currency->convert(array_sum(array_column($spend, 'cost')), $tenant);
         // What the sandboxes cost on top of the AI providers, where a review ran in one that is paid for.
-        $sandboxes = $this->currency->convert((float) ($spent->sandboxes ?? 0), $tenant);
+        $sandboxes = $this->currency->convert(array_sum(array_column($spend, 'sandboxes')), $tenant);
         // The budget is per calendar month and in the tenant's currency, so the month is compared in it.
         $month = $this->currency->convert((float) $tenant->reviewRuns()->where('started_at', '>=', now()->startOfMonth())->sum('cost'), $tenant);
         $budget = $tenant->monthly_budget === null ? null : (float) $tenant->monthly_budget;
@@ -287,13 +303,14 @@ class TenantOverview
      * @param  Collection<int, Repository>  $repositories
      * @param  Collection<int, ReviewRun>  $runs
      * @param  array<int, array<int, array{category: string, fair: bool}>>  $verdicts
+     * @param  array<int, array{cost: float, sandboxes: float}>  $spend
      * @return array<int, array{repository: Repository, ready: bool, open: int, reviews: int, per_pull_request: string|null, rejected_per_pull_request: string|null, changes: string, accepted: string, cost: float}>
      */
-    protected function repositories(Collection $repositories, Collection $runs, array $verdicts): array
+    protected function repositories(Collection $repositories, Collection $runs, array $verdicts, array $spend): array
     {
         $byRepository = $runs->groupBy('repository_id');
 
-        return $repositories->map(function (Repository $repository) use ($byRepository, $verdicts): array {
+        return $repositories->map(function (Repository $repository) use ($byRepository, $verdicts, $spend): array {
             $own = $byRepository[$repository->getKey()] ?? collect();
             $finished = $own->where('status', ReviewRun::STATUS_FINISHED);
             $blocked = $finished->filter(fn (ReviewRun $run): bool => strtoupper((string) $run->result) === 'FAILED')->count();
@@ -312,7 +329,7 @@ class TenantOverview
                 'rejected_per_pull_request' => $pullRequests === 0 ? null : number_format($rejected / $pullRequests, 1),
                 'changes' => $finished->isEmpty() ? '—' : round($blocked / $finished->count() * 100).'%',
                 'accepted' => $acceptance['percent'] === null ? '—' : "{$acceptance['percent']}%",
-                'cost' => (float) $own->sum(fn (ReviewRun $run): float => (float) $run->cost),
+                'cost' => $spend[$repository->getKey()]['cost'] ?? 0.0,
             ];
         })->sortByDesc('reviews')->values()->all();
     }

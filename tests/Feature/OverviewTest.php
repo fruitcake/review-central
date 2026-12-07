@@ -4,6 +4,7 @@ use App\Filament\Admin\Pages\Platform;
 use App\Filament\App\Pages\Overview;
 use App\Filament\App\Resources\ReviewRuns\Pages\ListReviewRuns;
 use App\Filament\LocalTime;
+use App\Models\CapacitySample;
 use App\Models\Connection;
 use App\Models\OpenPullRequest;
 use App\Models\Repository;
@@ -67,6 +68,9 @@ it('counts the period\'s reviews, how they ended and what they cost against the 
         ->and(($this->figure)($overview, 'Did not finish'))->toMatchArray(['value' => '1', 'note' => '25% of runs', 'tone' => 'danger'])
         // The period's runs cost 2.5, 1, 0.5 and 0.5 dollar; the budget is held against the month, with the runs before the period.
         ->and(($this->figure)($overview, 'Cost'))->toMatchArray(['value' => '$4.50', 'note' => '$6.50 this month, 65% of $10 budget · sandboxes $0.25', 'bar' => 65, 'tone' => 'neutral']);
+
+    // The repository's cost holds the unpublished run too, as the card does.
+    expect($overview['repositories'][0]['cost'])->toBe(4.5);
 
     $today = collect($overview['days']['bars'])->firstWhere('date', '2026-11-17');
 
@@ -187,7 +191,9 @@ it('shows an administrator every tenant with its cost and what blocks it', funct
         ->and($rows['blocked']['health'])->toBe(['label' => '1 repo blocked', 'tone' => 'changes'])
         ->and(collect($platform['figures'])->pluck('value', 'label')->all())->toBe([
             'Active tenants' => '1', 'Reviews' => '2', 'Model cost' => '$9.50', 'Did not finish' => '50%', 'Findings accepted' => '—',
-        ]);
+        ])
+        // Per review counted: the unpublished run is in the spend, not in what a review cost.
+        ->and(collect($platform['figures'])->firstWhere('label', 'Model cost')['note'])->toBe('$4.50 per review');
 
     $this->actingAs(User::factory()->create(['is_admin' => true]));
     Filament::setCurrentPanel(Filament::getPanel('admin'));
@@ -204,6 +210,12 @@ it('shows an administrator every tenant with its cost and what blocks it', funct
         ->assertSee('Near budget')
         ->assertSee('/app/newcomer')
         ->assertSee('No measurements yet');
+
+    // The scheduler stopped measuring days ago: what it last saw is not now.
+    CapacitySample::query()->create(['sampled_at' => now()->subDays(10), 'running' => 2, 'waiting' => 0, 'held' => 0, 'workers' => 4]);
+
+    livewire(Platform::class)
+        ->assertSee('last measured 1 week ago');
 });
 
 it('shows times in the tenant\'s time zone, and counts a review on the tenant\'s day', function () {

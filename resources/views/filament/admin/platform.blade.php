@@ -89,7 +89,8 @@
                         @if ($capacity['now'] === null)
                             no measurements yet
                         @else
-                            now <strong class="rc-tone-primary">{{ $capacity['now']['running'] }} of {{ $capacity['now']['workers'] }} workers busy</strong>{{ $capacity['now']['running_sandboxes'] > 0 ? " ({$capacity['now']['running_sandboxes']} in a sandbox)" : '' }}, {{ $capacity['now']['waiting'] }} waiting for a worker, {{ $capacity['now']['held'] }} behind another review
+                            {{-- The scheduler measures each minute: an older measurement says how old it is, as Setup does. --}}
+                            {{ $capacity['now']['at']->lt(now()->subMinutes(3)) ? 'last measured '.$capacity['now']['at']->diffForHumans() : 'now' }} <strong class="rc-tone-primary">{{ $capacity['now']['running'] }} of {{ $capacity['now']['workers'] }} workers busy</strong>{{ $capacity['now']['running_sandboxes'] > 0 ? " ({$capacity['now']['running_sandboxes']} in a sandbox)" : '' }}, {{ $capacity['now']['waiting'] }} waiting for a worker, {{ $capacity['now']['held'] }} behind another review
                         @endif
                     </span>
                 </div>
