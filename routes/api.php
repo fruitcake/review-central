@@ -14,8 +14,8 @@ Route::post('/webhooks/{key}', WebhookController::class)->name('api.webhooks');
 // An image for a pull request's description: uploaded once to the address
 // upload-image signed, then shown to anyone with its own long, random address,
 // as the host's image proxy fetches it without signing in.
-Route::put('/pull-request-images/{key}', [PullRequestImageController::class, 'upload'])->where('key', '[A-Za-z0-9]{40}')->middleware(['signed', 'throttle:30,1'])->name('api.pull-request-images.upload');
-Route::get('/pull-request-images/{key}', [PullRequestImageController::class, 'show'])->where('key', '[A-Za-z0-9]{40}')->middleware('throttle:600,1')->name('api.pull-request-images.show');
+Route::put('/pull-request-images/{key}', [PullRequestImageController::class, 'upload'])->where('key', '[A-Za-z0-9]{40}')->middleware(['signed', 'throttle:30,1,pull-request-image-uploads'])->name('api.pull-request-images.upload');
+Route::get('/pull-request-images/{key}', [PullRequestImageController::class, 'show'])->where('key', '[A-Za-z0-9]{40}')->middleware('throttle:600,1,pull-request-images')->name('api.pull-request-images.show');
 
 // The local runner: a machine of a tenant's own asks for a review, runs it and
 // leaves its report. Let in by the token an admin gave it, not as a user.

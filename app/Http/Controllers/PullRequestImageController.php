@@ -8,6 +8,7 @@ use App\Models\PullRequestImage;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\DB;
 
 /**
  * The images agents put in a pull request's description: uploaded once to the
@@ -18,30 +19,36 @@ class PullRequestImageController extends Controller
 {
     public function upload(Request $request, string $key): JsonResponse
     {
-        $image = PullRequestImage::query()->where('key', $key)->first() ?? abort(404);
-
-        if ($image->isUploaded()) {
-            abort(409, 'This image is uploaded already: ask upload-image for a new address.');
-        }
+        $tooLarge = 'An image can be at most '.(PullRequestImage::MAX_BYTES / 1024 / 1024).' MB.';
 
         // Before the body is read: a larger one is not wanted.
         if ((int) $request->header('Content-Length') > PullRequestImage::MAX_BYTES) {
-            abort(413, 'An image can be at most '.(PullRequestImage::MAX_BYTES / 1024 / 1024).' MB.');
+            abort(413, $tooLarge);
         }
 
         $contents = $request->getContent();
 
         if (strlen($contents) > PullRequestImage::MAX_BYTES) {
-            abort(413, 'An image can be at most '.(PullRequestImage::MAX_BYTES / 1024 / 1024).' MB.');
+            abort(413, $tooLarge);
         }
 
-        $size = $contents === '' ? false : @getimagesizefromstring($contents);
+        $type = PullRequestImage::imageType($contents) ?? abort(422, 'Only a whole PNG, JPEG, GIF or WebP image is taken.');
 
-        if ($size === false || ! in_array($size[2], PullRequestImage::TYPES, true)) {
-            abort(422, 'Only a PNG, JPEG, GIF or WebP image is taken.');
-        }
+        // One upload at a time per image, until its file is kept: two at once
+        // would both find it empty, and the last would replace what the first showed.
+        $image = DB::transaction(function () use ($key, $contents, $type): PullRequestImage {
+            $image = PullRequestImage::query()->where('key', $key)->lockForUpdate()->first() ?? abort(404);
 
-        $image->keep($contents, $size);
+            if ($image->isUploaded()) {
+                abort(409, 'This image is uploaded already: ask upload-image for a new address.');
+            }
+
+            if (! $image->keep($contents, $type)) {
+                abort(503, 'The image could not be stored: try the same address again in a moment.');
+            }
+
+            return $image;
+        });
 
         return response()->json(['url' => $image->url(), 'markdown' => self::markdown($image)], 201);
     }
@@ -66,7 +73,7 @@ class PullRequestImageController extends Controller
      */
     public static function markdown(PullRequestImage $image): string
     {
-        $alt = trim(str_replace(['[', ']', "\n", "\r"], ' ', pathinfo($image->name, PATHINFO_FILENAME))) ?: 'image';
+        $alt = trim((string) preg_replace('/[\s\[\]]+/', ' ', pathinfo($image->name, PATHINFO_FILENAME))) ?: 'image';
 
         return "![{$alt}]({$image->url()})";
     }

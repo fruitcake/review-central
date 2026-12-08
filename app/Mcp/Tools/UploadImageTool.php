@@ -16,7 +16,7 @@ use Laravel\Mcp\Server\Attributes\Description;
 #[Description(<<<'TXT'
     Gives an address to upload an image to, for a pull request's description, such as a screenshot of the change: neither Bitbucket nor GitHub takes an image by its API. Upload the file with the `curl` command it returns, within 15 minutes, and put the `markdown` it returns in the description you write for `create-pull-request` or `update-pull-request`.
 
-    A PNG, JPEG, GIF or WebP image of at most 10 MB is taken. Anyone who has the image's address can open it, also for a private repository, as the host shows it without signing in: show nothing in it that should not leave the team, such as a client's data or a secret. Ask for one address per image.
+    A PNG, JPEG, GIF or WebP image of at most 8 MB is taken. Anyone who has the image's address can open it, also for a private repository, as the host shows it without signing in: show nothing in it that should not leave the team, such as a client's data or a secret. Ask for one address per image.
     TXT)]
 class UploadImageTool extends ReviewTool
 {
@@ -37,7 +37,7 @@ class UploadImageTool extends ReviewTool
             $image = PullRequestImage::start($this->user($request), $this->repositoryToAuthor($request), mb_substr($name, 0, 255));
 
             return [
-                'command' => 'curl -fsS -T '.escapeshellarg($path).' '.escapeshellarg($image->uploadUrl()),
+                'command' => 'curl -fsS --globoff -T '.escapeshellarg($path).' '.escapeshellarg($image->uploadUrl()),
                 'url' => $image->url(),
                 'markdown' => PullRequestImageController::markdown($image),
                 'expires_in_minutes' => PullRequestImage::UPLOAD_MINUTES,

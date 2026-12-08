@@ -28,16 +28,17 @@ use Illuminate\Support\Str;
  * @property int $id
  * @property string $key
  * @property int $tenant_id
- * @property int $user_id
+ * @property int|null $user_id
  * @property string $repository
  * @property string $name
  * @property string|null $disk
+ * @property string|null $bucket
  * @property string|null $path
  * @property string|null $mime_type
  * @property int|null $size
  * @property CarbonInterface|null $uploaded_at
  * @property-read Tenant $tenant
- * @property-read User $user
+ * @property-read User|null $user
  */
 class PullRequestImage extends Model
 {
@@ -49,8 +50,11 @@ class PullRequestImage extends Model
     /** Minutes the upload address works. */
     public const UPLOAD_MINUTES = 15;
 
-    /** The largest image taken. */
-    public const MAX_BYTES = 10 * 1024 * 1024;
+    /** The largest image taken: PHP's own default limit on a request's body, so a server left at it takes it too. */
+    public const MAX_BYTES = 8 * 1024 * 1024;
+
+    /** The most pixels taken, so decoding one to check it cannot run out of memory. */
+    public const MAX_PIXELS = 40_000_000;
 
     /** The folder of the disk they are kept in. */
     public const FOLDER = 'pull-request-images';
@@ -79,27 +83,49 @@ class PullRequestImage extends Model
         ]);
     }
 
+    /**
+     * The type of image the file is, for getimagesize(), or null when it is not
+     * one taken: another kind, too large to decode, or one that does not decode,
+     * such as a screenshot cut off halfway.
+     */
+    public static function imageType(string $contents): ?int
+    {
+        $size = $contents === '' ? false : @getimagesizefromstring($contents);
+
+        if ($size === false || ! in_array($size[2], self::TYPES, true) || $size[0] * $size[1] > self::MAX_PIXELS) {
+            return null;
+        }
+
+        return @imagecreatefromstring($contents) === false ? null : $size[2];
+    }
+
     public function isUploaded(): bool
     {
         return $this->path !== null;
     }
 
     /**
-     * Keeps the file, once: an address that was put in a description shows the same image for good.
+     * Keeps the file, once: an address that was put in a description shows the
+     * same image for good. Nothing is recorded when the disk did not take it, so
+     * the same upload address can be tried again.
      *
-     * @param  array{0: int, 1: int, 2: int}  $size  What getimagesizefromstring() said of it.
+     * @param  int  $type  What imageType() said of it.
+     * @return bool whether the disk took it
      */
-    public function keep(string $contents, array $size): void
+    public function keep(string $contents, int $type): bool
     {
         $disk = self::diskToKeepOn();
-        $path = self::FOLDER.'/'.$this->key.(image_type_to_extension($size[2]) ?: '');
+        $path = self::FOLDER.'/'.$this->tenant_id.'/'.$this->key.(image_type_to_extension($type) ?: '');
 
-        Storage::disk($disk)->put($path, $contents);
+        if (! rescue(fn (): bool => Storage::disk($disk)->put($path, $contents) !== false, false)) {
+            return false;
+        }
 
-        $this->forceFill([
+        return $this->forceFill([
             'disk' => $disk,
+            'bucket' => config("filesystems.disks.{$disk}.bucket"),
             'path' => $path,
-            'mime_type' => image_type_to_mime_type($size[2]),
+            'mime_type' => image_type_to_mime_type($type),
             'size' => strlen($contents),
             'uploaded_at' => now(),
         ])->save();
@@ -118,21 +144,44 @@ class PullRequestImage extends Model
     }
 
     /**
+     * Removes the files of a tenant that is removed: its records go with it by
+     * the foreign key, and leave the files behind.
+     */
+    public static function forgetFilesOf(Tenant $tenant): void
+    {
+        self::query()->whereBelongsTo($tenant)->whereNotNull('path')->each(function (self $image): void {
+            $image->storage()->delete((string) $image->path);
+        });
+    }
+
+    /**
      * The Cloudflare bucket the reviews use, once the platform settings give it
-     * one, for every server to reach; otherwise the default disk.
+     * all it needs, for every server to reach; otherwise the default disk.
      */
     public static function diskToKeepOn(): string
     {
         $bucket = (string) config('review.cloudflare.disk');
+        $settings = (array) config("filesystems.disks.{$bucket}");
 
-        return filled(config("filesystems.disks.{$bucket}.key")) && filled(config("filesystems.disks.{$bucket}.bucket"))
+        return collect(['key', 'secret', 'bucket', 'endpoint'])->every(fn (string $setting): bool => filled($settings[$setting] ?? null))
             ? $bucket
             : (string) config('filesystems.default');
     }
 
+    /**
+     * The disk it was kept on, with the bucket it went to: another one set on
+     * that disk since does not have it.
+     */
     protected function storage(): Filesystem
     {
-        return Storage::disk($this->disk ?? (string) config('filesystems.default'));
+        $disk = $this->disk ?? (string) config('filesystems.default');
+        $settings = (array) config("filesystems.disks.{$disk}");
+
+        if ($this->bucket !== null && ($settings['bucket'] ?? null) !== $this->bucket) {
+            return Storage::build(['bucket' => $this->bucket] + $settings);
+        }
+
+        return Storage::disk($disk);
     }
 
     /**
