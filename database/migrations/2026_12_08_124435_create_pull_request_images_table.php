@@ -16,21 +16,25 @@ return new class extends Migration
     {
         Schema::create('pull_request_images', function (Blueprint $table) {
             $table->id();
-            // The image's address: long and random, as the host's image proxy fetches it without signing in.
+            // The image's address: from its contents and tenant, keyed with the app's
+            // secret, so the same file uploaded again has the same one and nobody can
+            // guess it. Long and random-looking, as the host's image proxy fetches it
+            // without signing in.
             $table->string('key', 40)->unique();
-            $table->foreignId('tenant_id')->constrained()->cascadeOnDelete();
-            // Who asked for it. Kept when they leave: the image is in the team's pull requests.
+            // Emptied when the tenant is removed: the nightly prune then removes the
+            // file, and keeps the record for another try until that worked.
+            $table->foreignId('tenant_id')->nullable()->constrained()->nullOnDelete();
+            // Who uploaded it. Kept when they leave: the image is in the team's pull requests.
             $table->foreignId('user_id')->nullable()->constrained()->nullOnDelete();
             // The repository as workspace/slug: it may not be added to Review Central yet.
             $table->string('repository');
             $table->string('name');
-            // Empty until the file is uploaded. The disk and bucket it went to: a later change of either keeps it found.
-            $table->string('disk')->nullable();
+            // Where the file is: a later change of disk or bucket keeps it found.
+            $table->string('disk');
             $table->string('bucket')->nullable();
-            $table->string('path')->nullable();
-            $table->string('mime_type')->nullable();
-            $table->unsignedInteger('size')->nullable();
-            $table->timestamp('uploaded_at')->nullable();
+            $table->string('path');
+            $table->string('mime_type');
+            $table->unsignedInteger('size');
             $table->timestamps();
         });
     }

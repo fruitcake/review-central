@@ -9,35 +9,36 @@ use Database\Factories\PullRequestImageFactory;
 use Illuminate\Contracts\Filesystem\Filesystem;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
-use Illuminate\Database\Eloquent\MassPrunable;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Prunable;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
-use Illuminate\Support\Str;
 
 /**
- * An image an agent uploads to show in a pull request's description, such as a
+ * An image an agent uploaded to show in a pull request's description, such as a
  * screenshot of the change: neither Bitbucket nor GitHub takes one by its API.
  *
- * The upload-image tool makes one for the user and hands out an address to
- * upload the file to, signed for a short while. Once it is there, it is shown at
- * an address of its own that anyone who has it can open, as the host's image
- * proxy fetches it without signing in: the key is long and random for that.
+ * The upload-image tool hands out an address to upload to, signed for the user
+ * and a short while. Each upload is kept at an address made from its contents:
+ * the same file again gets the same address, another file another one, so an
+ * address once put in a description always shows the same image, and an upload
+ * that went wrong is simply done again. Anyone who has the address can open it,
+ * as the host's image proxy fetches it without signing in.
  *
  * @property int $id
  * @property string $key
- * @property int $tenant_id
+ * @property int|null $tenant_id
  * @property int|null $user_id
  * @property string $repository
  * @property string $name
- * @property string|null $disk
+ * @property string $disk
  * @property string|null $bucket
- * @property string|null $path
- * @property string|null $mime_type
- * @property int|null $size
- * @property CarbonInterface|null $uploaded_at
- * @property-read Tenant $tenant
+ * @property string $path
+ * @property string $mime_type
+ * @property int $size
+ * @property CarbonInterface|null $created_at
+ * @property-read Tenant|null $tenant
  * @property-read User|null $user
  */
 class PullRequestImage extends Model
@@ -45,16 +46,13 @@ class PullRequestImage extends Model
     /** @use HasFactory<PullRequestImageFactory> */
     use HasFactory;
 
-    use MassPrunable;
+    use Prunable;
 
     /** Minutes the upload address works. */
     public const UPLOAD_MINUTES = 15;
 
     /** The largest image taken: PHP's own default limit on a request's body, so a server left at it takes it too. */
     public const MAX_BYTES = 8 * 1024 * 1024;
-
-    /** The most pixels taken, so decoding one to check it cannot run out of memory. */
-    public const MAX_PIXELS = 40_000_000;
 
     /** The folder of the disk they are kept in. */
     public const FOLDER = 'pull-request-images';
@@ -66,69 +64,66 @@ class PullRequestImage extends Model
 
     protected function casts(): array
     {
-        return ['size' => 'integer', 'uploaded_at' => 'datetime'];
+        return ['size' => 'integer'];
     }
 
     /**
-     * A new one for the user to upload to.
+     * Where the user uploads an image for the repository to, for a short while.
      */
-    public static function start(User $user, Repository $repository, string $name): self
+    public static function uploadUrl(User $user, Repository $repository, string $name): string
     {
-        return self::query()->create([
-            'key' => Str::random(40),
-            'tenant_id' => $repository->tenant_id,
-            'user_id' => $user->getKey(),
+        return URL::temporarySignedRoute('api.pull-request-images.upload', now()->addMinutes(self::UPLOAD_MINUTES), [
+            'user' => $user->getKey(),
+            'tenant' => $repository->tenant_id,
             'repository' => $repository->fullName(),
             'name' => $name,
         ]);
     }
 
     /**
-     * The type of image the file is, for getimagesize(), or null when it is not
-     * one taken: another kind, too large to decode, or one that does not decode,
-     * such as a screenshot cut off halfway.
+     * The type of image the file is, for getimagesize(), or null when it is not one taken.
      */
     public static function imageType(string $contents): ?int
     {
         $size = $contents === '' ? false : @getimagesizefromstring($contents);
 
-        if ($size === false || ! in_array($size[2], self::TYPES, true) || $size[0] * $size[1] > self::MAX_PIXELS) {
-            return null;
-        }
-
-        return @imagecreatefromstring($contents) === false ? null : $size[2];
-    }
-
-    public function isUploaded(): bool
-    {
-        return $this->path !== null;
+        return $size !== false && in_array($size[2], self::TYPES, true) ? $size[2] : null;
     }
 
     /**
-     * Keeps the file, once: an address that was put in a description shows the
-     * same image for good. Nothing is recorded when the disk did not take it, so
-     * the same upload address can be tried again.
+     * Keeps an upload, or finds it kept already: the same file of the same
+     * tenant has the same key. Two uploads of it at once write the same bytes to
+     * the same place, and one record wins.
      *
      * @param  int  $type  What imageType() said of it.
-     * @return bool whether the disk took it
+     * @return self|null null when the disk did not take the file
      */
-    public function keep(string $contents, int $type): bool
+    public static function keep(Tenant $tenant, ?User $user, string $repository, string $name, string $contents, int $type): ?self
     {
-        $disk = self::diskToKeepOn();
-        $path = self::FOLDER.'/'.$this->tenant_id.'/'.$this->key.(image_type_to_extension($type) ?: '');
+        $key = substr(hash_hmac('sha256', $tenant->getKey().':'.$contents, (string) config('app.key')), 0, 40);
 
-        if (! rescue(fn (): bool => Storage::disk($disk)->put($path, $contents) !== false, false)) {
-            return false;
+        if (($kept = self::query()->where('key', $key)->first()) !== null) {
+            return $kept;
         }
 
-        return $this->forceFill([
+        $disk = self::diskToKeepOn();
+        $path = self::FOLDER.'/'.$tenant->getKey().'/'.$key.(image_type_to_extension($type) ?: '');
+
+        if (! rescue(fn (): bool => Storage::disk($disk)->put($path, $contents) !== false, false)) {
+            return null;
+        }
+
+        return self::query()->createOrFirst(['key' => $key], [
+            'tenant_id' => $tenant->getKey(),
+            'user_id' => $user?->getKey(),
+            'repository' => $repository,
+            'name' => $name,
             'disk' => $disk,
             'bucket' => config("filesystems.disks.{$disk}.bucket"),
             'path' => $path,
             'mime_type' => image_type_to_mime_type($type),
             'size' => strlen($contents),
-            'uploaded_at' => now(),
-        ])->save();
+        ]);
     }
 
     /**
@@ -136,22 +131,7 @@ class PullRequestImage extends Model
      */
     public function contents(): ?string
     {
-        if ($this->path === null) {
-            return null;
-        }
-
-        return rescue(fn (): ?string => $this->storage()->get((string) $this->path), null, report: false);
-    }
-
-    /**
-     * Removes the files of a tenant that is removed: its records go with it by
-     * the foreign key, and leave the files behind.
-     */
-    public static function forgetFilesOf(Tenant $tenant): void
-    {
-        self::query()->whereBelongsTo($tenant)->whereNotNull('path')->each(function (self $image): void {
-            $image->storage()->delete((string) $image->path);
-        });
+        return rescue(fn (): ?string => $this->storage()->get($this->path), null, report: false);
     }
 
     /**
@@ -170,18 +150,18 @@ class PullRequestImage extends Model
 
     /**
      * The disk it was kept on, with the bucket it went to: another one set on
-     * that disk since does not have it.
+     * that disk since does not have it. A key for the new bucket alone does not
+     * reach the old one; whoever moves to another bucket moves the files along.
      */
     protected function storage(): Filesystem
     {
-        $disk = $this->disk ?? (string) config('filesystems.default');
-        $settings = (array) config("filesystems.disks.{$disk}");
+        $settings = (array) config("filesystems.disks.{$this->disk}");
 
         if ($this->bucket !== null && ($settings['bucket'] ?? null) !== $this->bucket) {
             return Storage::build(['bucket' => $this->bucket] + $settings);
         }
 
-        return Storage::disk($disk);
+        return Storage::disk($this->disk);
     }
 
     /**
@@ -193,21 +173,34 @@ class PullRequestImage extends Model
     }
 
     /**
-     * Where its file is uploaded to, for a short while.
+     * The image as markdown, to put in the description as it is.
      */
-    public function uploadUrl(): string
+    public function markdown(): string
     {
-        return URL::temporarySignedRoute('api.pull-request-images.upload', now()->addMinutes(self::UPLOAD_MINUTES), ['key' => $this->key]);
+        $alt = trim((string) preg_replace('/[\s\[\]]+/', ' ', pathinfo($this->name, PATHINFO_FILENAME))) ?: 'image';
+
+        return "![{$alt}]({$this->url()})";
     }
 
     /**
-     * The ones never uploaded to, once their address no longer works.
+     * The images of a tenant that was removed: their files go first.
      *
      * @return Builder<self>
      */
     public function prunable(): Builder
     {
-        return self::query()->whereNull('path')->where('created_at', '<', now()->subDay());
+        return self::query()->whereNull('tenant_id');
+    }
+
+    /**
+     * Removes the file, then the record. A file the disk did not remove keeps its
+     * record, for the next night to try again.
+     */
+    public function prune(): bool
+    {
+        $gone = rescue(fn (): bool => $this->storage()->delete($this->path) || ! $this->storage()->exists($this->path), false);
+
+        return $gone && (bool) $this->delete();
     }
 
     /**

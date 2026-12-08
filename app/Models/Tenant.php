@@ -33,12 +33,6 @@ class Tenant extends Model
 
     protected $guarded = [];
 
-    protected static function booted(): void
-    {
-        // Their records go with the tenant by the foreign key, which leaves the files behind.
-        static::deleting(fn (Tenant $tenant) => PullRequestImage::forgetFilesOf($tenant));
-    }
-
     /** @var array<string, mixed> */
     protected $attributes = [
         'currency' => 'USD',

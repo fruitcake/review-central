@@ -16,11 +16,15 @@ class PullRequestImageFactory extends Factory
     public function definition(): array
     {
         return [
-            'key' => Str::random(40),
+            'key' => Str::lower(Str::random(40)),
             'tenant_id' => Tenant::factory(),
             'user_id' => User::factory(),
             'repository' => 'acme/shop',
             'name' => 'screenshot.png',
+            'disk' => 'local',
+            'path' => fn (array $attributes): string => PullRequestImage::FOLDER."/{$attributes['tenant_id']}/{$attributes['key']}.png",
+            'mime_type' => 'image/png',
+            'size' => 100,
         ];
     }
 }
