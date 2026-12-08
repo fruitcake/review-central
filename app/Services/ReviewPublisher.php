@@ -854,13 +854,13 @@ class ReviewPublisher
             return 'unchanged';
         }
 
-        $status = $repository->sourceControl()->updatePullRequestDescription($pullRequestId,
+        $answer = $repository->sourceControl()->updatePullRequestDescription($pullRequestId,
             $title,
             $updated,
         );
 
-        if ($status < 200 || $status >= 300) {
-            return 'refused: HTTP '.$status;
+        if (! $answer->successful()) {
+            return 'refused: '.$answer->describe();
         }
 
         return str_contains($current, self::DESCRIPTION_START) ? 'updated' : 'added';

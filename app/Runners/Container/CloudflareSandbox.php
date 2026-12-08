@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Runners\Container;
 
+use App\Exceptions\BranchGone;
 use App\Exceptions\ReviewStopped;
 use App\Llm\ProviderKeys;
 use App\Services\PlatformSettings;
@@ -559,13 +560,31 @@ class CloudflareSandbox extends Sandbox
             throw new RuntimeException("The Cloudflare Worker answered {$response->status()}: ".mb_substr((string) ($response->json('error') ?? $response->body()), 0, 300));
         }
 
+        // Whether the sandbox is cloning or fetching the repository: from the
+        // phase the Worker announces it with, until it announces the next one.
+        $cloning = false;
+        // What git said meanwhile, and what it says of a branch the host no longer has.
+        $said = '';
+        $ref = is_array($spec['clone'] ?? null) && is_string($spec['clone']['ref'] ?? null) ? $spec['clone']['ref'] : null;
+
         foreach ($this->events($response->toPsrResponse()->getBody()) as [$event, $data]) {
             if ($event === 'output' && is_string($data)) {
+                $said = $cloning ? mb_substr($said.$data, -4000) : $said;
                 $output?->__invoke('out', $data);
             } elseif ($event === 'note' && is_string($data)) {
+                if (str_starts_with($data, '##[phase] ')) {
+                    $cloning = in_array($data, ['##[phase] clone', '##[phase] fetch'], true);
+                }
+
                 $output?->__invoke('out', $data."\n");
             } elseif ($event === 'error') {
-                throw new RuntimeException('The Cloudflare sandbox did not run the step: '.mb_substr(is_string($data) ? $data : (string) json_encode($data), 0, 500));
+                $message = 'The Cloudflare sandbox did not run the step: '.mb_substr(is_string($data) ? $data : (string) json_encode($data), 0, 500);
+
+                // The branch itself missing, not the destination or the host: the
+                // review never had the code, as with a checkout on the worker that fails.
+                throw $cloning && $ref !== null && preg_match('/^fatal: couldn\'t find remote ref '.preg_quote($ref, '/').'\s*$/m', $said) === 1
+                    ? new BranchGone($message)
+                    : new RuntimeException($message);
             } elseif ($event === 'exit' && is_array($data)) {
                 return ['exitCode' => (int) ($data['exitCode'] ?? 1), 'seconds' => (int) ($data['seconds'] ?? 0), 'kept' => ($data['kept'] ?? false) === true, 'warm' => ($data['keptWarm'] ?? false) === true, 'samples' => self::samples($data['metrics']['samples'] ?? [])];
             }

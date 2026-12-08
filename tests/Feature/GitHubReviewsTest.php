@@ -17,3 +17,15 @@ it('reads every page of a GitHub pull request\'s reviews, where the newest are l
     expect($reviews)->toHaveCount(101)
         ->and(collect($participants)->firstWhere('user.nickname', 'nora')['state'])->toBe('approved');
 });
+
+it('says why GitHub refused a description, in its own words', function () {
+    Http::fake(['api.github.com/repos/acme/shop/pulls/7' => Http::response([
+        'message' => 'Validation Failed',
+        'errors' => [['resource' => 'PullRequest', 'code' => 'custom', 'field' => 'body', 'message' => 'body is too long (maximum is 65536 characters)']],
+    ], 422)]);
+
+    $answer = (new GitHubClient('acme', 'shop', 'token'))->updatePullRequestDescription('7', 'Title', 'Description');
+
+    expect($answer->successful())->toBeFalse()
+        ->and($answer->describe())->toBe('HTTP 422: Validation Failed; body is too long (maximum is 65536 characters)');
+});

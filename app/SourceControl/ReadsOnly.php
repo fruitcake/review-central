@@ -63,7 +63,7 @@ trait ReadsOnly
         throw $this->readOnly();
     }
 
-    public function updatePullRequestDescription(string $id, string $title, string $description): int
+    public function updatePullRequestDescription(string $id, string $title, string $description): HostAnswer
     {
         throw $this->readOnly();
     }
