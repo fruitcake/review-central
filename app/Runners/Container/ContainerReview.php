@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Runners\Container;
 
 use App\Enums\BuildState;
+use App\Exceptions\BranchGone;
 use App\Exceptions\CheckoutFailed;
 use App\Exceptions\ReviewStopped;
 use App\Models\Repository;
@@ -381,9 +382,10 @@ class ContainerReview
 
             return false;
         } catch (Throwable $exception) {
-            // Only a review that could not get the code, here or in a sandbox that
-            // clones for itself: one that had it failed for another reason.
-            $skipped = $trial === null && (! $checkedOut || $exception instanceof CheckoutFailed) ? $this->skipClosedBeforeReview($repository, $branch, $build) : null;
+            // Only a review that could not get the code: its checkout here, or a
+            // sandbox that clones for itself not finding the branch. One that had
+            // it failed for another reason, such as fetching the destination.
+            $skipped = $trial === null && (! $checkedOut || $exception instanceof BranchGone) ? $this->skipClosedBeforeReview($repository, $branch, $build) : null;
 
             if ($skipped === null) {
                 throw $exception;

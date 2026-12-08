@@ -1,6 +1,6 @@
 <?php
 
-use App\Exceptions\CheckoutFailed;
+use App\Exceptions\BranchGone;
 use App\Models\Repository;
 use App\Models\ReviewRun;
 use App\Runners\Container\CloudflareSandbox;
@@ -179,7 +179,7 @@ it('fails the step when the sandbox did not run it, and leaves nothing behind', 
     'the stream ends early' => [sandboxEvents([['output', 'Reviewing']]), 200, 'stopped answering before the step ended'],
 ]);
 
-it('tells a sandbox that could not clone the repository from one that failed later', function (array $events, bool $checkout) {
+it('tells a sandbox that did not find the branch from one that failed otherwise', function (array $events, bool $gone) {
     Process::fake(function ($process) {
         if (((array) $process->command)[0] === 'gzip') {
             File::put(end($process->command).'.gz', 'packed');
@@ -188,17 +188,20 @@ it('tells a sandbox that could not clone the repository from one that failed lat
         return Process::result();
     });
     Http::fake(['sandbox.example.com/*' => fn (Request $request) => $request->method() === 'POST' ? Http::response(sandboxEvents($events)) : Http::response([])]);
+    $clone = ['url' => 'https://bitbucket.org/acme/shop.git', 'authorization' => null, 'ref' => 'refs/heads/feature/export', 'name' => 'feature/export', 'commit' => str_repeat('a', 40), 'destination' => 'main', 'base' => null, 'since' => null];
 
     try {
-        app(CloudflareSandbox::class)->run('review-7-41-review', 'true', $this->work, [], trusted: false, timeout: 60);
+        app(CloudflareSandbox::class)->run('review-7-41-review', 'true', $this->work, [], trusted: false, timeout: 60, clone: $clone);
         $this->fail('The step did not fail.');
     } catch (RuntimeException $exception) {
-        expect($exception instanceof CheckoutFailed)->toBe($checkout);
+        expect($exception instanceof BranchGone)->toBe($gone);
     }
 })->with([
-    'the clone' => [[['note', '##[phase] clone'], ['error', 'The sandbox could not clone the repository (exit 128).']], true],
-    'the fetch of a warm sandbox' => [[['note', '##[phase] fetch'], ['error', 'The sandbox could not clone the repository (exit 128).']], true],
-    'after the clone' => [[['note', '##[phase] clone'], ['note', '##[phase] unpack'], ['error', 'Nothing in the bucket.']], false],
+    'the branch, in the clone' => [[['note', '##[phase] clone'], ['output', "fatal: couldn't find remote ref refs/heads/feature/export\n"], ['error', 'The sandbox could not clone the repository (exit 128).']], true],
+    'the branch, in the fetch of a warm sandbox' => [[['note', '##[phase] fetch'], ['output', "fatal: couldn't find remote ref refs/heads/feature/export\n"], ['error', 'The sandbox could not clone the repository (exit 128).']], true],
+    'the destination, in the clone' => [[['note', '##[phase] clone'], ['output', "fatal: couldn't find remote ref refs/heads/main\n"], ['error', 'The sandbox could not clone the repository (exit 128).']], false],
+    'the host, in the clone' => [[['note', '##[phase] clone'], ['output', "fatal: unable to access 'https://bitbucket.org/acme/shop.git/'\n"], ['error', 'The sandbox could not clone the repository (exit 128).']], false],
+    'after the clone' => [[['note', '##[phase] clone'], ['output', "fatal: couldn't find remote ref refs/heads/feature/export\n"], ['note', '##[phase] unpack'], ['error', 'Nothing in the bucket.']], false],
 ]);
 
 it('reports a step that failed in the sandbox by its exit code, as Docker does', function () {
