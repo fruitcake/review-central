@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Models;
 
 use Carbon\CarbonInterface;
+use Closure;
 use Database\Factories\PullRequestImageFactory;
 use Illuminate\Contracts\Filesystem\Filesystem;
 use Illuminate\Database\Eloquent\Builder;
@@ -12,8 +13,10 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Prunable;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
+use Illuminate\Support\Str;
 
 /**
  * An image an agent uploaded to show in a pull request's description, such as a
@@ -81,13 +84,29 @@ class PullRequestImage extends Model
     }
 
     /**
-     * The type of image the file is, for getimagesize(), or null when it is not one taken.
+     * The type of image the file is, for getimagesize(), or null when it is not
+     * one taken, or not whole: a file cut off on its way here lacks the end its
+     * format closes with. Read from the bytes alone, so no image library is
+     * needed, and an animated WebP is as whole as a still one.
      */
     public static function imageType(string $contents): ?int
     {
         $size = $contents === '' ? false : @getimagesizefromstring($contents);
 
-        return $size !== false && in_array($size[2], self::TYPES, true) ? $size[2] : null;
+        if ($size === false || ! in_array($size[2], self::TYPES, true)) {
+            return null;
+        }
+
+        $whole = match ($size[2]) {
+            IMAGETYPE_PNG => str_ends_with($contents, "IEND\xAE\x42\x60\x82"),
+            // Some cameras and editors leave a few bytes after the end marker.
+            IMAGETYPE_JPEG => str_contains(substr($contents, -64), "\xFF\xD9"),
+            IMAGETYPE_GIF => str_ends_with($contents, ';'),
+            // A WebP: RIFF says how long the rest of the file is.
+            default => strlen($contents) >= 12 && (unpack('V', substr($contents, 4, 4))[1] ?? 0) + 8 <= strlen($contents),
+        };
+
+        return $whole ? $size[2] : null;
     }
 
     /**
@@ -102,28 +121,61 @@ class PullRequestImage extends Model
     {
         $key = substr(hash_hmac('sha256', $tenant->getKey().':'.$contents, (string) config('app.key')), 0, 40);
 
+        // Kept already: its file written again only when it went missing, such as
+        // after a restore, so uploading it again mends the address.
         if (($kept = self::query()->where('key', $key)->first()) !== null) {
-            return $kept;
+            $there = rescue(fn (): bool => $kept->storage()->exists($kept->path), false, report: false);
+
+            return $there || self::write(fn (): Filesystem => $kept->storage(), $kept->path, $contents) ? $kept : null;
         }
 
         $disk = self::diskToKeepOn();
         $path = self::FOLDER.'/'.$tenant->getKey().'/'.$key.(image_type_to_extension($type) ?: '');
 
-        if (! rescue(fn (): bool => Storage::disk($disk)->put($path, $contents) !== false, false)) {
+        if (! self::write(fn (): Filesystem => Storage::disk($disk), $path, $contents)) {
             return null;
         }
 
-        return self::query()->createOrFirst(['key' => $key], [
-            'tenant_id' => $tenant->getKey(),
-            'user_id' => $user?->getKey(),
-            'repository' => $repository,
-            'name' => $name,
-            'disk' => $disk,
-            'bucket' => config("filesystems.disks.{$disk}.bucket"),
-            'path' => $path,
-            'mime_type' => image_type_to_mime_type($type),
-            'size' => strlen($contents),
-        ]);
+        try {
+            return self::query()->createOrFirst(['key' => $key], [
+                'tenant_id' => $tenant->getKey(),
+                'user_id' => $user?->getKey(),
+                'repository' => $repository,
+                'name' => $name,
+                'disk' => $disk,
+                'bucket' => config("filesystems.disks.{$disk}.bucket"),
+                'path' => $path,
+                'mime_type' => image_type_to_mime_type($type),
+                'size' => strlen($contents),
+            ]);
+        } catch (QueryException) {
+            // Not recorded, such as when the tenant was removed meanwhile: nothing
+            // would ever clean its file up, unless another upload recorded it.
+            if (! self::query()->where('key', $key)->exists()) {
+                rescue(fn (): bool => Storage::disk($disk)->delete($path), false);
+            }
+
+            return null;
+        }
+    }
+
+    /**
+     * Writes the file whole or not at all: to a name of its own first, then moved
+     * in place, so nobody reading the address meanwhile gets half of it.
+     *
+     * @param  Closure(): Filesystem  $storage  resolved here, as a disk that cannot be reached throws on that
+     */
+    protected static function write(Closure $storage, string $path, string $contents): bool
+    {
+        $part = $path.'.'.Str::random(8).'.part';
+
+        $written = rescue(fn (): bool => $storage()->put($part, $contents) !== false && $storage()->move($part, $path), false);
+
+        if (! $written) {
+            rescue(fn (): bool => $storage()->delete($part), false, report: false);
+        }
+
+        return $written;
     }
 
     /**

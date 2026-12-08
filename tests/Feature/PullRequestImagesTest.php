@@ -187,6 +187,45 @@ it('takes only a PNG, JPEG, GIF or WebP image', function (string $body) {
     'nothing' => '',
 ]);
 
+it('takes a whole image of each kind, and none cut off on its way', function (Closure $draw, bool $cut) {
+    Storage::fake();
+    ob_start();
+    $draw(imagecreatetruecolor(20, 10));
+    $file = (string) ob_get_clean();
+
+    ($this->put)(($this->address)(), $cut ? substr($file, 0, -20) : $file)
+        ->assertStatus($cut ? 422 : 201);
+})->with([
+    'a PNG' => [fn ($image) => imagepng($image), false],
+    'a JPEG' => [fn ($image) => imagejpeg($image), false],
+    'a GIF' => [fn ($image) => imagegif($image), false],
+    'a WebP' => [fn ($image) => imagewebp($image), false],
+    'a PNG cut off' => [fn ($image) => imagepng($image), true],
+    'a JPEG cut off' => [fn ($image) => imagejpeg($image), true],
+    'a WebP cut off' => [fn ($image) => imagewebp($image), true],
+]);
+
+it('writes the file of a kept image again when it went missing', function () {
+    Storage::fake();
+    $url = ($this->put)(($this->address)(), ($this->png)())->assertCreated()->json('url');
+    $image = PullRequestImage::query()->sole();
+    Storage::delete($image->path);
+
+    expect(($this->put)(($this->address)(), ($this->png)())->assertCreated()->json('url'))->toBe($url)
+        ->and($this->get($url)->assertOk()->getContent())->toBe(($this->png)())
+        // Written whole under another name first, and nothing of that left behind.
+        ->and(Storage::allFiles())->toBe([$image->path]);
+});
+
+it('leaves no file behind when its record could not be made, as when the tenant was removed meanwhile', function () {
+    Storage::fake();
+    $tenant = $this->repository->tenant;
+    $tenant->delete();
+
+    expect(PullRequestImage::keep($tenant, $this->member, 'acme/shop', 'export.png', ($this->png)(), IMAGETYPE_PNG))->toBeNull()
+        ->and(Storage::allFiles())->toBe([]);
+});
+
 it('refuses an image larger than 8 MB', function () {
     Storage::fake();
 
