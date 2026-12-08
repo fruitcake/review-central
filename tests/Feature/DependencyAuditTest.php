@@ -327,23 +327,24 @@ it('looks past a page of deployments that failed for the one that still runs', f
 });
 
 it('takes the newest deployment to the live environment, whatever order the host answers in', function () {
+    // The fields the schema names.
     $successful = fn (string $commit, string $environment, string $completedOn): array => [
-        'state' => ['name' => 'COMPLETED', 'status' => ['name' => 'SUCCESSFUL'], 'completed_on' => $completedOn],
+        'state' => ['name' => 'COMPLETED', 'status' => ['name' => 'SUCCESSFUL'], 'start_date' => '2026-11-01T09:00:00Z', 'completion_date' => $completedOn],
         'environment' => ['uuid' => $environment],
         'deployable' => ['commit' => ['hash' => str_repeat($commit, 40)]],
     ];
-    $next = 'https://api.bitbucket.org/2.0/repositories/acme/shop/deployments/?page=2';
 
-    // Oldest first, over two pages, with a newer one to staging in between.
+    // Oldest first, over two pages, with a newer one to staging in between, and
+    // the next link as Bitbucket has given it, which it would refuse as it is.
     ($this->hosts)(($this->lock)(['acme/http' => '2.4.5']), first: [
-        $next => Http::response(['values' => [
+        'https://api.bitbucket.org/2.0/repositories/acme/shop/deployments/?page=2' => Http::response(['values' => [
             $successful('e', '{live}', '2026-12-05T09:00:00.000000Z'),
             $successful('f', '{staging}', '2026-12-07T09:00:00.000000Z'),
         ]]),
         'api.bitbucket.org/2.0/repositories/acme/shop/deployments/*' => Http::response(['values' => [
             $successful('a', '{live}', '2026-11-20T09:00:00.000000Z'),
             $successful('b', '{live}', '2026-11-24T09:00:00.000000Z'),
-        ], 'next' => $next]),
+        ], 'next' => 'https://api.bitbucket.org/2.0/repositories/acme/shop/deployments/&page=2']),
         'api.bitbucket.org/2.0/repositories/acme/shop/src/'.str_repeat('e', 40).'/composer.lock' => Http::response(($this->lock)(['acme/http' => '2.4.5'])),
     ] + ($this->deployments)($this->vulnerable));
 

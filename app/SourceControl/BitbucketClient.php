@@ -494,7 +494,9 @@ class BitbucketClient implements FiltersSecrets, OpensPullRequests, ReadsBuilds,
                     continue;
                 }
 
-                $deployedAt = $deployment['state']['completed_on'] ?? $deployment['state']['started_on'] ?? null;
+                // The schema names completion_date and start_date; answers have carried completed_on and started_on.
+                $deployedAt = $deployment['state']['completion_date'] ?? $deployment['state']['completed_on']
+                    ?? $deployment['state']['start_date'] ?? $deployment['state']['started_on'] ?? null;
                 $deployedAt = is_string($deployedAt) ? $deployedAt : null;
                 $timestamp = $deployedAt === null ? null : rescue(fn (): float => (float) Carbon::parse($deployedAt)->format('U.u'), null, false);
 
@@ -505,7 +507,8 @@ class BitbucketClient implements FiltersSecrets, OpensPullRequests, ReadsBuilds,
                 }
             }
 
-            $url = (string) $response->json('next');
+            // Bitbucket has answered with a next link of "deployments/&page=2", which it then refuses (BCLOUD-23155).
+            $url = preg_replace('#/deployments/&#', '/deployments/?', (string) $response->json('next'), 1) ?? '';
         }
 
         return $newest;
