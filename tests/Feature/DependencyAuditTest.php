@@ -326,6 +326,34 @@ it('looks past a page of deployments that failed for the one that still runs', f
     expect($this->repository->refresh()->production_commit)->toBe(str_repeat('b', 40));
 });
 
+it('takes the newest deployment to the live environment, whatever order the host answers in', function () {
+    $successful = fn (string $commit, string $environment, string $completedOn): array => [
+        'state' => ['name' => 'COMPLETED', 'status' => ['name' => 'SUCCESSFUL'], 'completed_on' => $completedOn],
+        'environment' => ['uuid' => $environment],
+        'deployable' => ['commit' => ['hash' => str_repeat($commit, 40)]],
+    ];
+    $next = 'https://api.bitbucket.org/2.0/repositories/acme/shop/deployments/?page=2';
+
+    // Oldest first, over two pages, with a newer one to staging in between.
+    ($this->hosts)(($this->lock)(['acme/http' => '2.4.5']), first: [
+        $next => Http::response(['values' => [
+            $successful('e', '{live}', '2026-12-05T09:00:00.000000Z'),
+            $successful('f', '{staging}', '2026-12-07T09:00:00.000000Z'),
+        ]]),
+        'api.bitbucket.org/2.0/repositories/acme/shop/deployments/*' => Http::response(['values' => [
+            $successful('a', '{live}', '2026-11-20T09:00:00.000000Z'),
+            $successful('b', '{live}', '2026-11-24T09:00:00.000000Z'),
+        ], 'next' => $next]),
+        'api.bitbucket.org/2.0/repositories/acme/shop/src/'.str_repeat('e', 40).'/composer.lock' => Http::response(($this->lock)(['acme/http' => '2.4.5'])),
+    ] + ($this->deployments)($this->vulnerable));
+
+    app(DependencyAudit::class)->audit($this->repository);
+    $this->repository->refresh();
+
+    expect($this->repository->production_commit)->toBe(str_repeat('e', 40))
+        ->and($this->repository->production_deployed_at->toDateString())->toBe('2026-12-05');
+});
+
 it('audits the main branch alone with a token that may not read the deployments', function () {
     ($this->hosts)($this->vulnerable, first: ['api.bitbucket.org/2.0/repositories/acme/shop/environments/*' => Http::response([], 403)]);
 

@@ -7,6 +7,7 @@ namespace App\SourceControl;
 use App\Enums\BuildState;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Http;
 use Throwable;
 
@@ -466,35 +467,48 @@ class BitbucketClient implements FiltersSecrets, OpensPullRequests, ReadsBuilds,
     }
 
     /**
-     * The newest first, of which the first that completed successfully is what
-     * runs there: one that failed, was stopped or still waits to be started
-     * changed nothing.
+     * The newest of those that completed successfully is what runs there: one
+     * that failed, was stopped or still waits to be started changed nothing.
+     *
+     * Bitbucket documents neither the sort nor the environment filter of its
+     * deployments, and may answer oldest first or with other environments'
+     * deployments: every page is read, and the newest of this environment kept.
      */
     public function lastDeployment(string $id): ?array
     {
-        $url = $this->url('deployments/').'?'.http_build_query(['environment' => $id, 'sort' => '-state.started_on', 'pagelen' => 50]);
+        $url = $this->url('deployments/').'?'.http_build_query(['environment' => $id, 'sort' => '-state.started_on', 'pagelen' => 100]);
+        $newest = null;
+        $newestAt = null;
 
-        // Page after page: after a run of failed or waiting deployments the one
-        // that still runs there is further back.
         for ($page = 0; $url !== '' && $page < self::MAX_PAGES; $page++) {
             $response = $this->request(15)->get($url)->throw();
 
             foreach ((array) $response->json('values') as $deployment) {
                 $commit = $deployment['deployable']['commit']['hash'] ?? $deployment['release']['commit']['hash'] ?? null;
+                $environment = $deployment['environment']['uuid'] ?? null;
 
-                if (($deployment['state']['name'] ?? null) === 'COMPLETED'
-                    && ($deployment['state']['status']['name'] ?? null) === 'SUCCESSFUL'
-                    && is_string($commit) && preg_match('/^[0-9a-f]{40}$/', $commit) === 1) {
-                    $at = $deployment['state']['completed_on'] ?? $deployment['state']['started_on'] ?? null;
+                if (($deployment['state']['name'] ?? null) !== 'COMPLETED'
+                    || ($deployment['state']['status']['name'] ?? null) !== 'SUCCESSFUL'
+                    || ! is_string($commit) || preg_match('/^[0-9a-f]{40}$/', $commit) !== 1
+                    || (is_string($environment) && $environment !== $id)) {
+                    continue;
+                }
 
-                    return ['commit' => $commit, 'deployed_at' => is_string($at) ? $at : null];
+                $deployedAt = $deployment['state']['completed_on'] ?? $deployment['state']['started_on'] ?? null;
+                $deployedAt = is_string($deployedAt) ? $deployedAt : null;
+                $timestamp = $deployedAt === null ? null : rescue(fn (): float => (float) Carbon::parse($deployedAt)->format('U.u'), null, false);
+
+                // One without a time is only taken while there is none with one.
+                if ($newest === null || ($timestamp !== null && ($newestAt === null || $timestamp > $newestAt))) {
+                    $newest = ['commit' => $commit, 'deployed_at' => $deployedAt];
+                    $newestAt = $timestamp;
                 }
             }
 
             $url = (string) $response->json('next');
         }
 
-        return null;
+        return $newest;
     }
 
     public function fileAtCommit(string $commit, string $path): string|false|null
