@@ -199,6 +199,7 @@ it('tells a sandbox that did not find the branch from one that failed otherwise'
 })->with([
     'the branch, in the clone' => [[['note', '##[phase] clone'], ['output', "fatal: couldn't find remote ref refs/heads/feature/export\n"], ['error', 'The sandbox could not clone the repository (exit 128).']], true],
     'the branch, in the fetch of a warm sandbox' => [[['note', '##[phase] fetch'], ['output', "fatal: couldn't find remote ref refs/heads/feature/export\n"], ['error', 'The sandbox could not clone the repository (exit 128).']], true],
+    'a destination named like the branch, in the clone' => [[['note', '##[phase] clone'], ['output', "fatal: couldn't find remote ref refs/heads/feature/export-v2\n"], ['error', 'The sandbox could not clone the repository (exit 128).']], false],
     'the destination, in the clone' => [[['note', '##[phase] clone'], ['output', "fatal: couldn't find remote ref refs/heads/main\n"], ['error', 'The sandbox could not clone the repository (exit 128).']], false],
     'the host, in the clone' => [[['note', '##[phase] clone'], ['output', "fatal: unable to access 'https://bitbucket.org/acme/shop.git/'\n"], ['error', 'The sandbox could not clone the repository (exit 128).']], false],
     'after the clone' => [[['note', '##[phase] clone'], ['output', "fatal: couldn't find remote ref refs/heads/feature/export\n"], ['note', '##[phase] unpack'], ['error', 'Nothing in the bucket.']], false],

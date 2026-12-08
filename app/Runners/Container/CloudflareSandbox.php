@@ -582,7 +582,7 @@ class CloudflareSandbox extends Sandbox
 
                 // The branch itself missing, not the destination or the host: the
                 // review never had the code, as with a checkout on the worker that fails.
-                throw $cloning && $ref !== null && str_contains($said, "couldn't find remote ref {$ref}")
+                throw $cloning && $ref !== null && preg_match('/^fatal: couldn\'t find remote ref '.preg_quote($ref, '/').'\s*$/m', $said) === 1
                     ? new BranchGone($message)
                     : new RuntimeException($message);
             } elseif ($event === 'exit' && is_array($data)) {
