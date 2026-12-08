@@ -35,7 +35,7 @@ Report something only when you can point at the line and describe who can do wha
 - a guess about how it is deployed;
 - input from environment variables or command-line flags, which are trusted;
 - guessing a UUID, which cannot be guessed;
-- user input written to a log as it came (log spoofing), or user content reaching a model's prompt; a model's *output* reaching a query, a command or a page is a finding;
+- user input written to a log as it came (log spoofing), or user content reaching a model's prompt; a model's *output* is not excluded, but is untrusted input like any other, a finding only where it does harm;
 - code that only tests run;
 - a crash that harms nobody but the caller;
 - style, performance or maintainability.
