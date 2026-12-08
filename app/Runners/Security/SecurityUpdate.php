@@ -247,11 +247,11 @@ class SecurityUpdate
 
             if ($open !== null) {
                 $id = (int) $open['id'];
-                $status = $host->updatePullRequestDescription((string) $id, $title, $description);
+                $answer = $host->updatePullRequestDescription((string) $id, $title, $description);
 
                 // The branch has the new lock file by now, under the old words.
-                if ($status < 200 || $status >= 300) {
-                    $this->settle($repository, self::FAILED, "The branch was pushed, but the host refused the new title and description of the pull request ({$status}).", $key, $id);
+                if (! $answer->successful()) {
+                    $this->settle($repository, self::FAILED, "The branch was pushed, but the host refused the new title and description of the pull request ({$answer->describe()}).", $key, $id);
 
                     return;
                 }

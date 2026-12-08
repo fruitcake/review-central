@@ -66,11 +66,15 @@ class ReviewPublisherTest extends TestCase
     /** The pull request's head, read live by the fake so a test can push to it. */
     protected string $head = 'abc1234def5678';
 
-    protected function fakeBitbucket(array $comments = [], array $tasks = [], bool $postsFail = false): void
+    protected function fakeBitbucket(array $comments = [], array $tasks = [], bool $postsFail = false, ?array $descriptionRefused = null): void
     {
         $this->tasks = $tasks;
 
-        Http::fake(function (Request $request) use ($comments, $postsFail) {
+        Http::fake(function (Request $request) use ($comments, $postsFail, $descriptionRefused) {
+            if ($descriptionRefused !== null && $request->method() === 'PUT' && preg_match('#/pullrequests/\d+$#', (string) parse_url($request->url(), PHP_URL_PATH))) {
+                return Http::response($descriptionRefused, 400);
+            }
+
             // Bitbucket refusing the write is what a failed publication looks like
             // in practice: the review server can read the pull request, but nothing it posts
             // lands.
@@ -1289,6 +1293,16 @@ class ReviewPublisherTest extends TestCase
             ->assertJsonPath('publish.reason', 'a newer review is already published');
 
         $this->assertNull($this->publishedDescription(), 'The newer review was overwritten.');
+    }
+
+    public function test_it_says_why_the_host_refused_the_description(): void
+    {
+        $this->fakeBitbucket(descriptionRefused: ['type' => 'error', 'error' => ['message' => 'Bad request', 'fields' => ['description' => ['Too long.']]]]);
+
+        $this->report([$this->finding()])
+            ->assertOk()
+            ->assertJsonPath('publish.published', false)
+            ->assertJsonPath('publish.reason', 'the description could not be written (refused: HTTP 400: Bad request; description: Too long.)');
     }
 
     public function test_it_records_the_run_even_when_there_is_no_pull_request_to_publish_to(): void

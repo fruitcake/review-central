@@ -1537,6 +1537,28 @@ it('keeps a review failed when its pull request is still open, its branch still 
     'merged, the host not answering about the branch' => ['MERGED', null],
 ]);
 
+it('skips a review whose sandbox could not clone the branch of a pull request merged since', function () {
+    Http::fake([
+        'api.bitbucket.org/2.0/repositories/acme/shop/pullrequests/570' => Http::response(['id' => 570, 'state' => 'MERGED']),
+        'api.bitbucket.org/*' => Http::response([]),
+    ]);
+    fakeSteps(whileReviewing: function () {
+        ReviewRun::query()->create([
+            'tenant_id' => $this->repository->tenant_id, 'repository_id' => $this->repository->id, 'workspace' => 'acme', 'slug' => 'shop', 'pull_request_id' => 570,
+            'branch' => 'feature/export', 'commit' => str_repeat('a', 40), 'build_number' => 41, 'status' => ReviewRun::STATUS_RUNNING, 'started_at' => now(),
+        ]);
+
+        throw new CheckoutFailed('The Cloudflare sandbox did not run the step: The sandbox could not clone the repository (exit 128).');
+    });
+    $this->partialMock(Checkout::class)->shouldReceive('remoteHas')->andReturn(false);
+
+    app(ContainerReview::class)->run($this->repository, 'feature/export', null, 41);
+
+    expect(ReviewRun::query()->where('build_number', 41)->sole())
+        ->status->toBe(ReviewRun::STATUS_SKIPPED)
+        ->summary->toContain('the pull request was merged, and its branch removed');
+});
+
 it('keeps a review failed that had the code when its pull request was merged and its branch removed', function () {
     Http::fake([
         'api.bitbucket.org/2.0/repositories/acme/shop/pullrequests/570' => Http::response(['id' => 570, 'state' => 'MERGED']),

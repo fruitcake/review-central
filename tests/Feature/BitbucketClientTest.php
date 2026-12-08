@@ -15,7 +15,7 @@ it('asks Bitbucket again when it drops the connection, for what is safe to ask t
 
     $status = (new BitbucketClient('acme', 'shop', 'token'))->updatePullRequestDescription('47', 'Title', 'Description');
 
-    expect($status)->toBe(200);
+    expect($status->status)->toBe(200);
     Http::assertSentCount(2);
 });
 
@@ -40,4 +40,15 @@ it('does not ask again after a time-out: a slow Bitbucket stays slow', function 
         ->toThrow(ConnectionException::class);
 
     Http::assertSentCount(1);
+});
+
+it('says why Bitbucket refused a description, with the field it names', function () {
+    Http::fake(['api.bitbucket.org/*' => Http::response([
+        'type' => 'error',
+        'error' => ['message' => 'Bad request', 'fields' => ['description' => ['Too long.']]],
+    ], 400)]);
+
+    $answer = (new BitbucketClient('acme', 'shop', 'token'))->updatePullRequestDescription('47', 'Title', 'Description');
+
+    expect($answer->describe())->toBe('HTTP 400: Bad request; description: Too long.');
 });

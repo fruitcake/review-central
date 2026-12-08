@@ -231,9 +231,9 @@ class BitbucketClient implements FiltersSecrets, OpensPullRequests, ReadsBuilds,
         $this->request(15)->post($this->url("pullrequests/{$id}/decline"))->throw();
     }
 
-    public function updatePullRequestDescription(string $id, string $title, string $description): int
+    public function updatePullRequestDescription(string $id, string $title, string $description): HostAnswer
     {
-        return $this->request(20)->put($this->url("pullrequests/{$id}"), ['title' => $title, 'description' => $description])->status();
+        return HostAnswer::from($this->request(20)->put($this->url("pullrequests/{$id}"), ['title' => $title, 'description' => $description]));
     }
 
     public function approve(string $id, bool $approved, ?string $commit = null): int

@@ -381,8 +381,9 @@ class ContainerReview
 
             return false;
         } catch (Throwable $exception) {
-            // Only a review that could not get the code: one that had it failed for another reason.
-            $skipped = $trial === null && ! $checkedOut ? $this->skipClosedBeforeReview($repository, $branch, $build) : null;
+            // Only a review that could not get the code, here or in a sandbox that
+            // clones for itself: one that had it failed for another reason.
+            $skipped = $trial === null && (! $checkedOut || $exception instanceof CheckoutFailed) ? $this->skipClosedBeforeReview($repository, $branch, $build) : null;
 
             if ($skipped === null) {
                 throw $exception;

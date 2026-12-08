@@ -1,5 +1,6 @@
 <?php
 
+use App\Exceptions\CheckoutFailed;
 use App\Models\Repository;
 use App\Models\ReviewRun;
 use App\Runners\Container\CloudflareSandbox;
@@ -176,6 +177,28 @@ it('fails the step when the sandbox did not run it, and leaves nothing behind', 
     'the Worker refuses' => ['{"error":"Not allowed."}', 401, 'The Cloudflare Worker answered 401: Not allowed.'],
     'the sandbox does not start' => [sandboxEvents([['error', 'The sandbox did not start within a minute.']]), 200, 'did not run the step: The sandbox did not start within a minute.'],
     'the stream ends early' => [sandboxEvents([['output', 'Reviewing']]), 200, 'stopped answering before the step ended'],
+]);
+
+it('tells a sandbox that could not clone the repository from one that failed later', function (array $events, bool $checkout) {
+    Process::fake(function ($process) {
+        if (((array) $process->command)[0] === 'gzip') {
+            File::put(end($process->command).'.gz', 'packed');
+        }
+
+        return Process::result();
+    });
+    Http::fake(['sandbox.example.com/*' => fn (Request $request) => $request->method() === 'POST' ? Http::response(sandboxEvents($events)) : Http::response([])]);
+
+    try {
+        app(CloudflareSandbox::class)->run('review-7-41-review', 'true', $this->work, [], trusted: false, timeout: 60);
+        $this->fail('The step did not fail.');
+    } catch (RuntimeException $exception) {
+        expect($exception instanceof CheckoutFailed)->toBe($checkout);
+    }
+})->with([
+    'the clone' => [[['note', '##[phase] clone'], ['error', 'The sandbox could not clone the repository (exit 128).']], true],
+    'the fetch of a warm sandbox' => [[['note', '##[phase] fetch'], ['error', 'The sandbox could not clone the repository (exit 128).']], true],
+    'after the clone' => [[['note', '##[phase] clone'], ['note', '##[phase] unpack'], ['error', 'Nothing in the bucket.']], false],
 ]);
 
 it('reports a step that failed in the sandbox by its exit code, as Docker does', function () {
