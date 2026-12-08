@@ -205,6 +205,26 @@ it('takes a whole image of each kind, and none cut off on its way', function (Cl
     'a WebP cut off' => [fn ($image) => imagewebp($image), true],
 ]);
 
+it('takes no PNG cut off where a PNG kept inside one of its chunks ends', function () {
+    Storage::fake();
+    $png = ($this->png)();
+    $chunk = fn (string $type, string $data): string => pack('N', strlen($data)).$type.$data.pack('N', crc32($type.$data));
+    // The signature and the header of the outer image, then a private chunk holding a whole PNG,
+    // cut off where that one ends: before the chunk's checksum and the outer image's data.
+    $cut = substr(substr($png, 0, 33).$chunk('prVt', $png), 0, -4);
+
+    ($this->put)(($this->address)(), $cut)->assertStatus(422);
+});
+
+it('takes a whole JPEG with bytes after its end marker', function () {
+    Storage::fake();
+    ob_start();
+    imagejpeg(imagecreatetruecolor(20, 10));
+    $jpeg = (string) ob_get_clean();
+
+    ($this->put)(($this->address)(), $jpeg.str_repeat("\0", 100))->assertCreated();
+});
+
 it('writes the file of a kept image again when it went missing', function () {
     Storage::fake();
     $url = ($this->put)(($this->address)(), ($this->png)())->assertCreated()->json('url');
@@ -224,6 +244,28 @@ it('leaves no file behind when its record could not be made, as when the tenant 
 
     expect(PullRequestImage::keep($tenant, $this->member, 'acme/shop', 'export.png', ($this->png)(), IMAGETYPE_PNG))->toBeNull()
         ->and(Storage::allFiles())->toBe([]);
+});
+
+it('records the file of an upload whose tenant was removed meanwhile for the night, when the disk would not remove it', function () {
+    $disk = Mockery::mock(Storage::fake());
+    $disk->shouldReceive('delete')->andReturn(false);
+    Storage::set('local', $disk);
+    $tenant = $this->repository->tenant;
+    $tenant->delete();
+
+    expect(PullRequestImage::keep($tenant, $this->member, 'acme/shop', 'export.png', ($this->png)(), IMAGETYPE_PNG))->toBeNull()
+        ->and(PullRequestImage::query()->sole()->tenant_id)->toBeNull();
+});
+
+it('writes nothing again for an image of a removed tenant', function () {
+    Storage::fake();
+    ($this->put)(($this->address)(), ($this->png)())->assertCreated();
+    $image = PullRequestImage::query()->sole();
+    Storage::delete($image->path);
+    $image->forceFill(['tenant_id' => null])->save();
+
+    expect(PullRequestImage::keep($this->repository->tenant, $this->member, 'acme/shop', 'export.png', ($this->png)(), IMAGETYPE_PNG))->toBeNull();
+    Storage::assertMissing($image->path);
 });
 
 it('refuses an image larger than 8 MB', function () {
