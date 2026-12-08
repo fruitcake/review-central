@@ -17,7 +17,7 @@ use Laravel\Mcp\Server\Attributes\Description;
 
     Use it when the change moved on after the pull request was opened, so the description no longer says what the branch does. Write the whole description again, not only what changed, as for `create-pull-request`. Leave the title out to keep it. The AI review's own section in the description is kept as it is; leave it out of what you write.
 
-    Only call it after the user has seen the new title and description and said yes in this conversation: the pull request is under their name.
+    Only call it when the user asked in this conversation for work on this pull request, such as taking it through review: the pull request is under their name. That request is their agreement; say in your reply what changed in the description.
     TXT)]
 class UpdatePullRequestTool extends ReviewTool
 {

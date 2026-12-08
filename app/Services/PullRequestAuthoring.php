@@ -73,10 +73,10 @@ class PullRequestAuthoring
             throw new ActionRefused("Pull request #{$id} is not yours: only the title and description of a pull request you opened are rewritten. Suggest the change to its author instead.");
         }
 
-        $status = $host->updatePullRequestDescription((string) $id, $title ?? (string) ($current['title'] ?? ''), $this->keepingReview($description, (string) ($current['description'] ?? '')));
+        $answer = $host->updatePullRequestDescription((string) $id, $title ?? (string) ($current['title'] ?? ''), $this->keepingReview($description, (string) ($current['description'] ?? '')));
 
-        if ($status < 200 || $status >= 300) {
-            throw new ActionRefused("{$repository->fullName()} refused the change to #{$id} ({$status}).");
+        if (! $answer->successful()) {
+            throw new ActionRefused("{$repository->fullName()} refused the change to #{$id} ({$answer->describe()}).");
         }
 
         return ['id' => $id, 'url' => $host->pullRequestUrl($id)];

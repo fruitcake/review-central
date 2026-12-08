@@ -114,9 +114,10 @@ interface SourceControl
     public function resolvePullRequestTask(string $id, int $taskId, string $content): array;
 
     /**
-     * @return int the HTTP status, which the caller reads rather than an exception
+     * The host's answer, which the caller reads rather than an exception: its
+     * status, and when it refused, its words for why.
      */
-    public function updatePullRequestDescription(string $id, string $title, string $description): int;
+    public function updatePullRequestDescription(string $id, string $title, string $description): HostAnswer;
 
     /**
      * Approves the pull request, or withdraws the approval. Where the host ties a

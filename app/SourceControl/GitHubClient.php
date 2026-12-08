@@ -397,9 +397,9 @@ class GitHubClient implements FiltersSecrets, OpensPullRequests, ReadsBuilds, So
         $this->request(15)->patch($this->url("pulls/{$id}"), ['state' => 'closed'])->throw();
     }
 
-    public function updatePullRequestDescription(string $id, string $title, string $description): int
+    public function updatePullRequestDescription(string $id, string $title, string $description): HostAnswer
     {
-        return $this->request(15)->patch($this->url("pulls/{$id}"), ['title' => $title, 'body' => $description])->status();
+        return HostAnswer::from($this->request(15)->patch($this->url("pulls/{$id}"), ['title' => $title, 'body' => $description]));
     }
 
     /**
