@@ -225,6 +225,19 @@ it('takes a whole JPEG with bytes after its end marker', function () {
     ($this->put)(($this->address)(), $jpeg.str_repeat("\0", 100))->assertCreated();
 });
 
+it('takes a JPEG with a fill byte before a restart marker in its image data', function () {
+    Storage::fake();
+    ob_start();
+    imagejpeg(imagecreatetruecolor(20, 10));
+    $jpeg = (string) ob_get_clean();
+    // Image data starts after the start-of-scan segment; a padded restart goes in it, followed by more data.
+    $scan = strpos($jpeg, "\xFF\xDA");
+    $data = $scan + 2 + unpack('n', substr($jpeg, $scan + 2, 2))[1];
+    $padded = substr($jpeg, 0, $data)."\x12\xFF\xFF\xD0\x34".substr($jpeg, $data);
+
+    ($this->put)(($this->address)(), $padded)->assertCreated();
+});
+
 it('writes the file of a kept image again when it went missing', function () {
     Storage::fake();
     $url = ($this->put)(($this->address)(), ($this->png)())->assertCreated()->json('url');

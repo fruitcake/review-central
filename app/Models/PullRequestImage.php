@@ -180,7 +180,8 @@ class PullRequestImage extends Model
                 continue;
             }
 
-            // Image data runs to the next marker: FF 00 is a byte of it, FF D0-D7 a restart in it.
+            // Image data runs to the next marker: FF 00 is a byte of it, FF D0-D7 a restart in it,
+            // also with fill bytes before it.
             while (true) {
                 $offset = strpos($contents, "\xFF", min($offset, $length));
 
@@ -189,6 +190,13 @@ class PullRequestImage extends Model
                 }
 
                 $next = ord($contents[$offset + 1]);
+
+                // A fill byte before a marker: the marker is decided by the byte after it.
+                if ($next === 0xFF) {
+                    $offset++;
+
+                    continue;
+                }
 
                 if ($next !== 0x00 && ($next < 0xD0 || $next > 0xD7)) {
                     break;
