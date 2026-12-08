@@ -3,12 +3,19 @@
 use App\Http\Controllers\Api\GitHubAppWebhookController;
 use App\Http\Controllers\Api\RunnerController;
 use App\Http\Controllers\Api\WebhookController;
+use App\Http\Controllers\PullRequestImageController;
 use App\Http\Middleware\AuthenticateRunner;
 use Illuminate\Support\Facades\Route;
 
 // Before the connection's own: "github-app" is never a connection's key, which is 32 letters and digits.
 Route::post('/webhooks/github-app', GitHubAppWebhookController::class)->name('api.webhooks.github-app');
 Route::post('/webhooks/{key}', WebhookController::class)->name('api.webhooks');
+
+// An image for a pull request's description: uploaded to the address
+// upload-image signed, then shown to anyone with its own address, made from its
+// contents, as the host's image proxy fetches it without signing in.
+Route::put('/pull-request-images', [PullRequestImageController::class, 'upload'])->middleware(['signed', 'throttle:30,1,pull-request-image-uploads'])->name('api.pull-request-images.upload');
+Route::get('/pull-request-images/{key}', [PullRequestImageController::class, 'show'])->where('key', '[a-f0-9]{40}')->middleware('throttle:600,1,pull-request-images')->name('api.pull-request-images.show');
 
 // The local runner: a machine of a tenant's own asks for a review, runs it and
 // leaves its report. Let in by the token an admin gave it, not as a user.

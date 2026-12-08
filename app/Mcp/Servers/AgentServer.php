@@ -24,6 +24,7 @@ use App\Mcp\Tools\TicketAttachmentTool;
 use App\Mcp\Tools\TicketTool;
 use App\Mcp\Tools\UpdateOpenFindingsTool;
 use App\Mcp\Tools\UpdatePullRequestTool;
+use App\Mcp\Tools\UploadImageTool;
 use Laravel\Mcp\Server;
 use Laravel\Mcp\Server\Attributes\Instructions;
 use Laravel\Mcp\Server\Attributes\Name;
@@ -43,7 +44,7 @@ use Laravel\Mcp\Server\Attributes\Version;
 
     After a review: `pull-request-feedback` gives the newest review with its findings, those that hold the merge first, with the replies in each finding's thread. Fix what holds. When `pull_request.merge.conflicts` is true, the destination branch has to be merged in first. When a finding is unclear, `ask-reviewer` asks the reviewer about it and `reviewer-answer` reads the answer. Record the verdict on all findings in one `settle-findings` call, the verdict the user would give: when they asked you to handle the review, settle without asking about each and ask only about one you could not decide. Every finding gets one, also those fixed straight away: the verdicts are the team's statistics of the review. Settle before pushing the fixes, since the push starts a new review and the one you read then takes no verdicts. Use `valid` for what is or will be fixed, `not_a_problem` or `wrong` with the reason for the rest, and a reply with the evidence on those, so the next review reads it. A fixed finding needs no reply. A comment a colleague left (`pull-request-feedback` with `comments: true`) is answered in its thread with `reply-to-comment`, under the user's own name and only with text they agreed to.
 
-    Once the change is pushed, `create-pull-request` opens its pull request under the user's own name, and `update-pull-request` rewrites the title and description of one of theirs when the change moved on. A user who asked for the pull request, or to take the change through review, agreed to both: the text needs no separate yes. Say in your reply what you posted.
+    Once the change is pushed, `create-pull-request` opens its pull request under the user's own name, and `update-pull-request` rewrites the title and description of one of theirs when the change moved on. A user who asked for the pull request, or to take the change through review, agreed to both: the text needs no separate yes. Say in your reply what you posted. An image for the description, such as a screenshot, is uploaded with `upload-image`, which returns the markdown to put in it.
 
     Starting a review costs money and posts on the pull request: a push starts one by itself, and `request-review` starts one without a push, only after the user agreed. A rule changes every later review: `add-review-rule` only with wording the user agreed to, and only for an admin of the tenant (`review-rules` says whether they are). Rules can also live in the repository's own rule files, such as .ai/rules, where every agent tool reads them: `review-rules` says how to move them there, with a pull request after the user agreed. After the merge the review turns off the ones it finds there by itself; `check-review-rules` does so now.
 
@@ -69,6 +70,7 @@ class AgentServer extends Server
         RequestReviewTool::class,
         CreatePullRequestTool::class,
         UpdatePullRequestTool::class,
+        UploadImageTool::class,
         AddReviewRuleTool::class,
         UpdateOpenFindingsTool::class,
         CheckReviewRulesTool::class,
