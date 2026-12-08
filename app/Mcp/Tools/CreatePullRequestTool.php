@@ -18,7 +18,7 @@ use Laravel\Mcp\Server\Attributes\Description;
 
     Push the branch first. The review grades the pull request against its title and description, so write them for that reader: what changes and why, what to look at first, the risk, the decisions that look like mistakes, and what you noticed but did not change. Scale it to the change: a small fix gets one to three sentences. Put the ticket reference in the title, such as "CRM-123 Guard the scheduler", because that is how the review finds the ticket.
 
-    Only call it after the user has seen the title and description and said yes in this conversation: the pull request is posted under their name, and a review starts on it.
+    Only call it when the user asked in this conversation for the pull request, or to take the change through review: the pull request is posted under their name, and a review starts on it. That request is their agreement; the title and description need no separate yes. Put the link and the title in your reply.
 
     A branch that already has an open pull request gets an error with its link instead of a second one: use `update-pull-request` for that one.
     TXT)]
