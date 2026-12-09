@@ -2,9 +2,9 @@ Read `.review-instructions/skill.md` when that file exists, and `.review/skill/S
 
 Two exceptions, both forced by this runtime rather than chosen:
 
-1. You have no subagents. Where SKILL.md hands work to one, including the pr-review-toolkit agents in START ANALYSIS Phase 1 step 2 and the parallel verification dispatch in step 4, do that work yourself, one candidate at a time, to the same standard: read the files, run the searches, and answer VERIFIED, FALSE POSITIVE or UNCLEAR with the source line it rests on. The gate is unchanged; only who applies it is.
+1. You have no subagents. Where SKILL.md or a step added to it hands work to one, do that work yourself, one candidate at a time, to the same standard: read the files, run the searches, and answer VERIFIED, FALSE POSITIVE or UNCLEAR with the source line it rests on. The gate is unchanged; only who applies it is.
 
-2. SKILL.md names Claude Code tools this runtime never has - the Skill and Task tools, the pr-review-toolkit plugin, the code-review skill and the advisor tool. Load a skill it names by reading its SKILL.md under .claude/skills/, and do what a subagent would have done yourself, as in 1. Do not list these as unavailable: their absence is expected and says nothing about this run.
+2. Where SKILL.md names a Claude Code tool this runtime never has (the Skill or Task tool, a plugin's agents, the code-review skill, the advisor tool), do that work yourself as in 1, and load a skill it names by reading its SKILL.md under .claude/skills/. Do not list these as unavailable: their absence is expected and says nothing about this run.
 
 Your tools are read, grep, find, ls, bash and submit_review. Search with grep and find rather than through bash where they do the job. Change no file in the checkout.
 
