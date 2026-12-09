@@ -314,5 +314,18 @@ it('runs Claude\'s extra passes without the advisor, which a Sonnet session can 
     expect(json_decode(File::get("{$dir}/passes-settings.json"), true))->toBe(['model' => 'opus'])
         ->and(json_decode(File::get("{$dir}/review-settings.json"), true))->toBe(['model' => 'opus', 'advisorModel' => 'opus']);
 
+    // Where those settings cannot be written, the passes keep the review's own rather than none.
+    $jq = trim(Process::run(['sh', '-c', 'command -v jq'])->output());
+    File::put("{$dir}/bin/jq", "#!/bin/sh\n[ \"\$1\" = 'del(.advisorModel)' ] && exit 1\nexec {$jq} \"\$@\"\n");
+    chmod("{$dir}/bin/jq", 0755);
+
+    $result = Process::path($dir)->env([
+        'PATH' => "{$dir}/bin:".getenv('PATH'), 'HOME' => "{$dir}/home", 'REVIEW_LOCAL' => 'true', 'REVIEW_AGENT_CONFIG' => "{$dir}/config.json",
+        'REVIEW_EXTRA_PASSES' => 'true', 'BITBUCKET_PR_DESTINATION_BRANCH' => 'main', 'BITBUCKET_COMMIT' => 'HEAD',
+    ])->run(['sh', resource_path('review/skill/run-claude.sh')]);
+
+    expect($result->output())->toContain("Could not write the passes' settings without the advisor, so they run on the review's own.")
+        ->and(json_decode(File::get("{$dir}/passes-settings.json"), true))->toBe(['model' => 'opus', 'advisorModel' => 'opus']);
+
     File::deleteDirectory($dir);
 });

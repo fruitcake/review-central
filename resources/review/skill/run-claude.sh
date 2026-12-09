@@ -246,11 +246,17 @@ if [ "${REVIEW_EXTRA_PASSES:-false}" = "true" ]; then
     _cbudget=${CLAUDE_REVIEW_CANDIDATES_BUDGET:-8}
     # Without the advisor, as the verify pass: the candidates prompt never consults it,
     # and a Sonnet executor refuses some advisor models outright, failing the whole pass.
+    # Where that file cannot be written, the review's own settings: an empty one would
+    # start the pass without the denials and hooks setting that the config carries.
     _cconfig=$(mktemp)
-    jq 'del(.advisorModel)' "$CONFIG" > "$_cconfig"
+    _csettings=$_cconfig
+    if ! jq 'del(.advisorModel)' "$CONFIG" > "$_cconfig" || [ ! -s "$_cconfig" ]; then
+      echo "Could not write the passes' settings without the advisor, so they run on the review's own."
+      _csettings=$CONFIG
+    fi
     # shellcheck disable=SC2046
     env $(reviewer_env 'ANTHROPIC_API_KEY|ANTHROPIC_BASE_URL|CLAUDE_CODE_[A-Z0-9_]+|CLAUDE_CONFIG_DIR') "$FOREGROUND" "$CLAUDE" -p \
-      --settings "$_cconfig" \
+      --settings "$_csettings" \
       --model "$_cmodel" \
       --permission-mode auto \
       --mcp-config "$MCP_CONFIG" \
