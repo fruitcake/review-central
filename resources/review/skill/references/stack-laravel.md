@@ -9,7 +9,7 @@ The stack's own rules come from the stack's own skills where the repository has 
 
 ## What the step gives you
 
-`vendor/` is installed as production has it, without the development packages: read a package's own code there before judging its API. There is no database and no `.env`.
+`vendor/` is installed without the development packages when Composer could run: read a package's own code there before judging its API. There is no database and no `.env`.
 
 ## Where the wiring lives
 

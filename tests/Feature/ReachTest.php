@@ -136,6 +136,27 @@ it('says of a Livewire action the page it runs on, and that its own request runs
     expect(($this->reach)())->toContain("- `app/Livewire/Booking.php::pay` (on the page GET|HEAD /booking; behind auth: an action's own request runs only the middleware Livewire persists), through `createParticipant`");
 });
 
+it('says when its search limit cut the callers short, so a missing path does not read as none', function () {
+    // More callers of the check than one run searches for.
+    $methods = implode("\n", array_map(fn (int $i): string => "    public function step{$i}(Lesson \$lesson, \$member)\n    {\n        return \$lesson->moduleAccessError(\$member);\n    }\n", range(1, 320)));
+    ($this->put)('app/Services/Steps.php', "<?php\n\nclass Steps\n{\n{$methods}}\n");
+    ($this->git)('add', '-A');
+    ($this->git)('commit', '-qm', 'Steps');
+    ($this->put)('app/Models/Lesson.php', str_replace('return null;', "return \$this->invited(\$member) ? null : 'Not invited';", File::get("{$this->dir}/app/Models/Lesson.php")));
+    ($this->git)('commit', '-qam', 'Only invited members');
+
+    expect(($this->reach)())
+        ->toContain('BookingController.php::store')
+        ->toContain('(the search limit was reached: callers past it are not listed, so a path missing here is not proof that there is none)');
+});
+
+it('does not mention the search limit when it was not reached', function () {
+    ($this->put)('app/Models/Lesson.php', str_replace('return null;', "return \$this->invited(\$member) ? null : 'Not invited';", File::get("{$this->dir}/app/Models/Lesson.php")));
+    ($this->git)('commit', '-qam', 'Only invited members');
+
+    expect(($this->reach)())->toContain('REACH:')->not->toContain('search limit');
+});
+
 it('says nothing when the change makes no check', function () {
     ($this->put)('app/Services/PaymentService.php', str_replace('$lesson->createParticipant($member);', "\$lesson->createParticipant(\$member);\n        logger('paid');", File::get("{$this->dir}/app/Services/PaymentService.php")));
     ($this->git)('commit', '-qam', 'Log payments');

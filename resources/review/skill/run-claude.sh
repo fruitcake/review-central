@@ -244,8 +244,12 @@ if [ "${REVIEW_EXTRA_PASSES:-false}" = "true" ]; then
     _cprompt=$(mktemp)
     sed "s|{{RANGE}}|$_range|g" "$HERE/candidates-prompt.md" > "$_cprompt"
     _cbudget=${CLAUDE_REVIEW_CANDIDATES_BUDGET:-8}
+    # Without the advisor, as the verify pass: the candidates prompt never consults it,
+    # and a Sonnet executor refuses some advisor models outright, failing the whole pass.
+    # CLAUDE_CODE_DISABLE_ADVISOR_TOOL ignores advisorModel wherever it is set, project
+    # settings of a local run included, so the review's own settings serve unchanged.
     # shellcheck disable=SC2046
-    env $(reviewer_env 'ANTHROPIC_API_KEY|ANTHROPIC_BASE_URL|CLAUDE_CODE_[A-Z0-9_]+|CLAUDE_CONFIG_DIR') "$FOREGROUND" "$CLAUDE" -p \
+    env $(reviewer_env 'ANTHROPIC_API_KEY|ANTHROPIC_BASE_URL|CLAUDE_CODE_[A-Z0-9_]+|CLAUDE_CONFIG_DIR') CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1 "$FOREGROUND" "$CLAUDE" -p \
       --settings "$CONFIG" \
       --model "$_cmodel" \
       --permission-mode auto \
@@ -313,7 +317,7 @@ verify_one() {
   _vconfig=$(mktemp)
   jq --arg model "${REVIEW_VERIFY_MODEL:-sonnet}" '.model = $model | del(.advisorModel, .effortLevel)' "$CONFIG" > "$_vconfig"
   # shellcheck disable=SC2046
-  env $(reviewer_env 'ANTHROPIC_API_KEY|ANTHROPIC_BASE_URL|CLAUDE_CODE_[A-Z0-9_]+|CLAUDE_CONFIG_DIR') "$FOREGROUND" "$CLAUDE" -p \
+  env $(reviewer_env 'ANTHROPIC_API_KEY|ANTHROPIC_BASE_URL|CLAUDE_CODE_[A-Z0-9_]+|CLAUDE_CONFIG_DIR') CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1 "$FOREGROUND" "$CLAUDE" -p \
     --settings "$_vconfig" \
     --permission-mode auto \
     --mcp-config '{"mcpServers":{}}' \
