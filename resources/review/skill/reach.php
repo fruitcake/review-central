@@ -857,6 +857,11 @@ if (strlen($text) > BUDGET) {
     $text = substr($text, 0, strrpos(substr($text, 0, BUDGET), "\n") ?: BUDGET)."\n  - (cut short)";
 }
 
+// Past the search limit every lookup answers "no callers", which must not read as proof.
+if ($searches > SEARCHES && $text !== '') {
+    $text .= "\n  - (the search limit was reached: callers past it are not listed, so a path missing here is not proof that there is none)";
+}
+
 /**
  * The body a class runs for a method: its own, else one of the traits it uses, else
  * its nearest parent's, in app/. A declaration without a body (an interface's, an
