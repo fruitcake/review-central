@@ -244,9 +244,13 @@ if [ "${REVIEW_EXTRA_PASSES:-false}" = "true" ]; then
     _cprompt=$(mktemp)
     sed "s|{{RANGE}}|$_range|g" "$HERE/candidates-prompt.md" > "$_cprompt"
     _cbudget=${CLAUDE_REVIEW_CANDIDATES_BUDGET:-8}
+    # Without the advisor, as the verify pass: the candidates prompt never consults it,
+    # and a Sonnet executor refuses some advisor models outright, failing the whole pass.
+    _cconfig=$(mktemp)
+    jq 'del(.advisorModel)' "$CONFIG" > "$_cconfig"
     # shellcheck disable=SC2046
     env $(reviewer_env 'ANTHROPIC_API_KEY|ANTHROPIC_BASE_URL|CLAUDE_CODE_[A-Z0-9_]+|CLAUDE_CONFIG_DIR') "$FOREGROUND" "$CLAUDE" -p \
-      --settings "$CONFIG" \
+      --settings "$_cconfig" \
       --model "$_cmodel" \
       --permission-mode auto \
       --mcp-config "$MCP_CONFIG" \
@@ -256,7 +260,7 @@ if [ "${REVIEW_EXTRA_PASSES:-false}" = "true" ]; then
       $([ "$_cbudget" = none ] || echo --max-budget-usd "$_cbudget") \
       ${SETTING_SOURCES:+--setting-sources "$SETTING_SOURCES"} \
       < "$_cprompt" > claude-review-candidates.jsonl 2> /dev/null
-    rm -f "$_cprompt"
+    rm -f "$_cprompt" "$_cconfig"
     jq -r --unbuffered "$SHOW" claude-review-candidates.jsonl 2> /dev/null
     jq -rs '[.[] | select(.type == "result" and .is_error != true) | .result // empty] | last // empty' claude-review-candidates.jsonl 2> /dev/null > "$CANDIDATES"
     # Out of budget or cut short: the last text the session itself wrote, not a subagent's.

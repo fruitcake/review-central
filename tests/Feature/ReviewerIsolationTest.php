@@ -275,3 +275,44 @@ it('runs Claude\'s extra passes as a session of their own first, and hands what 
 
     File::deleteDirectory($dir);
 });
+
+it('runs Claude\'s extra passes without the advisor, which a Sonnet session can refuse, and keeps it for the review', function () {
+    $dir = storage_path('framework/testing/claude-passes-advisor');
+    File::deleteDirectory($dir);
+    File::ensureDirectoryExists("{$dir}/bin");
+    $git = fn (string ...$args) => Process::path($dir)->run(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...$args])->throw();
+    $git('init', '-q', '-b', 'main');
+    File::put("{$dir}/app.php", "<?php\n");
+    $git('add', '-A');
+    $git('commit', '-qm', 'base');
+    $git('update-ref', 'refs/remotes/origin/main', 'main');
+    File::put("{$dir}/review-context.json", json_encode(['settings' => ['stack' => []], 'pull_request' => ['destination_branch' => 'main']]));
+    File::put("{$dir}/config.json", json_encode(['model' => 'opus', 'advisorModel' => 'opus']));
+    // A Claude Code that keeps the settings each session was started with.
+    File::put("{$dir}/bin/claude", <<<SH
+        #!/bin/sh
+        [ "\$1" = "--version" ] && { echo "2.0.0 (Claude Code)"; exit 0; }
+        settings=""
+        while [ \$# -gt 0 ]; do [ "\$1" = "--settings" ] && settings=\$2; shift; done
+        prompt=\$(cat)
+        case "\$prompt" in
+          *"first, independent pass"*)
+            cp "\$settings" "{$dir}/passes-settings.json"
+            echo '{"type":"result","subtype":"success","is_error":false,"result":"No candidates."}' ;;
+          *)
+            cp "\$settings" "{$dir}/review-settings.json"
+            echo '{"type":"result","subtype":"success","is_error":false,"result":"done"}' ;;
+        esac
+        SH);
+    chmod("{$dir}/bin/claude", 0755);
+
+    Process::path($dir)->env([
+        'PATH' => "{$dir}/bin:".getenv('PATH'), 'HOME' => "{$dir}/home", 'REVIEW_LOCAL' => 'true', 'REVIEW_AGENT_CONFIG' => "{$dir}/config.json",
+        'REVIEW_EXTRA_PASSES' => 'true', 'BITBUCKET_PR_DESTINATION_BRANCH' => 'main', 'BITBUCKET_COMMIT' => 'HEAD',
+    ])->run(['sh', resource_path('review/skill/run-claude.sh')]);
+
+    expect(json_decode(File::get("{$dir}/passes-settings.json"), true))->toBe(['model' => 'opus'])
+        ->and(json_decode(File::get("{$dir}/review-settings.json"), true))->toBe(['model' => 'opus', 'advisorModel' => 'opus']);
+
+    File::deleteDirectory($dir);
+});
