@@ -246,17 +246,11 @@ if [ "${REVIEW_EXTRA_PASSES:-false}" = "true" ]; then
     _cbudget=${CLAUDE_REVIEW_CANDIDATES_BUDGET:-8}
     # Without the advisor, as the verify pass: the candidates prompt never consults it,
     # and a Sonnet executor refuses some advisor models outright, failing the whole pass.
-    # Where that file cannot be written, the review's own settings: an empty one would
-    # start the pass without the denials and hooks setting that the config carries.
-    _cconfig=$(mktemp)
-    _csettings=$_cconfig
-    if ! jq 'del(.advisorModel)' "$CONFIG" > "$_cconfig" || [ ! -s "$_cconfig" ]; then
-      echo "Could not write the passes' settings without the advisor, so they run on the review's own."
-      _csettings=$CONFIG
-    fi
+    # CLAUDE_CODE_DISABLE_ADVISOR_TOOL ignores advisorModel wherever it is set, project
+    # settings of a local run included, so the review's own settings serve unchanged.
     # shellcheck disable=SC2046
-    env $(reviewer_env 'ANTHROPIC_API_KEY|ANTHROPIC_BASE_URL|CLAUDE_CODE_[A-Z0-9_]+|CLAUDE_CONFIG_DIR') "$FOREGROUND" "$CLAUDE" -p \
-      --settings "$_csettings" \
+    env $(reviewer_env 'ANTHROPIC_API_KEY|ANTHROPIC_BASE_URL|CLAUDE_CODE_[A-Z0-9_]+|CLAUDE_CONFIG_DIR') CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1 "$FOREGROUND" "$CLAUDE" -p \
+      --settings "$CONFIG" \
       --model "$_cmodel" \
       --permission-mode auto \
       --mcp-config "$MCP_CONFIG" \
@@ -266,7 +260,7 @@ if [ "${REVIEW_EXTRA_PASSES:-false}" = "true" ]; then
       $([ "$_cbudget" = none ] || echo --max-budget-usd "$_cbudget") \
       ${SETTING_SOURCES:+--setting-sources "$SETTING_SOURCES"} \
       < "$_cprompt" > claude-review-candidates.jsonl 2> /dev/null
-    rm -f "$_cprompt" "$_cconfig"
+    rm -f "$_cprompt"
     jq -r --unbuffered "$SHOW" claude-review-candidates.jsonl 2> /dev/null
     jq -rs '[.[] | select(.type == "result" and .is_error != true) | .result // empty] | last // empty' claude-review-candidates.jsonl 2> /dev/null > "$CANDIDATES"
     # Out of budget or cut short: the last text the session itself wrote, not a subagent's.
@@ -323,7 +317,7 @@ verify_one() {
   _vconfig=$(mktemp)
   jq --arg model "${REVIEW_VERIFY_MODEL:-sonnet}" '.model = $model | del(.advisorModel, .effortLevel)' "$CONFIG" > "$_vconfig"
   # shellcheck disable=SC2046
-  env $(reviewer_env 'ANTHROPIC_API_KEY|ANTHROPIC_BASE_URL|CLAUDE_CODE_[A-Z0-9_]+|CLAUDE_CONFIG_DIR') "$FOREGROUND" "$CLAUDE" -p \
+  env $(reviewer_env 'ANTHROPIC_API_KEY|ANTHROPIC_BASE_URL|CLAUDE_CODE_[A-Z0-9_]+|CLAUDE_CONFIG_DIR') CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1 "$FOREGROUND" "$CLAUDE" -p \
     --settings "$_vconfig" \
     --permission-mode auto \
     --mcp-config '{"mcpServers":{}}' \

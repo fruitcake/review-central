@@ -276,7 +276,7 @@ it('runs Claude\'s extra passes as a session of their own first, and hands what 
     File::deleteDirectory($dir);
 });
 
-it('runs Claude\'s extra passes without the advisor, which a Sonnet session can refuse, and keeps it for the review', function () {
+it('runs Claude\'s extra passes with the advisor turned off, which a Sonnet session can refuse, and keeps it for the review', function () {
     $dir = storage_path('framework/testing/claude-passes-advisor');
     File::deleteDirectory($dir);
     File::ensureDirectoryExists("{$dir}/bin");
@@ -288,7 +288,7 @@ it('runs Claude\'s extra passes without the advisor, which a Sonnet session can 
     $git('update-ref', 'refs/remotes/origin/main', 'main');
     File::put("{$dir}/review-context.json", json_encode(['settings' => ['stack' => []], 'pull_request' => ['destination_branch' => 'main']]));
     File::put("{$dir}/config.json", json_encode(['model' => 'opus', 'advisorModel' => 'opus']));
-    // A Claude Code that keeps the settings each session was started with.
+    // A Claude Code that notes whether each session was started with the advisor turned off.
     File::put("{$dir}/bin/claude", <<<SH
         #!/bin/sh
         [ "\$1" = "--version" ] && { echo "2.0.0 (Claude Code)"; exit 0; }
@@ -297,9 +297,11 @@ it('runs Claude\'s extra passes without the advisor, which a Sonnet session can 
         prompt=\$(cat)
         case "\$prompt" in
           *"first, independent pass"*)
+            echo "\${CLAUDE_CODE_DISABLE_ADVISOR_TOOL:-}" > "{$dir}/passes-advisor-off"
             cp "\$settings" "{$dir}/passes-settings.json"
             echo '{"type":"result","subtype":"success","is_error":false,"result":"No candidates."}' ;;
           *)
+            echo "\${CLAUDE_CODE_DISABLE_ADVISOR_TOOL:-}" > "{$dir}/review-advisor-off"
             cp "\$settings" "{$dir}/review-settings.json"
             echo '{"type":"result","subtype":"success","is_error":false,"result":"done"}' ;;
         esac
@@ -311,21 +313,10 @@ it('runs Claude\'s extra passes without the advisor, which a Sonnet session can 
         'REVIEW_EXTRA_PASSES' => 'true', 'BITBUCKET_PR_DESTINATION_BRANCH' => 'main', 'BITBUCKET_COMMIT' => 'HEAD',
     ])->run(['sh', resource_path('review/skill/run-claude.sh')]);
 
-    expect(json_decode(File::get("{$dir}/passes-settings.json"), true))->toBe(['model' => 'opus'])
+    expect(trim(File::get("{$dir}/passes-advisor-off")))->toBe('1')
+        ->and(trim(File::get("{$dir}/review-advisor-off")))->toBe('')
+        ->and(json_decode(File::get("{$dir}/passes-settings.json"), true))->toBe(['model' => 'opus', 'advisorModel' => 'opus'])
         ->and(json_decode(File::get("{$dir}/review-settings.json"), true))->toBe(['model' => 'opus', 'advisorModel' => 'opus']);
-
-    // Where those settings cannot be written, the passes keep the review's own rather than none.
-    $jq = trim(Process::run(['sh', '-c', 'command -v jq'])->output());
-    File::put("{$dir}/bin/jq", "#!/bin/sh\n[ \"\$1\" = 'del(.advisorModel)' ] && exit 1\nexec {$jq} \"\$@\"\n");
-    chmod("{$dir}/bin/jq", 0755);
-
-    $result = Process::path($dir)->env([
-        'PATH' => "{$dir}/bin:".getenv('PATH'), 'HOME' => "{$dir}/home", 'REVIEW_LOCAL' => 'true', 'REVIEW_AGENT_CONFIG' => "{$dir}/config.json",
-        'REVIEW_EXTRA_PASSES' => 'true', 'BITBUCKET_PR_DESTINATION_BRANCH' => 'main', 'BITBUCKET_COMMIT' => 'HEAD',
-    ])->run(['sh', resource_path('review/skill/run-claude.sh')]);
-
-    expect($result->output())->toContain("Could not write the passes' settings without the advisor, so they run on the review's own.")
-        ->and(json_decode(File::get("{$dir}/passes-settings.json"), true))->toBe(['model' => 'opus', 'advisorModel' => 'opus']);
 
     File::deleteDirectory($dir);
 });
