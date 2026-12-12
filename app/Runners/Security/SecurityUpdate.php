@@ -108,9 +108,10 @@ class SecurityUpdate
 
         $oneOff = DependencyAudit::mode($repository) === DependencyAudit::CHECK;
 
-        // A person trying again, or asking anew, has Claude asked again too:
-        // also where its update was made and could not be published.
-        if (($force || $ask) && $repository->security_update_agent_for !== null) {
+        // A person asking anew has Claude asked again too, and so does one trying
+        // again where no update of Claude's is open: a routine check leaves an
+        // open draft of its as it is.
+        if (($ask || ($force && $repository->security_update_status !== self::OPEN)) && $repository->security_update_agent_for !== null) {
             $repository->forceFill(['security_update_agent_for' => null])->save();
         }
 
@@ -670,10 +671,17 @@ class SecurityUpdate
             return "Claude's update did not apply{$spent}: ".mb_substr($secrets->filter($exception->getMessage()), 0, 500);
         }
 
+        // What git staged, whatever the patch said of itself.
+        $problem = $this->stagedProblem($this->checkout->stagedChanges($repository, $clone));
+
+        if ($problem !== null) {
+            return "Claude's update was not used{$spent}: {$problem}";
+        }
+
         $after = $this->plain("{$clone}/composer.lock");
         $locked = $after === null ? null : json_decode($after, true);
 
-        if (! is_array($locked) || ! is_array($locked['packages'] ?? null)) {
+        if (! is_array($locked) || ! is_array($locked['packages'] ?? null) || ! $this->readsAsLock($locked)) {
             return "Claude's update leaves no composer.lock that reads as one{$spent}.";
         }
 
@@ -808,6 +816,59 @@ class SecurityUpdate
         }
 
         return null;
+    }
+
+    /**
+     * Why what git staged from Claude's patch is not used, or null: as for the
+     * patch itself, read from the clone's own index.
+     *
+     * @param  list<array{old: string, new: string, path: string}>  $changes
+     */
+    protected function stagedProblem(array $changes): ?string
+    {
+        if (! in_array('composer.lock', array_column($changes, 'path'), true)) {
+            return 'it does not change composer.lock.';
+        }
+
+        foreach ($changes as ['old' => $old, 'new' => $new, 'path' => $path]) {
+            if (preg_match(self::UNTOUCHABLE, $path) === 1) {
+                return "it changes {$path}, which only a person changes.";
+            }
+
+            // A link, or another repository's commit.
+            if (in_array('120000', [$old, $new], true) || in_array('160000', [$old, $new], true)) {
+                return "it changes {$path}, which is a link or a submodule.";
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Whether every package a lock file lists has its name and version, in both
+     * of its lists: one without would read as no package at all.
+     *
+     * @param  array<mixed>  $locked
+     */
+    protected function readsAsLock(array $locked): bool
+    {
+        foreach (['packages', 'packages-dev'] as $list) {
+            if (! array_key_exists($list, $locked)) {
+                continue;
+            }
+
+            if (! is_array($locked[$list])) {
+                return false;
+            }
+
+            foreach ($locked[$list] as $package) {
+                if (! is_array($package) || ! is_string($package['name'] ?? null) || ! is_string($package['version'] ?? null)) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 
     /**

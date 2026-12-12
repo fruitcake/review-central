@@ -98,6 +98,14 @@ beforeEach(function () {
                 return Process::result();
             }
 
+            // What git staged from it: the paths it names, or what the test says git staged.
+            if ($command[0] === 'git' && in_array('--cached', $command, true)) {
+                preg_match_all('#^diff --git a/\S+ b/(\S+)$#m', (string) ($steps['applied'] ?? ''), $paths);
+                $staged = $claude['staged'] ?? array_map(fn (string $path): array => ['100644', '100644', $path], $paths[1]);
+
+                return Process::result(implode('', array_map(fn (array $change): string => ":{$change[0]} {$change[1]} 1111111 2222222 M\0{$change[2]}\0", $staged)));
+            }
+
             if ($command[0] === 'git') {
                 if ($command[1] === 'clone') {
                     File::ensureDirectoryExists(end($command));
@@ -967,6 +975,44 @@ it('pushes nothing of Claude\'s where the one-off request\'s pull request was cl
     expect(isset($steps['claude']))->toBeTrue()
         ->and(isset($steps['pushed']))->toBeFalse()
         ->and($this->repository->refresh()->security_update_status)->toBeNull();
+});
+
+it('goes by what git staged from Claude\'s patch, not by what the patch says of itself', function (array $staged, string $why) {
+    Connection::factory()->anthropic('sk-ant-claude-key-0001')->create(['tenant_id' => $this->repository->tenant_id]);
+    $this->repository->forceFill(['security_update_agent' => true])->save();
+    ($this->hosts)($this->vulnerable);
+    $steps = ($this->composer)(null, 2, "Your requirements could not be resolved to an installable set of packages.\n", claude: ['patch' => claudePatch('composer.lock'), 'lock' => $this->updated, 'staged' => $staged, 'output' => ['result' => 'resolved', 'summary' => 'Done.']]);
+
+    app(SecurityUpdate::class)->run($this->repository);
+
+    expect($this->repository->refresh()->security_update_note)->toContain("Claude's update was not used: {$why}")
+        ->and(isset($steps['pushed']))->toBeFalse();
+})->with([
+    'a workflow' => [[['100644', '100644', 'composer.lock'], ['000000', '100644', '.github/workflows/x.yml']], 'it changes .github/workflows/x.yml, which only a person changes.'],
+    'a link' => [[['100644', '100644', 'composer.lock'], ['100644', '120000', 'src/x']], 'it changes src/x, which is a link or a submodule.'],
+    'a submodule' => [[['100644', '100644', 'composer.lock'], ['000000', '160000', 'lib']], 'it changes lib, which is a link or a submodule.'],
+]);
+
+it('uses no update of Claude\'s whose lock file lists a package without its version', function () {
+    Connection::factory()->anthropic('sk-ant-claude-key-0001')->create(['tenant_id' => $this->repository->tenant_id]);
+    $this->repository->forceFill(['security_update_agent' => true])->save();
+    ($this->hosts)($this->vulnerable);
+    $steps = ($this->composer)(null, 2, "Your requirements could not be resolved to an installable set of packages.\n", claude: ['patch' => claudePatch('composer.lock'), 'lock' => json_encode(['packages' => [['name' => 'acme/http'], ['name' => 'acme/log', 'version' => '1.1.0']]]), 'output' => ['result' => 'resolved', 'summary' => 'Done.']]);
+
+    app(SecurityUpdate::class)->run($this->repository);
+
+    expect($this->repository->refresh()->security_update_note)->toContain("Claude's update leaves no composer.lock that reads as one")
+        ->and(isset($steps['pushed']))->toBeFalse();
+});
+
+it('leaves an open draft of Claude\'s as it is when a person checks again', function () {
+    Queue::fake([RunSecurityUpdate::class]);
+    ($this->hosts)($this->vulnerable);
+    $this->repository->forceFill(['security_update_agent' => true, 'security_update_agent_for' => str_repeat('a', 64), 'security_update_status' => SecurityUpdate::OPEN])->save();
+
+    app(SecurityUpdate::class)->after($this->repository, app(DependencyAudit::class)->audit($this->repository), force: true);
+
+    expect($this->repository->refresh()->security_update_agent_for)->toBe(str_repeat('a', 64));
 });
 
 it('asks Claude again when a person tries again', function () {

@@ -258,6 +258,30 @@ class Checkout
     }
 
     /**
+     * What is staged in a clone against its commit, as git has it: each path with
+     * its mode before and after, without following renames.
+     *
+     * @return list<array{old: string, new: string, path: string}>
+     *
+     * @throws CheckoutFailed
+     */
+    public function stagedChanges(Repository $repository, string $directory): array
+    {
+        $raw = $this->git($repository, $directory, ['diff', '--cached', '--raw', '--no-renames', '-z'], 'diff');
+        $fields = explode("\0", rtrim($raw, "\0"));
+        $changes = [];
+
+        // ":<old mode> <new mode> <old sha> <new sha> <status>", then the path.
+        for ($index = 0; $index + 1 < count($fields); $index += 2) {
+            if (preg_match('/^:(\d{6}) (\d{6}) /', $fields[$index], $modes) === 1) {
+                $changes[] = ['old' => $modes[1], 'new' => $modes[2], 'path' => $fields[$index + 1]];
+            }
+        }
+
+        return $changes;
+    }
+
+    /**
      * Commits what is staged in a clone and puts the commit on a branch of the
      * repository's host, over whatever that branch had, as pushFile() does.
      *
