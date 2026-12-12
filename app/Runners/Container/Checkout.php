@@ -241,6 +241,34 @@ class Checkout
         $this->guard($path);
 
         $this->git($repository, $directory, ['add', '--', $path], 'add');
+
+        return $this->pushStaged($repository, $directory, $branch, $message);
+    }
+
+    /**
+     * Applies a patch to a clone and stages what it changed: a git diff, as a
+     * file outside the clone. Nothing of it is run, and its paths are git's to
+     * keep inside the clone.
+     *
+     * @throws CheckoutFailed when the patch does not apply
+     */
+    public function applyPatch(Repository $repository, string $directory, string $patch): void
+    {
+        $this->git($repository, $directory, ['apply', '--index', '--whitespace=nowarn', '--', $patch], 'apply');
+    }
+
+    /**
+     * Commits what is staged in a clone and puts the commit on a branch of the
+     * repository's host, over whatever that branch had, as pushFile() does.
+     *
+     * @return string the commit that was pushed
+     *
+     * @throws CheckoutFailed when the host refuses the push
+     */
+    public function pushStaged(Repository $repository, string $directory, string $branch, string $message): string
+    {
+        $this->guard($branch);
+
         $this->git($repository, $directory, [
             '-c', 'user.name='.CommitAuthor::name(),
             // The connection's own address, so the host shows the commit under its token's account.

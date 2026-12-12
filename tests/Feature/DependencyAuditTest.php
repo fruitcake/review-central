@@ -14,6 +14,7 @@ use App\Runners\Runners;
 use App\Runners\Security\SecurityUpdate;
 use App\Services\DependencyAudit;
 use App\Services\PlatformSettings;
+use App\Services\ReviewCredentials;
 use App\SourceControl\BitbucketDriver;
 use Filament\Actions\Testing\TestAction;
 use Filament\Facades\Filament;
@@ -82,12 +83,20 @@ beforeEach(function () {
      * Fakes git, the copy of the clone and Docker. The clone has the vulnerable
      * lock file, and Composer leaves what it is given here in the sandbox.
      */
-    $this->composer = function (?string $lock, int $exit = 0, string $said = "Updating dependencies\n", bool $pushRefused = false, ?string $result = null): ArrayObject {
+    $this->composer = function (?string $lock, int $exit = 0, string $said = "Updating dependencies\n", bool $pushRefused = false, ?string $result = null, ?array $claude = null): ArrayObject {
         $steps = new ArrayObject;
 
-        Process::fake(function ($process) use ($steps, $lock, $exit, $said, $pushRefused, $result) {
+        Process::fake(function ($process) use ($steps, $lock, $exit, $said, $pushRefused, $result, $claude) {
             $command = (array) $process->command;
             $steps[] = $command;
+
+            // Claude's patch, applied: the clone gets the lock file it brings.
+            if ($command[0] === 'git' && in_array('apply', $command, true)) {
+                $steps['applied'] = File::get(end($command));
+                File::put($process->path.'/composer.lock', $claude['lock'] ?? $this->vulnerable);
+
+                return Process::result();
+            }
 
             if ($command[0] === 'git') {
                 if ($command[1] === 'clone') {
@@ -107,6 +116,23 @@ beforeEach(function () {
 
             if ($command[0] === 'cp') {
                 File::copyDirectory(dirname($command[2]), $command[3]);
+
+                return Process::result();
+            }
+
+            // Claude in the sandbox, where Composer could not: it leaves what it is given here.
+            if ($command[1] === 'run' && str_contains(implode(' ', $command), 'security-update-agent.sh')) {
+                $work = explode(':', $command[array_search('--volume', $command, true) + 1])[0];
+                $steps['claude'] = $process->environment;
+                $steps['advisories'] = json_decode((string) File::get("{$work}/security-update.advisories.json"), true);
+                $steps['said'] = File::get("{$work}/security-update.said");
+                File::put("{$work}/security-update.result", $claude['result'] ?? 'resolved');
+                File::put("{$work}/security-update.agent.json", json_encode(['output' => $claude['output'] ?? null, 'cost' => $claude['cost'] ?? null]));
+                File::put("{$work}/security-update.log", $claude['log'] ?? '');
+
+                if (isset($claude['patch'])) {
+                    File::put("{$work}/security-update.patch", $claude['patch']);
+                }
 
                 return Process::result();
             }
@@ -468,7 +494,7 @@ it('hands Composer no package or constraint that does not read as one', function
     ($this->hosts)($this->vulnerable);
     $steps = ($this->composer)($this->updated);
 
-    $update = new class(app(DependencyAudit::class), app(Checkout::class), app(Sandbox::class), app(Sandboxes::class), app(Runners::class)) extends SecurityUpdate
+    $update = new class(app(DependencyAudit::class), app(Checkout::class), app(Sandbox::class), app(Sandboxes::class), app(Runners::class), app(ReviewCredentials::class)) extends SecurityUpdate
     {
         public function hand(Repository $repository, string $directory, array $found): void
         {
@@ -645,6 +671,67 @@ it('hands no lock file over that Composer finds invalid after the update, unless
     'invalid before as well' => [2, 0, 'resolved', 'fails after the update as it did before it'],
 ]);
 
+it('hands over Claude\'s change as a patch of the project\'s files alone, with what it said and cost', function (string $result, string $ended) {
+    $directory = storage_path('framework/testing/review-work/claude');
+    File::deleteDirectory($directory);
+    File::ensureDirectoryExists("{$directory}/bin");
+    File::ensureDirectoryExists("{$directory}/src");
+    File::ensureDirectoryExists("{$directory}/.claude");
+    File::put("{$directory}/composer.json", '{"require":{"acme/http":"^1.0"}}');
+    File::put("{$directory}/composer.lock", '{"packages":[{"name":"acme/http","version":"1.9.0"}]}');
+    File::put("{$directory}/src/Client.php", "<?php\nold();\n");
+    File::put("{$directory}/.gitignore", "/vendor/\n");
+    // The project's own settings for the CLI: moved out of the way, and no part of the patch.
+    File::put("{$directory}/.claude/settings.json", '{"hooks":{}}');
+    File::put("{$directory}/security-update.advisories.json", '[{"package":"acme/http","affected_versions":"<2.4.5"}]');
+    File::put("{$directory}/security-update.said", "Problem 1: acme/http ^1.0 holds it back\n");
+    File::put("{$directory}/bin/composer", "#!/bin/sh\nexit 0\n");
+    // A Claude that raises the constraint, updates the lock file and the code, and installs vendor/.
+    File::put("{$directory}/bin/claude", <<<SH
+        #!/bin/sh
+        [ "\$1" = "--version" ] && { echo "2.0.0 (Claude Code)"; exit 0; }
+        echo "\$@" > "{$directory}-args"
+        cat > "{$directory}-prompt"
+        if [ "{$result}" = resolved ]; then
+          echo '{"require":{"acme/http":"^2.4.5"}}' > composer.json
+          echo '{"packages":[{"name":"acme/http","version":"2.4.5"}]}' > composer.lock
+          printf '<?php\\nnext();\\n' > src/Client.php
+          mkdir -p vendor/acme/http && echo installed > vendor/acme/http/UPGRADE.md
+        fi
+        echo '{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.37,"structured_output":{"result":"{$result}","summary":"Raised acme/http."}}'
+        SH);
+    chmod("{$directory}/bin/composer", 0755);
+    chmod("{$directory}/bin/claude", 0755);
+
+    $run = Process::path($directory)->env([
+        'PATH' => "{$directory}/bin:".getenv('PATH'), 'HOME' => "{$directory}/home", 'SECURITY_UPDATE_BUDGET' => '3',
+    ])->run('mkdir -p "$HOME" && sh '.escapeshellarg(resource_path('review/skill/security-update-agent.sh')));
+
+    $answer = json_decode((string) File::get("{$directory}/security-update.agent.json"), true);
+
+    expect($run->exitCode())->toBe(0)
+        ->and(trim((string) File::get("{$directory}/security-update.result")))->toBe($ended)
+        ->and($answer)->toBe(['output' => ['result' => $result, 'summary' => 'Raised acme/http.'], 'cost' => 0.37, 'ended' => 'success'])
+        // Told the advisories and what Composer said, and started with nothing it is not allowed.
+        ->and(File::get("{$directory}-prompt"))->toContain('"package":"acme/http"')->toContain('acme/http ^1.0 holds it back')
+        ->and(File::get("{$directory}-args"))->toContain('--permission-mode dontAsk')->toContain('--max-budget-usd 3')->toContain('security-update-claude.json');
+
+    if ($ended === 'resolved') {
+        expect(File::get("{$directory}/security-update.patch"))
+            ->toContain('diff --git a/composer.json b/composer.json')
+            ->toContain('diff --git a/composer.lock b/composer.lock')
+            ->toContain('diff --git a/src/Client.php b/src/Client.php')
+            ->not->toContain('vendor/')
+            ->not->toContain('security-update.')
+            ->not->toContain('.claude/');
+    } else {
+        expect(File::exists("{$directory}/security-update.patch"))->toBeFalse();
+    }
+})->with([
+    'resolved' => ['resolved', 'resolved'],
+    'gave up' => ['gave_up', 'gave_up'],
+]);
+
 it('runs none of the project\'s scripts when Composer validates the lock file', function () {
     $composer = (new ExecutableFinder)->find('composer');
 
@@ -721,6 +808,134 @@ it('says why when Composer finds no version that fits, and closes the pull reque
 
     Http::assertSent(fn (Request $request): bool => $request->method() === 'POST' && str_ends_with($request->url(), '/pullrequests/27/decline'));
 });
+
+/** A git diff of Claude's, with the files it names. */
+function claudePatch(string ...$paths): string
+{
+    return implode('', array_map(fn (string $path): string => "diff --git a/{$path} b/{$path}\nindex 1111111..2222222 100644\n--- a/{$path}\n+++ b/{$path}\n@@ -1 +1 @@\n-old\n+new\n", $paths));
+}
+
+it('asks Claude where Composer finds no update that fits, and opens what it made as a draft pull request', function () {
+    Connection::factory()->anthropic('sk-ant-claude-key-0001')->create(['tenant_id' => $this->repository->tenant_id]);
+    $this->repository->forceFill(['security_update_agent' => true])->save();
+    ($this->hosts)($this->vulnerable);
+    $steps = ($this->composer)(null, 2, "Your requirements could not be resolved to an installable set of packages.\n  Problem 1: acme/http ^1.0 holds it back\n", claude: [
+        'patch' => claudePatch('composer.json', 'composer.lock', 'src/Client.php'),
+        'lock' => $this->updated,
+        'cost' => 0.42,
+        'output' => ['result' => 'resolved', 'summary' => 'Raised `acme/http` to ^2.4.5; asked @someone about <b>it</b> ![x](https://example.com/x.png)', 'to_check' => ['The client\'s retries | now default to 3']],
+    ]);
+
+    app(SecurityUpdate::class)->run($this->repository);
+
+    $this->repository->refresh();
+
+    expect($this->repository->security_update_status)->toBe(SecurityUpdate::OPEN)
+        ->and($this->repository->security_update_pull_request)->toBe(31)
+        ->and($this->repository->security_update_note)->toBe('Made by Claude ($0.42): a draft to check before merging.')
+        ->and($this->repository->security_update_agent_for)->not->toBeNull()
+        // Claude was told what Composer said, which advisories, and its budget, with the team's own key.
+        ->and($steps['said'])->toContain('acme/http ^1.0 holds it back')
+        ->and($steps['advisories'][0])->toMatchArray(['package' => 'acme/http', 'affected_versions' => '>=2,<2.4.5'])
+        ->and($steps['claude'])->toMatchArray(['ANTHROPIC_API_KEY' => 'sk-ant-claude-key-0001', 'SECURITY_UPDATE_BUDGET' => '5'])
+        // Its patch went into the worker's own clone, and that is what was pushed.
+        ->and($steps['applied'])->toContain('diff --git a/src/Client.php b/src/Client.php')
+        ->and($steps['pushed'])->toBe($this->updated);
+
+    Http::assertSent(fn (Request $request): bool => $request->method() === 'POST' && str_ends_with($request->url(), '/acme/shop/pullrequests')
+        && $request['draft'] === true
+        && str_contains($request['description'], 'Raised `acme/http` to ^2.4.5')
+        // No one is notified, and nothing is loaded from elsewhere.
+        && str_contains($request['description'], "@\u{200B}someone") && str_contains($request['description'], '&lt;b&gt;') && str_contains($request['description'], '!\[x]')
+        && str_contains($request['description'], "- The client's retries / now default to 3")
+        && str_contains($request['description'], 'Claude Code for $0.42'));
+});
+
+it('uses no patch of Claude\'s that the host would run with its secrets, that adds a link or that holds its key', function (string $patch, string $why) {
+    Connection::factory()->anthropic('sk-ant-claude-key-0001')->create(['tenant_id' => $this->repository->tenant_id]);
+    $this->repository->forceFill(['security_update_agent' => true])->save();
+    ($this->hosts)($this->vulnerable);
+    $steps = ($this->composer)(null, 2, "Your requirements could not be resolved to an installable set of packages.\n", claude: ['patch' => $patch, 'lock' => $this->updated, 'output' => ['result' => 'resolved', 'summary' => 'Done.']]);
+
+    app(SecurityUpdate::class)->run($this->repository);
+
+    expect($this->repository->refresh()->security_update_status)->toBe(SecurityUpdate::IMPOSSIBLE)
+        ->and($this->repository->security_update_note)->toContain("Claude's update was not used: {$why}")
+        ->and(isset($steps['applied']))->toBeFalse()
+        ->and(collect($steps)->contains(fn ($step): bool => is_array($step) && in_array('push', $step, true)))->toBeFalse();
+})->with([
+    'a workflow' => [claudePatch('composer.lock', '.github/workflows/deploy.yml'), 'it changes .github/workflows/deploy.yml, which only a person changes.'],
+    'the pipelines' => [claudePatch('composer.lock', 'bitbucket-pipelines.yml'), 'it changes bitbucket-pipelines.yml'],
+    'a rename onto them' => [claudePatch('composer.lock')."diff --git a/ci.yml b/ci.yml\nsimilarity index 100%\nrename from ci.yml\nrename to .github/workflows/ci.yml\n", 'it changes .github/workflows/ci.yml'],
+    'a link' => [claudePatch('composer.lock')."diff --git a/src/x b/src/x\nnew file mode 120000\n", 'it adds or changes a symbolic link.'],
+    'a quoted path' => [claudePatch('composer.lock')."diff --git \"a/src/a b.php\" \"b/src/a b.php\"\n", 'it changes a path that git has to quote.'],
+    'its key' => [claudePatch('composer.lock', 'src/Client.php')."+const KEY = 'sk-ant-claude-key-0001';\n", 'it holds a credential it was started with.'],
+    'no lock file' => [claudePatch('composer.json'), 'it does not change composer.lock.'],
+]);
+
+it('keeps Composer\'s reason with Claude\'s where Claude made no update, and asks it once for the same advisories', function () {
+    Connection::factory()->anthropic('sk-ant-claude-key-0001')->create(['tenant_id' => $this->repository->tenant_id]);
+    $this->repository->forceFill(['security_update_agent' => true])->save();
+    ($this->hosts)($this->vulnerable);
+    $steps = ($this->composer)(null, 2, "Your requirements could not be resolved to an installable set of packages.\n  Problem 1\n", claude: ['result' => 'gave_up', 'cost' => 1.5, 'output' => ['result' => 'gave_up', 'summary' => 'acme/http 2.x needs PHP 9.']]);
+
+    app(SecurityUpdate::class)->run($this->repository);
+
+    expect($this->repository->refresh()->security_update_status)->toBe(SecurityUpdate::IMPOSSIBLE)
+        ->and($this->repository->security_update_note)->toStartWith('Your requirements could not be resolved')->toContain('Claude made no update ($1.50): acme/http 2.x needs PHP 9.');
+
+    // The main branch moved on with the same advisories: Composer is asked again, Claude is not.
+    $steps = ($this->composer)(null, 2, "Your requirements could not be resolved to an installable set of packages.\n");
+    app(SecurityUpdate::class)->run($this->repository->fresh());
+
+    expect(isset($steps['claude']))->toBeFalse()
+        ->and($this->repository->refresh()->security_update_note)->toContain('Claude was asked about these advisories before');
+});
+
+it('leaves Claude\'s open pull request for the same advisories as it is, and does not ask again', function () {
+    Connection::factory()->anthropic('sk-ant-claude-key-0001')->create(['tenant_id' => $this->repository->tenant_id]);
+    ($this->hosts)($this->vulnerable, [['id' => 27]]);
+    $for = hash('sha256', 'acme/http:PKSA-1111-2222-3333');
+    $this->repository->forceFill(['security_update_agent' => true, 'security_update_agent_for' => $for, 'security_update_status' => SecurityUpdate::QUEUED, 'security_update_pull_request' => 27])->save();
+    $steps = ($this->composer)(null, 2, "Your requirements could not be resolved to an installable set of packages.\n");
+
+    app(SecurityUpdate::class)->run($this->repository);
+
+    expect(isset($steps['claude']))->toBeFalse()
+        ->and($this->repository->refresh()->only(['security_update_status', 'security_update_pull_request']))->toBe(['security_update_status' => SecurityUpdate::OPEN, 'security_update_pull_request' => 27]);
+
+    Http::assertNotSent(fn (Request $request): bool => str_ends_with($request->url(), '/pullrequests/27/decline'));
+});
+
+it('says Claude was not asked where the team has no Anthropic connection', function () {
+    $this->repository->forceFill(['security_update_agent' => true])->save();
+    ($this->hosts)($this->vulnerable);
+    $steps = ($this->composer)(null, 2, "Your requirements could not be resolved to an installable set of packages.\n");
+
+    app(SecurityUpdate::class)->run($this->repository);
+
+    expect(isset($steps['claude']))->toBeFalse()
+        ->and($this->repository->refresh()->security_update_note)->toContain('Claude was not asked: this team has no Anthropic connection.')
+        ->and($this->repository->security_update_agent_for)->toBeNull();
+});
+
+it('asks Claude about what Composer could not once the setting is turned on, without the lock file changing', function (bool $on, bool $queued) {
+    Queue::fake([RunSecurityUpdate::class]);
+    ($this->hosts)($this->vulnerable);
+    $audit = app(DependencyAudit::class)->audit($this->repository);
+    $this->repository->forceFill([
+        'security_update_status' => SecurityUpdate::IMPOSSIBLE,
+        'security_update_key' => app(DependencyAudit::class)->key($audit['lock'], $audit['found']),
+        'security_update_agent' => $on,
+    ])->save();
+
+    app(SecurityUpdate::class)->after($this->repository, $audit);
+
+    $queued ? Queue::assertPushed(RunSecurityUpdate::class) : Queue::assertNotPushed(RunSecurityUpdate::class);
+})->with([
+    'turned on' => [true, true],
+    'off' => [false, false],
+]);
 
 it('closes nothing and tries again when Composer failed for a reason that is not the project\'s', function () {
     ($this->hosts)($this->vulnerable, [['id' => 27]]);

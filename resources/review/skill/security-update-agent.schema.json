@@ -1,0 +1,20 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["result", "summary"],
+  "properties": {
+    "result": {
+      "type": "string",
+      "enum": ["resolved", "gave_up"]
+    },
+    "summary": {
+      "type": "string"
+    },
+    "to_check": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}
