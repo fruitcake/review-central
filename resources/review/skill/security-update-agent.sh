@@ -51,10 +51,11 @@ if [ -n "$PROJECT_PHP" ] && [ -x "/usr/bin/php${PROJECT_PHP}" ]; then
 fi
 export COMPOSER_HOME="$HOME/.composer"
 
-# The project as it came, to diff against at the end. The worker's files are no
-# part of it, nor what the reviewer's environment moves out of the way below.
+# The project as it came, to diff against at the end, composer.json and its lock
+# file also where an ignore rule names them. The worker's files are no part of it,
+# nor what the reviewer's environment moves out of the way below.
 if ! { git init -q . && mkdir -p .git/info && printf '%s\n' '/.review/' '/security-update.*' >> .git/info/exclude \
-  && git add -A && git -c user.name=base -c user.email=base@localhost -c commit.gpgsign=false commit -qm base; } >> "$LOG" 2>&1; then
+  && git add -A && git add -f -- composer.json composer.lock && git -c user.name=base -c user.email=base@localhost -c commit.gpgsign=false commit -qm base; } >> "$LOG" 2>&1; then
   echo "The checkout could not be recorded to compare with afterwards." >> "$LOG"
   finish 3 failed
 fi
@@ -123,7 +124,8 @@ if [ "$VALID_BEFORE" -eq 0 ] && ! sh "$HERE/security-update-composer.sh" validat
 fi
 
 # What changed, vendor/ aside where the project tracks it: the worker applies this.
-if ! { git add -A && git diff --cached --binary HEAD -- . ':(exclude)vendor' > "$PATCH"; } 2>> "$LOG"; then
+# composer.json and composer.lock also where an ignore rule names them.
+if ! { git add -A && git add -f -- composer.json composer.lock && git diff --cached --binary HEAD -- . ':(exclude)vendor' > "$PATCH"; } 2>> "$LOG"; then
   finish 1 failed
 fi
 if ! git diff --cached --quiet HEAD -- composer.lock 2> /dev/null; then

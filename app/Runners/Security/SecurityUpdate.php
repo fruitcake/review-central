@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Runners\Security;
 
+use App\Enums\ReviewProvider;
 use App\Exceptions\CheckoutFailed;
 use App\Jobs\RunSecurityUpdate;
 use App\Models\Repository;
@@ -16,6 +17,7 @@ use App\Services\DependencyAudit;
 use App\Services\ReviewCredentials;
 use App\SourceControl\OpensPullRequests;
 use App\SourceControl\SourceControl;
+use App\Support\SecretFilter;
 use Illuminate\Support\Facades\File;
 use Throwable;
 
@@ -105,6 +107,12 @@ class SecurityUpdate
         $host = $this->host($repository);
 
         $oneOff = DependencyAudit::mode($repository) === DependencyAudit::CHECK;
+
+        // A person trying again, or asking anew, has Claude asked again too:
+        // also where its update was made and could not be published.
+        if (($force || $ask) && $repository->security_update_agent_for !== null) {
+            $repository->forceFill(['security_update_agent_for' => null])->save();
+        }
 
         // Only where one can be opened: a request a connection that only reads
         // cannot fulfil would be kept, and failed again by every audit.
@@ -587,11 +595,13 @@ class SecurityUpdate
             return true;
         }
 
-        $environment = $this->credentials->environment($repository->tenant);
+        $environment = $this->claudeEnvironment($repository);
 
-        if (! array_key_exists('ANTHROPIC_API_KEY', $environment) && ! array_key_exists('CLAUDE_CODE_OAUTH_TOKEN', $environment)) {
+        if ($environment === null) {
             return 'Claude was not asked: this team has no Anthropic connection. Add one under AI providers.';
         }
+
+        $secrets = SecretFilter::forTenant($repository->tenant_id);
 
         // Asked once, also where it fails: a budget is spent on it either way.
         $repository->forceFill(['security_update_agent_for' => $for])->save();
@@ -635,7 +645,7 @@ class SecurityUpdate
         $toCheck = array_values(array_filter((array) ($output['to_check'] ?? []), fn (mixed $item): bool => is_string($item) && trim($item) !== ''));
 
         if ($ended === 'gave_up') {
-            return "Claude made no update{$spent}: ".mb_substr($summary === '' ? 'it ended without saying why.' : $summary, 0, self::NOTE_LENGTH);
+            return "Claude made no update{$spent}: ".mb_substr($secrets->filter($summary === '' ? 'it ended without saying why.' : $summary), 0, self::NOTE_LENGTH);
         }
 
         $patch = $ended === 'resolved' && $result->successful() ? $this->plain("{$work}/security-update.patch", 5_000_000) : null;
@@ -643,7 +653,7 @@ class SecurityUpdate
         if ($patch === null || trim($patch) === '') {
             $log = trim((string) ($this->plain("{$work}/security-update.log", 500_000) ?? $result->output().$result->errorOutput()));
 
-            return "Claude's update did not finish{$spent}: ".($log === '' ? 'it left nothing to say why.' : mb_substr($log, -self::NOTE_LENGTH));
+            return "Claude's update did not finish{$spent}: ".($log === '' ? 'it left nothing to say why.' : mb_substr($secrets->filter($log), -self::NOTE_LENGTH));
         }
 
         $problem = $this->patchProblem($patch, $environment);
@@ -657,10 +667,16 @@ class SecurityUpdate
         try {
             $this->checkout->applyPatch($repository, $clone, "{$directory}/claude.patch");
         } catch (CheckoutFailed $exception) {
-            return "Claude's update did not apply{$spent}: ".mb_substr($exception->getMessage(), 0, 500);
+            return "Claude's update did not apply{$spent}: ".mb_substr($secrets->filter($exception->getMessage()), 0, 500);
         }
 
-        $after = (string) $this->plain("{$clone}/composer.lock");
+        $after = $this->plain("{$clone}/composer.lock");
+        $locked = $after === null ? null : json_decode($after, true);
+
+        if (! is_array($locked) || ! is_array($locked['packages'] ?? null)) {
+            return "Claude's update leaves no composer.lock that reads as one{$spent}.";
+        }
+
         $remaining = $this->audit->advisories($after);
         $resolved = array_values(array_filter($found, fn (array $advisory): bool => ! in_array($this->name($advisory), array_map($this->name(...), $remaining), true)));
 
@@ -669,6 +685,23 @@ class SecurityUpdate
         }
 
         $title = $this->title($resolved);
+        $open = $this->openOne($host, $branch);
+
+        // Asked for once, and the pull request of that request was merged or
+        // closed while Claude worked: the request is over, and nothing is pushed.
+        if ($open === null && $repository->security_update_asked && DependencyAudit::mode($repository) !== DependencyAudit::FIX && $repository->security_update_pull_request !== null) {
+            $this->settle($repository, null, null, null);
+
+            return true;
+        }
+
+        // The pull request that is open may be Composer's, ready to merge: it is
+        // closed rather than given code that only a draft may carry.
+        if ($open !== null) {
+            $host->addPullRequestComment((string) $open, 'This update is made again for the lock file and advisories on the main branch now, by Claude, and it changes more than composer.lock: it is opened as a draft pull request in place of this one.');
+            $host->closePullRequest($open);
+            $open = null;
+        }
 
         try {
             $this->checkout->pushStaged($repository, $clone, $branch, $title);
@@ -676,20 +709,29 @@ class SecurityUpdate
             return "Claude's update could not be pushed to {$branch}{$spent}. The connection's token needs write access to the repository's contents. ".$exception->getMessage();
         }
 
-        $description = $this->description($this->changes($before, $after), $resolved, $remaining, $main, ['summary' => $summary, 'to_check' => $toCheck, 'cost' => $cost]);
-        $open = $this->openOne($host, $branch);
-
-        if ($open === null) {
-            $open = (int) $host->openPullRequest($branch, $main, $title, $description, true)['id'];
-        } elseif (! $host->updatePullRequestDescription((string) $open, $title, $description)->successful()) {
-            $this->settle($repository, self::FAILED, 'Claude\'s update was pushed, but the host refused the new title and description of the pull request.', $key, $open);
-
-            return true;
-        }
+        $description = $secrets->filter($this->description($this->changes($before, $after), $resolved, $remaining, $main, ['summary' => $summary, 'to_check' => $toCheck, 'cost' => $cost]));
+        $open = (int) $host->openPullRequest($branch, $main, $title, $description, true)['id'];
 
         $this->settle($repository, self::OPEN, "Made by Claude{$spent}: a draft to check before merging.".($remaining === [] ? '' : ' '.count($remaining).' advisory(ies) stay after it.'), $key, $open);
 
         return true;
+    }
+
+    /**
+     * What Claude Code is started with: the team's Anthropic credentials and
+     * settings alone, not the other providers' keys. Null without them.
+     *
+     * @return array<string, string>|null
+     */
+    protected function claudeEnvironment(Repository $repository): ?array
+    {
+        $environment = array_filter(
+            $this->credentials->environment($repository->tenant, ReviewProvider::ClaudeCode->value),
+            fn (string $name): bool => preg_match('/^(ANTHROPIC_[A-Z0-9_]+|CLAUDE_CODE_[A-Z0-9_]+)$/', $name) === 1,
+            ARRAY_FILTER_USE_KEY,
+        );
+
+        return array_key_exists('ANTHROPIC_API_KEY', $environment) || array_key_exists('CLAUDE_CODE_OAUTH_TOKEN', $environment) ? $environment : null;
     }
 
     /**
@@ -703,7 +745,9 @@ class SecurityUpdate
     {
         return $repository->security_update_agent && $found !== []
             && $repository->security_update_status === self::IMPOSSIBLE
-            && $repository->security_update_agent_for !== $this->claudeFor($found);
+            && $repository->security_update_agent_for !== $this->claudeFor($found)
+            // Not without a connection to ask with: every audit would run Composer again for nothing.
+            && $this->claudeEnvironment($repository) !== null;
     }
 
     /**
@@ -713,7 +757,8 @@ class SecurityUpdate
      */
     protected function claudeFor(array $found): string
     {
-        $names = array_values(array_unique(array_map($this->name(...), $found)));
+        // With the versions each names: a corrected range is another question.
+        $names = array_values(array_unique(array_map(fn (array $advisory): string => $this->name($advisory).':'.($advisory['affected_versions'] ?? ''), $found)));
         sort($names);
 
         return hash('sha256', implode("\n", $names));
@@ -734,7 +779,7 @@ class SecurityUpdate
             }
         }
 
-        if (preg_match('/^(new file mode|new mode|old mode|deleted file mode) 120000$/m', $patch) === 1) {
+        if (preg_match('/^((new file mode|new mode|old mode|deleted file mode) 120000|index [0-9a-f]+\.\.[0-9a-f]+ 120000)$/m', $patch) === 1) {
             return 'it adds or changes a symbolic link.';
         }
 
@@ -894,7 +939,7 @@ class SecurityUpdate
             '',
             $claude['summary'] === '' ? 'Claude said nothing of it.' : $this->claudeText($claude['summary']),
             '',
-            ...($claude['to_check'] === [] ? [] : ['### To check', '', ...array_map(fn (string $item): string => '- '.$this->plainText($item), $claude['to_check']), '']),
+            ...($claude['to_check'] === [] ? [] : ['### To check', '', ...array_map(fn (string $item): string => '- '.$this->claudeText($this->plainText($item)), $claude['to_check']), '']),
             '### Packages',
             '',
         ];

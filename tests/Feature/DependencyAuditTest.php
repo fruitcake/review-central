@@ -680,7 +680,8 @@ it('hands over Claude\'s change as a patch of the project\'s files alone, with w
     File::put("{$directory}/composer.json", '{"require":{"acme/http":"^1.0"}}');
     File::put("{$directory}/composer.lock", '{"packages":[{"name":"acme/http","version":"1.9.0"}]}');
     File::put("{$directory}/src/Client.php", "<?php\nold();\n");
-    File::put("{$directory}/.gitignore", "/vendor/\n");
+    // A lock file the repository tracks although an ignore rule names it.
+    File::put("{$directory}/.gitignore", "/vendor/\ncomposer.lock\n");
     // The project's own settings for the CLI: moved out of the way, and no part of the patch.
     File::put("{$directory}/.claude/settings.json", '{"hooks":{}}');
     File::put("{$directory}/security-update.advisories.json", '[{"package":"acme/http","affected_versions":"<2.4.5"}]');
@@ -817,13 +818,15 @@ function claudePatch(string ...$paths): string
 
 it('asks Claude where Composer finds no update that fits, and opens what it made as a draft pull request', function () {
     Connection::factory()->anthropic('sk-ant-claude-key-0001')->create(['tenant_id' => $this->repository->tenant_id]);
+    // Another provider's key is no part of what Claude is started with.
+    Connection::factory()->openai('sk-openai-other-0001')->create(['tenant_id' => $this->repository->tenant_id]);
     $this->repository->forceFill(['security_update_agent' => true])->save();
     ($this->hosts)($this->vulnerable);
     $steps = ($this->composer)(null, 2, "Your requirements could not be resolved to an installable set of packages.\n  Problem 1: acme/http ^1.0 holds it back\n", claude: [
         'patch' => claudePatch('composer.json', 'composer.lock', 'src/Client.php'),
         'lock' => $this->updated,
         'cost' => 0.42,
-        'output' => ['result' => 'resolved', 'summary' => 'Raised `acme/http` to ^2.4.5; asked @someone about <b>it</b> ![x](https://example.com/x.png)', 'to_check' => ['The client\'s retries | now default to 3']],
+        'output' => ['result' => 'resolved', 'summary' => 'Raised `acme/http` to ^2.4.5; asked @someone about <b>it</b> ![x](https://example.com/x.png)', 'to_check' => ['The client\'s retries | now default to 3, ask @maintainer']],
     ]);
 
     app(SecurityUpdate::class)->run($this->repository);
@@ -838,6 +841,7 @@ it('asks Claude where Composer finds no update that fits, and opens what it made
         ->and($steps['said'])->toContain('acme/http ^1.0 holds it back')
         ->and($steps['advisories'][0])->toMatchArray(['package' => 'acme/http', 'affected_versions' => '>=2,<2.4.5'])
         ->and($steps['claude'])->toMatchArray(['ANTHROPIC_API_KEY' => 'sk-ant-claude-key-0001', 'SECURITY_UPDATE_BUDGET' => '5'])
+        ->and(implode(' ', $steps['claude']))->not->toContain('sk-openai-other-0001')
         // Its patch went into the worker's own clone, and that is what was pushed.
         ->and($steps['applied'])->toContain('diff --git a/src/Client.php b/src/Client.php')
         ->and($steps['pushed'])->toBe($this->updated);
@@ -847,7 +851,7 @@ it('asks Claude where Composer finds no update that fits, and opens what it made
         && str_contains($request['description'], 'Raised `acme/http` to ^2.4.5')
         // No one is notified, and nothing is loaded from elsewhere.
         && str_contains($request['description'], "@\u{200B}someone") && str_contains($request['description'], '&lt;b&gt;') && str_contains($request['description'], '!\[x]')
-        && str_contains($request['description'], "- The client's retries / now default to 3")
+        && str_contains($request['description'], "- The client's retries / now default to 3, ask @\u{200B}maintainer")
         && str_contains($request['description'], 'Claude Code for $0.42'));
 });
 
@@ -868,6 +872,7 @@ it('uses no patch of Claude\'s that the host would run with its secrets, that ad
     'the pipelines' => [claudePatch('composer.lock', 'bitbucket-pipelines.yml'), 'it changes bitbucket-pipelines.yml'],
     'a rename onto them' => [claudePatch('composer.lock')."diff --git a/ci.yml b/ci.yml\nsimilarity index 100%\nrename from ci.yml\nrename to .github/workflows/ci.yml\n", 'it changes .github/workflows/ci.yml'],
     'a link' => [claudePatch('composer.lock')."diff --git a/src/x b/src/x\nnew file mode 120000\n", 'it adds or changes a symbolic link.'],
+    'a link pointed elsewhere' => [claudePatch('composer.lock')."diff --git a/src/x b/src/x\nindex 1111111..2222222 120000\n--- a/src/x\n+++ b/src/x\n", 'it adds or changes a symbolic link.'],
     'a quoted path' => [claudePatch('composer.lock')."diff --git \"a/src/a b.php\" \"b/src/a b.php\"\n", 'it changes a path that git has to quote.'],
     'its key' => [claudePatch('composer.lock', 'src/Client.php')."+const KEY = 'sk-ant-claude-key-0001';\n", 'it holds a credential it was started with.'],
     'no lock file' => [claudePatch('composer.json'), 'it does not change composer.lock.'],
@@ -895,7 +900,7 @@ it('keeps Composer\'s reason with Claude\'s where Claude made no update, and ask
 it('leaves Claude\'s open pull request for the same advisories as it is, and does not ask again', function () {
     Connection::factory()->anthropic('sk-ant-claude-key-0001')->create(['tenant_id' => $this->repository->tenant_id]);
     ($this->hosts)($this->vulnerable, [['id' => 27]]);
-    $for = hash('sha256', 'acme/http:PKSA-1111-2222-3333');
+    $for = hash('sha256', 'acme/http:PKSA-1111-2222-3333:>=2,<2.4.5');
     $this->repository->forceFill(['security_update_agent' => true, 'security_update_agent_for' => $for, 'security_update_status' => SecurityUpdate::QUEUED, 'security_update_pull_request' => 27])->save();
     $steps = ($this->composer)(null, 2, "Your requirements could not be resolved to an installable set of packages.\n");
 
@@ -905,6 +910,73 @@ it('leaves Claude\'s open pull request for the same advisories as it is, and doe
         ->and($this->repository->refresh()->only(['security_update_status', 'security_update_pull_request']))->toBe(['security_update_status' => SecurityUpdate::OPEN, 'security_update_pull_request' => 27]);
 
     Http::assertNotSent(fn (Request $request): bool => str_ends_with($request->url(), '/pullrequests/27/decline'));
+});
+
+it('keeps the team\'s credentials out of what Claude said, where it is kept as the reason', function () {
+    Connection::factory()->anthropic('sk-ant-claude-key-0001')->create(['tenant_id' => $this->repository->tenant_id]);
+    $this->repository->forceFill(['security_update_agent' => true])->save();
+    ($this->hosts)($this->vulnerable);
+    ($this->composer)(null, 2, "Your requirements could not be resolved to an installable set of packages.\n", claude: ['result' => 'gave_up', 'output' => ['result' => 'gave_up', 'summary' => 'Stopped; the key was sk-ant-claude-key-0001.']]);
+
+    app(SecurityUpdate::class)->run($this->repository);
+
+    expect($this->repository->refresh()->security_update_note)->toContain('Claude made no update')->not->toContain('sk-ant-claude-key-0001');
+});
+
+it('uses no update of Claude\'s that leaves no lock file that reads as one', function () {
+    Connection::factory()->anthropic('sk-ant-claude-key-0001')->create(['tenant_id' => $this->repository->tenant_id]);
+    $this->repository->forceFill(['security_update_agent' => true])->save();
+    ($this->hosts)($this->vulnerable);
+    $steps = ($this->composer)(null, 2, "Your requirements could not be resolved to an installable set of packages.\n", claude: ['patch' => claudePatch('composer.lock'), 'lock' => '{"broken', 'output' => ['result' => 'resolved', 'summary' => 'Done.']]);
+
+    app(SecurityUpdate::class)->run($this->repository);
+
+    expect($this->repository->refresh()->security_update_status)->toBe(SecurityUpdate::IMPOSSIBLE)
+        ->and($this->repository->security_update_note)->toContain("Claude's update leaves no composer.lock that reads as one")
+        ->and(isset($steps['pushed']))->toBeFalse();
+});
+
+it('closes the pull request of Composer\'s that is open rather than pushing Claude\'s code onto it, and opens a draft', function () {
+    Connection::factory()->anthropic('sk-ant-claude-key-0001')->create(['tenant_id' => $this->repository->tenant_id]);
+    $this->repository->forceFill(['security_update_agent' => true])->save();
+    ($this->hosts)($this->vulnerable, [['id' => 27]]);
+    ($this->composer)(null, 2, "Your requirements could not be resolved to an installable set of packages.\n", claude: ['patch' => claudePatch('composer.lock'), 'lock' => $this->updated, 'output' => ['result' => 'resolved', 'summary' => 'Done.']]);
+
+    app(SecurityUpdate::class)->run($this->repository);
+
+    expect($this->repository->refresh()->security_update_pull_request)->toBe(31);
+
+    Http::assertSent(fn (Request $request): bool => $request->method() === 'POST' && str_ends_with($request->url(), '/pullrequests/27/decline'));
+    Http::assertSent(fn (Request $request): bool => $request->method() === 'POST' && str_ends_with($request->url(), '/acme/shop/pullrequests') && $request['draft'] === true);
+    Http::assertNotSent(fn (Request $request): bool => $request->method() === 'PUT' && str_ends_with($request->url(), '/pullrequests/27'));
+});
+
+it('pushes nothing of Claude\'s where the one-off request\'s pull request was closed while it worked', function () {
+    Connection::factory()->anthropic('sk-ant-claude-key-0001')->create(['tenant_id' => $this->repository->tenant_id]);
+    ($this->mode)(DependencyAudit::CHECK);
+    $this->repository->forceFill(['security_update_agent' => true, 'security_update_asked' => true, 'security_update_status' => SecurityUpdate::QUEUED, 'security_update_pull_request' => 27])->save();
+    // Open when the job began, closed once Claude was done.
+    $lookups = 0;
+    ($this->hosts)($this->vulnerable, first: ['api.bitbucket.org/2.0/repositories/acme/shop/pullrequests?*' => function () use (&$lookups) {
+        return Http::response(['values' => $lookups++ === 0 ? [['id' => 27]] : []]);
+    }]);
+    $steps = ($this->composer)(null, 2, "Your requirements could not be resolved to an installable set of packages.\n", claude: ['patch' => claudePatch('composer.lock'), 'lock' => $this->updated, 'output' => ['result' => 'resolved', 'summary' => 'Done.']]);
+
+    app(SecurityUpdate::class)->run($this->repository);
+
+    expect(isset($steps['claude']))->toBeTrue()
+        ->and(isset($steps['pushed']))->toBeFalse()
+        ->and($this->repository->refresh()->security_update_status)->toBeNull();
+});
+
+it('asks Claude again when a person tries again', function () {
+    Queue::fake([RunSecurityUpdate::class]);
+    ($this->hosts)($this->vulnerable);
+    $this->repository->forceFill(['security_update_agent' => true, 'security_update_agent_for' => str_repeat('a', 64)])->save();
+
+    app(SecurityUpdate::class)->after($this->repository, app(DependencyAudit::class)->audit($this->repository), force: true);
+
+    expect($this->repository->refresh()->security_update_agent_for)->toBeNull();
 });
 
 it('says Claude was not asked where the team has no Anthropic connection', function () {
@@ -919,8 +991,13 @@ it('says Claude was not asked where the team has no Anthropic connection', funct
         ->and($this->repository->security_update_agent_for)->toBeNull();
 });
 
-it('asks Claude about what Composer could not once the setting is turned on, without the lock file changing', function (bool $on, bool $queued) {
+it('asks Claude about what Composer could not once the setting is turned on, without the lock file changing', function (bool $on, bool $connected, bool $queued) {
     Queue::fake([RunSecurityUpdate::class]);
+
+    if ($connected) {
+        Connection::factory()->anthropic('sk-ant-claude-key-0001')->create(['tenant_id' => $this->repository->tenant_id]);
+    }
+
     ($this->hosts)($this->vulnerable);
     $audit = app(DependencyAudit::class)->audit($this->repository);
     $this->repository->forceFill([
@@ -933,8 +1010,10 @@ it('asks Claude about what Composer could not once the setting is turned on, wit
 
     $queued ? Queue::assertPushed(RunSecurityUpdate::class) : Queue::assertNotPushed(RunSecurityUpdate::class);
 })->with([
-    'turned on' => [true, true],
-    'off' => [false, false],
+    'turned on' => [true, true, true],
+    'off' => [false, true, false],
+    // Composer would only find again what it found: Claude is asked once the team connects one.
+    'without a connection to ask with' => [true, false, false],
 ]);
 
 it('closes nothing and tries again when Composer failed for a reason that is not the project\'s', function () {

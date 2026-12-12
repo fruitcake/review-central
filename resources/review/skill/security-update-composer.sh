@@ -27,6 +27,8 @@ done
 
 SAFE="--no-scripts --no-plugins --no-interaction"
 export COMPOSER_HOME="${COMPOSER_HOME:-$HOME/.composer}"
+# Installed where the patch leaves it out, whatever directories the project sets.
+export COMPOSER_VENDOR_DIR=vendor COMPOSER_BIN_DIR=vendor/bin
 
 case "$COMMAND" in
   update)
