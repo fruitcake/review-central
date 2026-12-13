@@ -259,7 +259,8 @@ class Checkout
 
     /**
      * What is staged in a clone against its commit, as git has it: each path with
-     * its mode before and after, without following renames.
+     * its mode before and after, without following renames, and every submodule
+     * whatever the repository says to ignore.
      *
      * @return list<array{old: string, new: string, path: string}>
      *
@@ -267,7 +268,7 @@ class Checkout
      */
     public function stagedChanges(Repository $repository, string $directory): array
     {
-        $raw = $this->git($repository, $directory, ['diff', '--cached', '--raw', '--no-renames', '-z'], 'diff');
+        $raw = $this->git($repository, $directory, ['diff', '--cached', '--raw', '--no-renames', '--ignore-submodules=none', '-z'], 'diff');
         $fields = explode("\0", rtrim($raw, "\0"));
         $changes = [];
 

@@ -993,17 +993,21 @@ it('goes by what git staged from Claude\'s patch, not by what the patch says of 
     'a submodule' => [[['100644', '100644', 'composer.lock'], ['000000', '160000', 'lib']], 'it changes lib, which is a link or a submodule.'],
 ]);
 
-it('uses no update of Claude\'s whose lock file lists a package without its version', function () {
+it('uses no update of Claude\'s whose lock file lists a package without a version Composer reads', function (array $http) {
     Connection::factory()->anthropic('sk-ant-claude-key-0001')->create(['tenant_id' => $this->repository->tenant_id]);
     $this->repository->forceFill(['security_update_agent' => true])->save();
     ($this->hosts)($this->vulnerable);
-    $steps = ($this->composer)(null, 2, "Your requirements could not be resolved to an installable set of packages.\n", claude: ['patch' => claudePatch('composer.lock'), 'lock' => json_encode(['packages' => [['name' => 'acme/http'], ['name' => 'acme/log', 'version' => '1.1.0']]]), 'output' => ['result' => 'resolved', 'summary' => 'Done.']]);
+    $steps = ($this->composer)(null, 2, "Your requirements could not be resolved to an installable set of packages.\n", claude: ['patch' => claudePatch('composer.lock'), 'lock' => json_encode(['packages' => [$http, ['name' => 'acme/log', 'version' => '1.1.0']]]), 'output' => ['result' => 'resolved', 'summary' => 'Done.']]);
 
     app(SecurityUpdate::class)->run($this->repository);
 
     expect($this->repository->refresh()->security_update_note)->toContain("Claude's update leaves no composer.lock that reads as one")
         ->and(isset($steps['pushed']))->toBeFalse();
-});
+})->with([
+    'none' => [['name' => 'acme/http']],
+    'empty' => [['name' => 'acme/http', 'version' => '']],
+    'not one' => [['name' => 'acme/http', 'version' => 'not a version']],
+]);
 
 it('leaves an open draft of Claude\'s as it is when a person checks again', function () {
     Queue::fake([RunSecurityUpdate::class]);

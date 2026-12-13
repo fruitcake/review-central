@@ -18,8 +18,10 @@ use App\Services\ReviewCredentials;
 use App\SourceControl\OpensPullRequests;
 use App\SourceControl\SourceControl;
 use App\Support\SecretFilter;
+use Composer\Semver\VersionParser;
 use Illuminate\Support\Facades\File;
 use Throwable;
+use UnexpectedValueException;
 
 /**
  * The pull request with a repository's security updates: every Composer package
@@ -675,7 +677,7 @@ class SecurityUpdate
         $problem = $this->stagedProblem($this->checkout->stagedChanges($repository, $clone));
 
         if ($problem !== null) {
-            return "Claude's update was not used{$spent}: {$problem}";
+            return "Claude's update was not used{$spent}: ".$secrets->filter($problem);
         }
 
         $after = $this->plain("{$clone}/composer.lock");
@@ -845,8 +847,8 @@ class SecurityUpdate
     }
 
     /**
-     * Whether every package a lock file lists has its name and version, in both
-     * of its lists: one without would read as no package at all.
+     * Whether every package a lock file lists has its name and a version Composer
+     * reads, in both of its lists: one without would read as no package at all.
      *
      * @param  array<mixed>  $locked
      */
@@ -863,6 +865,13 @@ class SecurityUpdate
 
             foreach ($locked[$list] as $package) {
                 if (! is_array($package) || ! is_string($package['name'] ?? null) || ! is_string($package['version'] ?? null)) {
+                    return false;
+                }
+
+                // A version Composer itself would read: one it cannot reads as no advisory at all.
+                try {
+                    (new VersionParser)->normalize($package['version']);
+                } catch (UnexpectedValueException) {
                     return false;
                 }
             }
