@@ -190,6 +190,8 @@ Where a repository is only checked, an admin can still ask for the pull request 
 
 **Check for advisories now**, in a repository's menu in the list and on its page, does the same at once, reading what the followed repositories published again rather than what was kept,, and tries again what came to nothing before. `php artisan review:audit-dependencies` queues the check for every repository of the connections that have it on; the scheduler runs it every night.
 
+The card on the repository's page has a **Log** of the last update: the PHP and Composer it ran with, what Composer said on each try and, where Claude was asked, what it did and cost. It is open and followed while the update runs, and kept as long as reviews' logs are.
+
 The audits and the updates wait on a queue of their own, `security`, which one process works: they go one after another, and no review waits behind them. Horizon runs that process by itself. Without Horizon, add the queue to the worker that runs the reviews: `php artisan queue:work --queue=reviews,security,default`.
 
 ### What production runs

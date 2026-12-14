@@ -45,10 +45,19 @@ CONFLICTS=security-update.conflicts.json
 # Whatever the project has under these names goes first: a link would be written through.
 rm -f "$LOCK" "$LOG" "$RESULT"
 
-# How it ended, for the worker; and what was said goes to its log too, once, at the end.
+# What is written to the log is printed as it is written, for the worker's log of
+# the update to follow, where GNU tail can follow this script; else all of it at the end.
+: > "$LOG"
+FOLLOWED=false
+if tail --version 2> /dev/null | grep -q GNU; then
+  tail --pid=$$ -s 0.2 -n +1 -f "$LOG" 2> /dev/null &
+  FOLLOWED=true
+fi
+
+# How it ended, for the worker.
 finish() {
   echo "$2" > "$RESULT"
-  cat "$LOG"
+  [ "$FOLLOWED" = true ] || cat "$LOG"
   exit "$1"
 }
 

@@ -8,6 +8,7 @@ use App\Models\Connection;
 use App\Models\Repository;
 use App\Models\User;
 use App\Runners\Container\Checkout;
+use App\Runners\Container\RunLog;
 use App\Runners\Container\Sandbox;
 use App\Runners\Container\Sandboxes;
 use App\Runners\Runners;
@@ -161,7 +162,8 @@ beforeEach(function () {
                     File::put("{$work}/security-update.lock", $lock);
                 }
 
-                return Process::result(exitCode: $exit);
+                // The script prints its log as it writes it.
+                return Process::result(output: $said, exitCode: $exit);
             }
 
             return Process::result();
@@ -502,7 +504,7 @@ it('hands Composer no package or constraint that does not read as one', function
     ($this->hosts)($this->vulnerable);
     $steps = ($this->composer)($this->updated);
 
-    $update = new class(app(DependencyAudit::class), app(Checkout::class), app(Sandbox::class), app(Sandboxes::class), app(Runners::class), app(ReviewCredentials::class)) extends SecurityUpdate
+    $update = new class(app(DependencyAudit::class), app(Checkout::class), app(Sandbox::class), app(Sandboxes::class), app(Runners::class), app(ReviewCredentials::class), app(RunLog::class)) extends SecurityUpdate
     {
         public function hand(Repository $repository, string $directory, array $found): void
         {
@@ -885,6 +887,35 @@ it('uses no patch of Claude\'s that the host would run with its secrets, that ad
     'its key' => [claudePatch('composer.lock', 'src/Client.php')."+const KEY = 'sk-ant-claude-key-0001';\n", 'it holds a credential it was started with.'],
     'no lock file' => [claudePatch('composer.json'), 'it does not change composer.lock.'],
 ]);
+
+it('keeps a log of the update that the repository\'s page shows, and follows while it runs', function () {
+    ($this->mode)(DependencyAudit::FIX);
+    ($this->hosts)($this->vulnerable);
+    ($this->composer)(null, 2, "Using PHP 8.4.1\nYour requirements could not be resolved to an installable set of packages.\n  Problem 1: acme/http ^1.0 holds it back\n");
+    ($this->actingAsAdmin)();
+
+    app(SecurityUpdate::class)->run($this->repository);
+
+    $log = app(RunLog::class)->securityUpdateTail((int) $this->repository->id)['text'] ?? '';
+
+    // Its steps, what the sandbox printed, and how it ended.
+    expect($log)->toContain('Security update of acme/shop.')
+        ->toContain('advisory(ies) on the main branch: acme/http')
+        ->toContain('Using PHP 8.4.1')
+        ->toContain('── ended: impossible ──');
+
+    livewire(ViewRepository::class, ['record' => $this->repository->id])
+        ->assertSee(__('Log of the last security update'))
+        ->assertSee('Using PHP 8.4.1')
+        ->assertDontSee(__('follows the update as it runs'));
+
+    // Running again: followed, open, and asked again every few seconds.
+    $this->repository->forceFill(['security_update_status' => SecurityUpdate::QUEUED])->save();
+
+    livewire(ViewRepository::class, ['record' => $this->repository->id])
+        ->assertSee(__('follows the update as it runs'))
+        ->assertSeeHtml('wire:poll.5s');
+});
 
 it('keeps Composer\'s reason with Claude\'s where Claude made no update, and asks it once for the same advisories', function () {
     Connection::factory()->anthropic('sk-ant-claude-key-0001')->create(['tenant_id' => $this->repository->tenant_id]);

@@ -1373,5 +1373,7 @@
     "The branch :branch could not be pushed. The connection's token needs write access to the repository's contents.": "De branch :branch kon niet worden gepusht. Het token van de koppeling heeft schrijftoegang tot de inhoud van de repository nodig.",
     "The branch was pushed, but the host refused the new title and description of pull request #:number (:answer).": "De branch is gepusht, maar de host weigerde de nieuwe titel en beschrijving van pull request #:number (:answer).",
     "Pull request #:number": "Pull request #:number",
-    "The team's rules changed since the last check: composer.json is checked against them again.": "De regels van het team zijn gewijzigd sinds de laatste controle: composer.json wordt er opnieuw tegen gecontroleerd."
+    "The team's rules changed since the last check: composer.json is checked against them again.": "De regels van het team zijn gewijzigd sinds de laatste controle: composer.json wordt er opnieuw tegen gecontroleerd.",
+    "follows the update as it runs": "volgt de update terwijl die loopt",
+    "Log of the last security update": "Log van de laatste security-update"
 }

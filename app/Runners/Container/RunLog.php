@@ -24,6 +24,9 @@ class RunLog
     /** The end of the log that a page shows: enough to follow, small enough to send every few seconds. */
     public const TAIL_BYTES = 200_000;
 
+    /** The name of a repository's security update's log: one, the last. */
+    protected const SECURITY_UPDATE = 'security-update';
+
     public function enabled(): bool
     {
         return (bool) config('review.container.log.enabled');
@@ -118,6 +121,36 @@ class RunLog
         File::delete($path);
 
         return new RunLogWriter($path, $environment, null, $this->disk() === null ? null : fn () => $this->copyFile($repositoryId, $name));
+    }
+
+    /**
+     * Something to write a repository's security update to, its last one only,
+     * or null when logs are not kept. No page is told it grew: the repository's
+     * page asks again while the update runs.
+     *
+     * @param  array<string, string>  $environment  the steps' environment, whose secrets are kept out of the log
+     */
+    public function securityUpdateWriter(int $repositoryId, array $environment = []): ?RunLogWriter
+    {
+        if (! $this->enabled()) {
+            return null;
+        }
+
+        $path = $this->file($repositoryId, self::SECURITY_UPDATE);
+        File::ensureDirectoryExists(dirname($path));
+        File::delete($path);
+
+        return new RunLogWriter($path, $environment, null, $this->disk() === null ? null : fn () => $this->copyFile($repositoryId, self::SECURITY_UPDATE));
+    }
+
+    /**
+     * The end of the log of a repository's last security update, or null when there is none.
+     *
+     * @return array{text: string, truncated: bool}|null
+     */
+    public function securityUpdateTail(int $repositoryId): ?array
+    {
+        return $this->tailOf($repositoryId, self::SECURITY_UPDATE);
     }
 
     /**

@@ -186,6 +186,23 @@
                             @if (filled($dependencies['update']['note']))
                                 <span class="rc-muted rc-update-note">{{ $dependencies['update']['note'] }}</span>
                             @endif
+                            {{-- What the last update did: open and followed while it runs, as a review's log. --}}
+                            @php($updating = ($dependencies['update']['status'] ?? null) === \App\Runners\Security\SecurityUpdate::QUEUED)
+                            @if ($updating)
+                                <div wire:poll.5s hidden></div>
+                            @endif
+                            @if (($updateLog = app(\App\Runners\Container\RunLog::class)->securityUpdateTail((int) $repository->getKey())) !== null)
+                                <details class="rc-question-log" wire:ignore.self @if ($updating) open @endif
+                                    x-data="{ follow: true }"
+                                    x-on:toggle="if ($el.open) { follow = true; requestAnimationFrame(() => { $refs.log.scrollTop = $refs.log.scrollHeight }) }"
+                                >
+                                    <summary class="rc-muted">{{ __('Log') }}{{ $updating ? ' · '.__('follows the update as it runs') : '' }}{{ $updateLog['truncated'] ? ' · '.__('the end of it') : '' }}</summary>
+                                    <pre class="rc-log" tabindex="0" aria-label="{{ __('Log of the last security update') }}" x-ref="log"
+                                        x-init="$el.scrollTop = $el.scrollHeight; new MutationObserver(() => { if (follow) $el.scrollTop = $el.scrollHeight }).observe($el, { childList: true, characterData: true, subtree: true })"
+                                        x-on:scroll="follow = $el.scrollTop + $el.clientHeight >= $el.scrollHeight - 24"
+                                    >{{ $updateLog['text'] === '' ? __('Nothing printed yet.') : $updateLog['text'] }}</pre>
+                                </details>
+                            @endif
                         </div>
                     @endif
                     @php($chips = ['critical' => 'high', 'high' => 'high', 'medium' => 'medium', 'low' => 'low', 'unknown' => 'none'])
