@@ -37,11 +37,12 @@ class SettledFindings
      * The review's open findings that someone dismissed, nobody judged valid, and
      * the reviewer has not been asked about since: a check of them waiting or
      * running counts, so a verdict on another finding asks nothing twice. None on
-     * a pull request that is closed, or moved on from the commit reviewed.
+     * a pull request that is closed, or moved on from the commit reviewed; null
+     * where the host cannot say, to try again.
      *
-     * @return list<string>
+     * @return list<string>|null
      */
-    public function pending(ReviewRun $run): array
+    public function pending(ReviewRun $run): ?array
     {
         if (! $this->settles($run)) {
             return [];
@@ -72,8 +73,16 @@ class SettledFindings
             }
         }
 
+        if ($pending === []) {
+            return [];
+        }
+
         // A pull request closed or pushed to meanwhile is asked nothing of: the next review checks it.
-        return $pending !== [] && $this->isCurrent($run) ? $pending : [];
+        return match ($this->isCurrent($run)) {
+            true => $pending,
+            false => [],
+            null => null,
+        };
     }
 
     /**
@@ -87,11 +96,13 @@ class SettledFindings
      *
      * @param  list<string>  $agreed  the findings the reviewer agreed to leave
      * @param  CarbonInterface  $asked  when it was asked
-     * @return array{acknowledged: list<string>, false_positive: list<string>, changed: list<string>, published?: array<string, mixed>}
+     *                                  Nothing where the host cannot say whether the pull request is still open at
+     *                                  that commit: `unverified` then says to try again.
+     * @return array{acknowledged: list<string>, false_positive: list<string>, changed: list<string>, unverified: bool, published?: array<string, mixed>}
      */
     public function apply(ReviewRun $run, array $agreed, CarbonInterface $asked): array
     {
-        $settled = ['acknowledged' => [], 'false_positive' => [], 'changed' => []];
+        $settled = ['acknowledged' => [], 'false_positive' => [], 'changed' => [], 'unverified' => false];
 
         if (! $this->settles($run)) {
             return $settled;
@@ -124,9 +135,16 @@ class SettledFindings
             $settled[$status][] = $id;
         }
 
-        // Nothing that moved, or a pull request that is closed or pushed to: nothing is changed.
-        if (($settled['acknowledged'] === [] && $settled['false_positive'] === []) || ! $this->isCurrent($run)) {
-            return ['acknowledged' => [], 'false_positive' => [], 'changed' => $settled['changed']];
+        if ($settled['acknowledged'] === [] && $settled['false_positive'] === []) {
+            return $settled;
+        }
+
+        // A pull request that is closed or pushed to: nothing is changed. One the host
+        // cannot say of: nothing yet.
+        $current = $this->isCurrent($run);
+
+        if ($current !== true) {
+            return ['acknowledged' => [], 'false_positive' => [], 'changed' => $settled['changed'], 'unverified' => $current === null];
         }
 
         $failOn = $run->fail_on ?? ReviewPublisher::DEFAULT_FAIL_ON;
@@ -135,7 +153,7 @@ class SettledFindings
         $run->result = collect($findings)->contains(fn (array $finding): bool => ReviewPublisher::blocks($finding, $failOn)) ? 'FAILED' : 'PASSED';
         $run->save();
 
-        if ($this->publishes($run)) {
+        if ($this->publishes($run) === true) {
             // The points for a person as the review recorded them: the description
             // is anyone's to edit, and is no say in whether the review approves.
             $settled['published'] = $this->publisher->publish($run->repository, $run, 'both', true, $failOn, ['manual_review' => $run->manual_review ?? []]);
@@ -203,22 +221,36 @@ class SettledFindings
 
     /**
      * Whether the review is on the pull request, for publishing it again: a
-     * connection that posts nothing keeps it here alone.
+     * connection that posts nothing keeps it here alone. Null where the host's
+     * client cannot be had, such as a GitHub App refused its token.
      */
-    protected function publishes(ReviewRun $run): bool
+    protected function publishes(ReviewRun $run): ?bool
     {
-        return $run->status === ReviewRun::STATUS_FINISHED && rescue(fn (): bool => $run->repository->sourceControl()->publishes(), false, false);
+        if ($run->status !== ReviewRun::STATUS_FINISHED) {
+            return false;
+        }
+
+        try {
+            return $run->repository->sourceControl()->publishes();
+        } catch (Throwable $exception) {
+            report($exception);
+
+            return null;
+        }
     }
 
     /**
      * Whether the pull request is still open at the commit reviewed, where the
      * review is on it: a merged or declined one has no merge left to hold, and one
-     * pushed to has a review coming of code nobody checked here.
+     * pushed to has a review coming of code nobody checked here. Null where the
+     * host cannot say.
      */
-    protected function isCurrent(ReviewRun $run): bool
+    protected function isCurrent(ReviewRun $run): ?bool
     {
-        if (! $this->publishes($run)) {
-            return true;
+        $publishes = $this->publishes($run);
+
+        if ($publishes !== true) {
+            return $publishes === null ? null : true;
         }
 
         try {
@@ -226,7 +258,7 @@ class SettledFindings
         } catch (Throwable $exception) {
             report($exception);
 
-            return false;
+            return null;
         }
 
         $head = (string) ($pullRequest['source']['commit']['hash'] ?? '');

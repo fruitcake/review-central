@@ -26,7 +26,7 @@ beforeEach(function () {
     // The pull request as the host has it: open, at the commit reviewed.
     $this->pullRequest = ['id' => 570, 'state' => 'OPEN', 'source' => ['branch' => ['name' => 'feature/export'], 'commit' => ['hash' => str_repeat('a', 40)]]];
     Http::fake([
-        'api.bitbucket.org/2.0/repositories/*/pullrequests/570' => fn () => Http::response($this->pullRequest),
+        'api.bitbucket.org/2.0/repositories/*/pullrequests/570' => fn () => $this->pullRequest === null ? Http::response([], 503) : Http::response($this->pullRequest),
         '*' => Http::response([]),
     ]);
 
@@ -214,6 +214,23 @@ it('leaves the commit\'s build status alone while something still holds the merg
 
     expect($this->published)->toHaveCount(1);
     Http::assertNotSent(fn ($request): bool => str_contains($request->url(), '/statuses/build'));
+});
+
+it('keeps what the reviewer agreed to for a later try while the host cannot say where the pull request stands', function () {
+    verdict($this->run, $this->member, 'F1', FindingVerdictKind::Wrong);
+    $pullRequest = $this->pullRequest;
+    $this->pullRequest = null;
+
+    applySettled($this->run)->assertReleased(60);
+    applySettled($this->run, ['F1'])->assertReleased(60);
+
+    expect($this->published)->toBeEmpty()
+        ->and(ReviewQuestion::query()->exists())->toBeFalse();
+
+    $this->pullRequest = $pullRequest;
+    applySettled($this->run, ['F1'])->assertNotReleased();
+
+    expect($this->published->sole()['findings']['F1'])->toBe('false_positive');
 });
 
 it('waits for a review of the branch that is running, which would publish over it', function () {

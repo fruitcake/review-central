@@ -67,7 +67,16 @@ class ApplySettledFindings implements ShouldBeUniqueUntilProcessing, ShouldQueue
         }
 
         if ($this->agreed === null) {
-            $questions->recheck($run, $settled->pending($run));
+            $pending = $settled->pending($run);
+
+            // A host that cannot say whether the pull request is still open at the commit: later.
+            if ($pending === null) {
+                $this->release(60);
+
+                return;
+            }
+
+            $questions->recheck($run, $pending);
 
             return;
         }
@@ -97,6 +106,11 @@ class ApplySettledFindings implements ShouldBeUniqueUntilProcessing, ShouldQueue
         // What the team changed while the reviewer checked is asked about again.
         if ($applied['changed'] !== []) {
             self::dispatch($run->getKey());
+        }
+
+        // A host that cannot say yet: the agreement is kept for a later try.
+        if ($applied['unverified']) {
+            $this->release(60);
         }
     }
 }
