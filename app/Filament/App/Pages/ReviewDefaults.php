@@ -9,11 +9,14 @@ use App\Enums\ReviewCommandAccess;
 use App\Filament\Components\ReviewSettingsForm;
 use App\Filament\CurrentTenant;
 use App\Filament\TenantRole;
+use App\Jobs\CheckSecurityRules;
 use App\Services\ReviewSettings;
+use App\Services\SecurityRules;
 use BackedEnum;
 use Filament\Actions\Action;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TagsInput;
+use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Toggle;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
@@ -59,6 +62,7 @@ class ReviewDefaults extends Page
             'review_command_accounts' => $tenant->review_command_accounts ?? [],
             'review_forks' => $tenant->review_forks,
             'manual_review' => $tenant->manual_review->value,
+            'security_rules' => SecurityRules::of($tenant),
         ]);
     }
 
@@ -115,6 +119,22 @@ class ReviewDefaults extends Page
                             ->helperText(__('Who works on a repository is counted as under My work: who opened one of its pull requests or was asked to review one.'))
                             ->required(),
                     ]),
+                Section::make(__('Security rules'))
+                    ->description(__('For every repository of this team: what its composer.json has to set of Composer\'s policies. Every night composer.json on each main branch is checked, and a repository\'s page lists what it does not set, with a button that opens a pull request setting it. Nothing is changed by itself.'))
+                    ->schema([
+                        TextInput::make('security_rules.cooldown_days')
+                            ->label(__('Cooldown in days'))
+                            ->helperText(__('Composer installs a new version only once it is out this long (config.policy.cooldown, Composer 2.11 or later), so a hijacked release that is pulled again within that time never gets in. Empty for no rule.'))
+                            ->integer()
+                            ->minValue(1)
+                            ->maxValue(90),
+                        Toggle::make('security_rules.malware')
+                            ->label(__('Malware blocking stays on'))
+                            ->helperText(__('Composer keeps versions flagged as malware out by default; a repository may not turn that off.')),
+                        Toggle::make('security_rules.advisories')
+                            ->label(__('Advisory blocking stays on'))
+                            ->helperText(__('Composer keeps versions with a security advisory out of an update by default; a repository may not turn that off.')),
+                    ]),
             ])
             ->statePath('data');
     }
@@ -138,12 +158,25 @@ class ReviewDefaults extends Page
 
         ReviewSettings::saveDefaults($tenant, $state);
 
+        $before = SecurityRules::of($tenant);
+        $rules = [
+            'cooldown_days' => filled($state['security_rules']['cooldown_days'] ?? null) ? (int) $state['security_rules']['cooldown_days'] : null,
+            'malware' => (bool) ($state['security_rules']['malware'] ?? false),
+            'advisories' => (bool) ($state['security_rules']['advisories'] ?? false),
+        ];
+
         $tenant->update([
+            'security_rules' => $rules['cooldown_days'] === null && ! $rules['malware'] && ! $rules['advisories'] ? null : $rules,
             'review_command' => $state['review_command'],
             'review_command_accounts' => array_values(array_filter(array_map(trim(...), $state['review_command_accounts'] ?? []))) ?: null,
             'review_forks' => (bool) ($state['review_forks'] ?? false),
             'manual_review' => $state['manual_review'],
         ]);
+
+        // Changed rules are checked now on every repository, not with tonight's audit.
+        if (SecurityRules::of($tenant) !== $before) {
+            $tenant->repositories()->pluck('id')->each(fn (int $id) => CheckSecurityRules::dispatch($id));
+        }
 
         Notification::make()->title(__('Saved'))->success()->send();
     }

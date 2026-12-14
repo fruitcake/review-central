@@ -417,7 +417,7 @@ it('queues the update when an advisory affects the main branch, and only lists i
     ($this->mode)($mode);
     ($this->hosts)($this->vulnerable);
 
-    (new AuditDependencies($this->repository->id))->handle(app(DependencyAudit::class), app(SecurityUpdate::class));
+    app()->call([new AuditDependencies($this->repository->id), 'handle']);
 
     expect($this->repository->vulnerabilities()->count())->toBe(1)
         ->and($this->repository->refresh()->security_update_status)->toBe($queued ? SecurityUpdate::QUEUED : null);
@@ -1117,7 +1117,7 @@ it('closes the pull request and audits nothing once it was turned off', function
     $this->artisan('review:audit-dependencies')->assertSuccessful();
     Queue::assertPushed(AuditDependencies::class, fn (AuditDependencies $job): bool => $job->repositoryId === $this->repository->id);
 
-    (new AuditDependencies($this->repository->id))->handle(app(DependencyAudit::class), app(SecurityUpdate::class));
+    app()->call([new AuditDependencies($this->repository->id), 'handle']);
 
     expect($this->repository->refresh()->only(['security_update_status', 'audited_at']))->toBe(['security_update_status' => null, 'audited_at' => null]);
     Http::assertSent(fn (Request $request): bool => str_ends_with($request->url(), '/pullrequests/27/decline'));
@@ -1222,7 +1222,7 @@ it('closes the pull request once the main branch has no advisory left', function
     ($this->hosts)($clean, [['id' => 27]]);
     $this->repository->forceFill(['security_update_status' => SecurityUpdate::OPEN, 'security_update_pull_request' => 27, 'security_update_key' => 'old'])->save();
 
-    (new AuditDependencies($this->repository->id))->handle(app(DependencyAudit::class), app(SecurityUpdate::class));
+    app()->call([new AuditDependencies($this->repository->id), 'handle']);
 
     expect($this->repository->refresh()->only(['security_update_status', 'security_update_pull_request']))
         ->toBe(['security_update_status' => null, 'security_update_pull_request' => null]);
@@ -1235,7 +1235,7 @@ it('leaves a merged pull request of the branch alone, and no longer calls it ope
     ($this->hosts)($clean, [['id' => 27, 'state' => 'MERGED']]);
     $this->repository->forceFill(['security_update_status' => SecurityUpdate::OPEN, 'security_update_pull_request' => 27, 'security_update_key' => 'old'])->save();
 
-    (new AuditDependencies($this->repository->id))->handle(app(DependencyAudit::class), app(SecurityUpdate::class));
+    app()->call([new AuditDependencies($this->repository->id), 'handle']);
 
     expect($this->repository->refresh()->only(['security_update_status', 'security_update_pull_request']))
         ->toBe(['security_update_status' => null, 'security_update_pull_request' => null]);
@@ -1593,7 +1593,7 @@ it('keeps the pull request that was asked for while it is open, and opens no oth
         'security_update_key' => $open === [] ? 'old' : app(DependencyAudit::class)->key($this->vulnerable, $found),
     ])->save();
 
-    (new AuditDependencies($this->repository->id))->handle(app(DependencyAudit::class), app(SecurityUpdate::class));
+    app()->call([new AuditDependencies($this->repository->id), 'handle']);
 
     expect($this->repository->refresh()->only(['security_update_status', 'security_update_asked']))
         ->toBe(['security_update_status' => $status, 'security_update_asked' => $status !== null]);

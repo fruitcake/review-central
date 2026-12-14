@@ -25,6 +25,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * @property array<int, string>|null $review_command_accounts The trusted source control accounts, by nickname or account ID: who may comment /review when only they may, and whose pull requests are reviewed where only theirs are
  * @property bool $review_forks Whether a pull request from a fork is reviewed on a push and on a comment
  * @property ManualReviewAccess $manual_review Who may review a pull request by hand and have it posted
+ * @property array{cooldown_days?: int|null, malware?: bool, advisories?: bool}|null $security_rules What every repository of the team has to set in its own configuration: see SecurityRules
  */
 class Tenant extends Model
 {
@@ -55,6 +56,7 @@ class Tenant extends Model
             'review_command_accounts' => 'array',
             'review_forks' => 'boolean',
             'manual_review' => ManualReviewAccess::class,
+            'security_rules' => 'array',
         ];
     }
 

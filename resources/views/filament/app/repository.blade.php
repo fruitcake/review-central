@@ -245,6 +245,35 @@
             </div>
         @endif
 
+        @if ($securityRules !== null)
+            <div class="rc-row">
+                <section class="rc-card rc-grow-1" aria-labelledby="rc-security-rules">
+                    <div class="rc-card-bar">
+                        <h2 id="rc-security-rules">{{ __('Security rules') }}</h2>
+                        <span class="rc-meta">
+                            @if ($repository->security_rules_checked_at !== null)
+                                <span class="rc-muted">{{ __('Checked :when', ['when' => $repository->security_rules_checked_at->diffForHumans()]) }}</span>
+                            @endif
+                            {{ $this->checkSecurityRulesAction }}
+                            {{-- The pull request that sets them where one was opened, else the button that opens it. --}}
+                            @if ($securityRules['url'] !== null)
+                                <a href="{{ $securityRules['url'] }}" target="_blank" rel="noopener">{{ __('Open pull request #:number', ['number' => $repository->security_rules_pull_request]) }} →</a>
+                            @else
+                                {{ $this->securityRulesAction }}
+                            @endif
+                        </span>
+                    </div>
+                    <div class="rc-activity">
+                        @forelse ($securityRules['violations'] as $violation)
+                            <span class="rc-pad"><span class="rc-chip rc-chip-high">{{ __('Not met') }}</span> {{ $violation }}</span>
+                        @empty
+                            <span class="rc-muted rc-pad">{{ $repository->security_rules_checked_at === null ? __('Not checked yet: tonight\'s audit checks composer.json on the main branch.') : __('composer.json on the main branch meets every security rule of the team.') }}</span>
+                        @endforelse
+                    </div>
+                </section>
+            </div>
+        @endif
+
         <div class="rc-row">
             <section class="rc-card rc-grow-1" aria-labelledby="rc-open-findings">
                 <div class="rc-card-bar">

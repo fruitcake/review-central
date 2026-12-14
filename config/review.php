@@ -184,6 +184,14 @@ return [
     ],
 
     /*
+    | The team's security rules: the branch of the pull request that sets them
+    | in a repository's own configuration (see SecurityRules).
+    */
+    'security_rules' => [
+        'branch' => env('REVIEW_SECURITY_RULES_BRANCH', 'review-central/security-rules'),
+    ],
+
+    /*
     | The container runner: a queued job on this installation's own worker, which
     | clones the repository and runs the reviewer in a sandboxed container.
     */
