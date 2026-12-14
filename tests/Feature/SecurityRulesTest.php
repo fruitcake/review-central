@@ -10,6 +10,7 @@ use App\Models\User;
 use App\Services\SecurityOverview;
 use App\Services\SecurityRules;
 use Filament\Facades\Filament;
+use Filament\Notifications\Notification;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
@@ -23,7 +24,7 @@ beforeEach(function () {
 
     $this->repository = Repository::factory()->create(['slug' => 'shop']);
     $this->tenant = $this->repository->tenant;
-    $this->rules = ['cooldown_days' => 2, 'malware' => true, 'advisories' => true];
+    $this->rules = ['cooldown_days' => 2, 'malware' => true, 'advisories' => true, 'platform_php' => false];
 
     /** Fakes Bitbucket: composer.json on the main branch, and the pull requests of the rules' branch. */
     $this->host = function (string|false|null $composer, array $open = []): void {
@@ -86,7 +87,7 @@ beforeEach(function () {
 });
 
 it('finds what composer.json does not set of the rules', function (array $config, array $expected) {
-    expect(SecurityRules::violations(['cooldown_days' => 2, 'malware' => true, 'advisories' => true], ['config' => $config]))->toBe($expected);
+    expect(SecurityRules::violations(['cooldown_days' => 2, 'malware' => true, 'advisories' => true, 'platform_php' => false], ['config' => $config]))->toBe($expected);
 })->with([
     'nothing set' => [[], [['rule' => 'cooldown', 'state' => 'missing']]],
     'long enough' => [['policy' => ['cooldown' => ['period' => '2 days']]], []],
@@ -107,7 +108,7 @@ it('finds what composer.json does not set of the rules', function (array $config
 ]);
 
 it('asks nothing of a rule the team did not choose', function () {
-    expect(SecurityRules::violations(['cooldown_days' => null, 'malware' => false, 'advisories' => true], ['config' => ['policy' => ['malware' => false]]]))->toBe([]);
+    expect(SecurityRules::violations(['cooldown_days' => null, 'malware' => false, 'advisories' => true, 'platform_php' => false], ['config' => ['policy' => ['malware' => false]]]))->toBe([]);
 });
 
 it('sets the rules in composer.json and changes nothing else, at the indentation the file had', function () {
@@ -127,7 +128,7 @@ it('sets the rules in composer.json and changes nothing else, at the indentation
 });
 
 it('turns on only the policies the team asks for where composer.json turned them all off', function () {
-    $after = json_decode((string) SecurityRules::fix(['cooldown_days' => 1, 'malware' => true, 'advisories' => false], '{"config": {"policy": false}}'), true);
+    $after = json_decode((string) SecurityRules::fix(['cooldown_days' => 1, 'malware' => true, 'advisories' => false, 'platform_php' => false], '{"config": {"policy": false}}'), true);
 
     expect($after['config']['policy'])->toEqual(['advisories' => false, 'abandoned' => false, 'ignore-unreachable' => true, 'cooldown' => ['period' => '1 day']]);
 });
@@ -198,7 +199,7 @@ it('keeps what composer.json on the main branch does not set, and forgets it onc
 });
 
 it('takes a composer.json that is not a JSON object for one that sets none of the rules', function () {
-    $this->tenant->update(['security_rules' => ['cooldown_days' => null, 'malware' => true, 'advisories' => false]]);
+    $this->tenant->update(['security_rules' => ['cooldown_days' => null, 'malware' => true, 'advisories' => false, 'platform_php' => false]]);
     ($this->host)('[]');
 
     expect(app(SecurityRules::class)->check($this->repository))->toBe([['rule' => 'composer', 'state' => 'unreadable']]);
@@ -255,11 +256,11 @@ it('saves the team\'s rules and checks every repository again when they change',
     ($this->actingAsAdmin)();
 
     livewire(ReviewDefaults::class)
-        ->fillForm(['security_rules' => ['cooldown_days' => 3, 'malware' => true, 'advisories' => false]])
+        ->fillForm(['security_rules' => ['cooldown_days' => 3, 'malware' => true, 'advisories' => false, 'platform_php' => false]])
         ->call('save')
         ->assertHasNoFormErrors();
 
-    expect($this->tenant->refresh()->security_rules)->toBe(['cooldown_days' => 3, 'malware' => true, 'advisories' => false]);
+    expect($this->tenant->refresh()->security_rules)->toBe(['cooldown_days' => 3, 'malware' => true, 'advisories' => false, 'platform_php' => false]);
     Queue::assertPushed(CheckSecurityRules::class, fn (CheckSecurityRules $job): bool => $job->repositoryId === $this->repository->id);
 
     // Saved again as it is: nothing to check.
@@ -268,7 +269,14 @@ it('saves the team\'s rules and checks every repository again when they change',
     Queue::assertNotPushed(CheckSecurityRules::class);
 
     livewire(ReviewDefaults::class)
-        ->fillForm(['security_rules' => ['cooldown_days' => null, 'malware' => false, 'advisories' => false]])
+        ->fillForm(['security_rules' => ['cooldown_days' => null, 'malware' => false, 'advisories' => false, 'platform_php' => true]])
+        ->call('save');
+
+    // The PHP version alone is a rule too.
+    expect($this->tenant->refresh()->security_rules)->toBe(['cooldown_days' => null, 'malware' => false, 'advisories' => false, 'platform_php' => true]);
+
+    livewire(ReviewDefaults::class)
+        ->fillForm(['security_rules' => ['cooldown_days' => null, 'malware' => false, 'advisories' => false, 'platform_php' => false]])
         ->call('save');
 
     expect($this->tenant->refresh()->security_rules)->toBeNull();
@@ -298,6 +306,85 @@ it('opens a pull request that sets the rules in composer.json', function () {
     Http::assertSent(fn (Request $request): bool => $request->method() === 'POST' && str_ends_with($request->url(), '/acme/shop/pullrequests')
         && $request['source']['branch']['name'] === 'review-central/security-rules'
         && str_contains($request['description'], '**Cooldown** of at least 2 days'));
+});
+
+it('asks for the PHP version Composer resolves for where the team does', function (array $config, array $expected) {
+    $rules = ['cooldown_days' => null, 'malware' => false, 'advisories' => false, 'platform_php' => true];
+
+    expect(SecurityRules::violations($rules, ['config' => $config]))->toBe($expected);
+})->with([
+    'not set' => [[], [['rule' => 'platform', 'state' => 'missing']]],
+    'another platform package only' => [['platform' => ['ext-redis' => '6.0']], [['rule' => 'platform', 'state' => 'missing']]],
+    'set' => [['platform' => ['php' => '8.4.1']], []],
+    'not a version' => [['platform' => ['php' => false]], [['rule' => 'platform', 'state' => 'unreadable']]],
+]);
+
+it('picks the lowest PHP version that composer.json and every locked package accept', function (string $composer, ?array $packages, ?string $expected) {
+    $lock = $packages === null ? null : (string) json_encode(['packages' => $packages, 'packages-dev' => [['name' => 'acme/dev', 'require' => ['php' => '>=8.1']]]]);
+
+    expect(SecurityRules::platformVersion($composer, $lock))->toBe($expected);
+})->with([
+    'a locked package needs more than composer.json' => ['{"require": {"php": "^8.2"}}', [['name' => 'symfony/string', 'require' => ['php' => '>=8.4.1']], ['name' => 'acme/old']], '8.4.1'],
+    'composer.json needs the most' => ['{"require": {"php": "^8.3"}}', [['name' => 'acme/a', 'require' => ['php' => '^7.4 || ^8.0']]], '8.3'],
+    'no lock file' => ['{"require": {"php": "^8.2"}}', null, '8.2'],
+    'nothing says' => ['{"require": {}}', null, null],
+    'nothing fits them all' => ['{"require": {"php": "^7.4"}}', [['name' => 'acme/a', 'require' => ['php' => '>=8.1']]], null],
+]);
+
+it('sets only the PHP version where that is all that is not met, and keeps the other platform packages', function () {
+    $rules = ['cooldown_days' => null, 'malware' => false, 'advisories' => false, 'platform_php' => true];
+    $before = "{\n    \"config\": {\n        \"platform\": {\"ext-redis\": \"6.0\"},\n        \"policy\": false\n    }\n}\n";
+
+    expect(json_decode((string) SecurityRules::fix($rules, $before, '8.4.1'), true))->toBe(['config' => ['platform' => ['ext-redis' => '6.0', 'php' => '8.4.1'], 'policy' => false]])
+        // No version to set: nothing written.
+        ->and(SecurityRules::fix($rules, $before))->toBeNull();
+});
+
+it('opens a pull request that sets the PHP version the lock file needs, with the lock file\'s new hash', function () {
+    $this->tenant->update(['security_rules' => ['cooldown_days' => null, 'malware' => false, 'advisories' => false, 'platform_php' => true]]);
+    $this->repository->forceFill(['security_rule_violations' => [['rule' => 'platform', 'state' => 'missing']], 'security_rules_checked_at' => now(), 'security_rules_checked_for' => SecurityRules::version($this->tenant->refresh())])->save();
+    ($this->host)('{}');
+    $before = "{\n    \"require\": {\"php\": \"^8.2\"}\n}\n";
+    $steps = ($this->git)($before, (string) json_encode(['content-hash' => SecurityRules::contentHash($before), 'packages' => [['name' => 'symfony/string', 'require' => ['php' => '>=8.4.1']]]]));
+    ($this->actingAsAdmin)();
+
+    livewire(ViewRepository::class, ['record' => $this->repository->getRouteKey()])
+        ->assertSee(__('composer.json does not name the PHP version Composer resolves for (config.platform.php): Composer goes by whichever PHP runs it.'))
+        ->callAction('securityRules')
+        ->assertNotified(__('Pull request #:number is open', ['number' => 44]));
+
+    expect(json_decode($steps['pushed'], true))->toBe(['require' => ['php' => '^8.2'], 'config' => ['platform' => ['php' => '8.4.1']]])
+        // Composer counts the platform in the lock file's hash, whatever its version.
+        ->and(json_decode((string) $steps['lock'], true)['content-hash'])->toBe(SecurityRules::contentHash($steps['pushed']));
+
+    Http::assertSent(fn (Request $request): bool => $request->method() === 'POST' && str_ends_with($request->url(), '/acme/shop/pullrequests')
+        && str_contains($request['description'], '**PHP version** `8.4.1`')
+        && ! str_contains($request['description'], 'Cooldown'));
+});
+
+it('opens no pull request where no PHP version fits composer.json and the lock file', function () {
+    $this->tenant->update(['security_rules' => ['cooldown_days' => null, 'malware' => false, 'advisories' => false, 'platform_php' => true]]);
+    $this->repository->forceFill(['security_rule_violations' => [['rule' => 'platform', 'state' => 'missing']], 'security_rules_checked_at' => now(), 'security_rules_checked_for' => SecurityRules::version($this->tenant->refresh())])->save();
+    ($this->host)('{}');
+    $steps = ($this->git)('{"name": "acme/shop"}');
+    ($this->actingAsAdmin)();
+
+    livewire(ViewRepository::class, ['record' => $this->repository->getRouteKey()])
+        ->callAction('securityRules')
+        ->assertNotified(Notification::make()->title(__('No pull request was opened'))->body(__('No PHP version could be worked out that composer.json and every package in composer.lock accept. Set config.platform.php by hand.'))->danger());
+
+    expect($steps)->not->toHaveKey('pushed');
+});
+
+it('keeps what was found for the rules before the PHP version rule, until a team chooses it', function () {
+    $this->tenant->update(['security_rules' => ['cooldown_days' => 2, 'malware' => false, 'advisories' => false]]);
+    $before = SecurityRules::version($this->tenant->refresh());
+
+    $this->tenant->update(['security_rules' => ['cooldown_days' => 2, 'malware' => false, 'advisories' => false, 'platform_php' => false]]);
+    expect(SecurityRules::version($this->tenant->refresh()))->toBe($before);
+
+    $this->tenant->update(['security_rules' => ['cooldown_days' => 2, 'malware' => false, 'advisories' => false, 'platform_php' => true]]);
+    expect(SecurityRules::version($this->tenant->refresh()))->not->toBe($before);
 });
 
 it('opens no pull request where composer.json on the main branch already sets the rules', function () {
