@@ -25,6 +25,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * @property string|null $author
  * @property string $question
  * @property string|null $about the finding it was asked under, as the review posted it
+ * @property list<string>|null $recheck the findings the team called wrong, for the reviewer to check against the code: no question someone typed
  * @property string|null $answer
  * @property string $status
  * @property bool $resumed
@@ -61,6 +62,7 @@ class ReviewQuestion extends Model
     {
         return [
             'resumed' => 'boolean',
+            'recheck' => 'array',
             'answered_at' => 'datetime',
         ];
     }

@@ -34,6 +34,7 @@ class FindingFeedback
 
         if ($existing?->verdict === $verdict) {
             $existing->delete();
+            $this->changed($run, $findingId);
 
             return null;
         }
@@ -63,9 +64,23 @@ class FindingFeedback
 
         $key = ['review_run_id' => $run->getKey(), 'user_id' => $user->getKey(), 'finding_id' => $findingId];
 
-        $verdict === null
-            ? FindingVerdict::query()->where($key)->delete()
-            : FindingVerdict::query()->updateOrCreate($key, ['verdict' => $verdict, 'reason' => $reason, 'note' => filled($note) ? $note : null]);
+        if ($verdict === null) {
+            FindingVerdict::query()->where($key)->delete();
+            $this->changed($run, $findingId);
+
+            return;
+        }
+
+        FindingVerdict::query()->updateOrCreate($key, ['verdict' => $verdict, 'reason' => $reason, 'note' => filled($note) ? $note : null]);
+    }
+
+    /**
+     * Marks the verdicts left on a finding as changed when one is taken back: the
+     * team's word on it is no longer what the reviewer was asked about.
+     */
+    protected function changed(ReviewRun $run, string $findingId): void
+    {
+        FindingVerdict::query()->where(['review_run_id' => $run->getKey(), 'finding_id' => $findingId])->update(['updated_at' => now()]);
     }
 
     /**

@@ -1,0 +1,21 @@
+{
+  "type": "object",
+  "description": "What the reviewer found when it checked the findings the team dismissed against the code. answer-question.sh passes it to `claude -p --json-schema` when REVIEW_RECHECK is set.",
+  "properties": {
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "string", "description": "The finding's id, as given."},
+          "agrees": {"type": "boolean", "description": "True when the reviewer agrees to leave the finding as the team says; it then holds the merge no longer."},
+          "reply": {"type": "string", "description": "Only where agrees is false: one or two sentences for the finding's thread, with the file:line the finding rests on. Empty otherwise."}
+        },
+        "required": ["id", "agrees", "reply"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["findings"],
+  "additionalProperties": false
+}

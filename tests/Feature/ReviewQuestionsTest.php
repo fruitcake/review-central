@@ -1,9 +1,13 @@
 <?php
 
+use App\Enums\FindingVerdictKind;
+use App\Enums\FindingVerdictReason;
 use App\Filament\App\Resources\ReviewRuns\Pages\ViewReviewRun;
 use App\Jobs\AnswerReviewQuestion;
+use App\Jobs\ApplySettledFindings;
 use App\Jobs\RunContainerReview;
 use App\Models\Connection;
+use App\Models\FindingVerdict;
 use App\Models\Repository;
 use App\Models\ReviewQuestion;
 use App\Models\ReviewRun;
@@ -67,7 +71,10 @@ function fakeReviewer(?array $answer, int $exit = 0): ArrayObject
 
     Process::fake(function ($process) use ($steps, $answer, $exit) {
         $command = (array) $process->command;
-        $steps[] = ['command' => $command, 'environment' => $process->environment];
+        $workspace = in_array('--volume', $command, true) ? explode(':', $command[array_search('--volume', $command, true) + 1])[0] : null;
+        // A recheck's findings, which go in the sandbox's home beside its session.
+        $recheck = $workspace !== null && is_file("{$workspace}-home/.review-recheck") ? File::get("{$workspace}-home/.review-recheck") : null;
+        $steps[] = ['command' => $command, 'environment' => $process->environment, 'recheck' => $recheck];
 
         if ($command[0] === 'git') {
             if ($command[1] === 'clone') {
@@ -871,3 +878,146 @@ it('reads no private package through a file name with a newline, takes a bundled
 
     File::deleteDirectory($dir);
 });
+
+it('has the reviewer check the findings the team dismissed, settles those it agrees to leave, and says why in the threads of the others', function () {
+    Http::swap(new Factory);
+    Http::fake([
+        'api.bitbucket.org/*/pullrequests/570/comments*' => Http::response(['values' => [
+            ['id' => 600, 'content' => ['raw' => "**HIGH** · Unescaped CSV cell\n\n[//]: # (ai-finding id=F2 status=false_positive severity=HIGH)"]],
+            ['id' => 601, 'parent' => ['id' => 600], 'content' => ['raw' => "CsvWriter::cell() escapes it.\n\n[//]: # (ai-settled)"], 'user' => ['display_name' => 'Sam Sample']],
+            // What publishing the team's verdict says there is no word of the review's.
+            ['id' => 602, 'parent' => ['id' => 601], 'content' => ['raw' => "Marked as a false positive.\n\n[//]: # (ai-review-reply)"]],
+            ['id' => 610, 'content' => ['raw' => "**MEDIUM** · Wrong delimiter\n\n[//]: # (ai-finding id=F5 status=false_positive severity=MEDIUM)"]],
+            ['id' => 611, 'parent' => ['id' => 610], 'content' => ['raw' => 'The delimiter is set by the client.'], 'user' => ['display_name' => 'Sam Sample']],
+            ['id' => 612, 'parent' => ['id' => 611], 'content' => ['raw' => "It is not: see app/Export.php:3.\n\n[//]: # (ai-review-reply)"]],
+        ]]),
+        // Still at the commit the review read, unless the test pushes.
+        'api.bitbucket.org/*/pullrequests/570' => fn () => ($this->head ?? null) === 'down' ? Http::response([], 503)
+            : Http::response(['id' => 570, 'state' => 'OPEN', 'source' => ['commit' => ['hash' => $this->head ?? str_repeat('a', 40)]]]),
+        'api.bitbucket.org/*' => Http::response(['id' => 901]),
+    ]);
+    $user = User::factory()->create(['name' => 'Sam Sample']);
+    $run = ReviewRun::query()->create([
+        'tenant_id' => $this->repository->tenant_id, 'repository_id' => $this->repository->id, 'workspace' => 'acme', 'slug' => 'shop',
+        'branch' => 'feature/export', 'commit' => str_repeat('a', 40), 'pull_request_id' => 570, 'status' => ReviewRun::STATUS_FINISHED, 'started_at' => now(),
+        'findings' => [
+            ['id' => 'F2', 'severity' => 'HIGH', 'status' => 'new', 'title' => 'Unescaped CSV cell', 'path' => 'app/Export.php', 'line' => 12],
+            ['id' => 'F5', 'severity' => 'MEDIUM', 'status' => 'new', 'title' => 'Wrong delimiter', 'path' => 'app/Export.php', 'line' => 3],
+            ['id' => 'F7', 'severity' => 'MEDIUM', 'status' => 'new', 'title' => 'No limit on the export'],
+        ],
+    ]);
+    FindingVerdict::query()->create(['review_run_id' => $run->id, 'user_id' => $user->id, 'finding_id' => 'F2', 'verdict' => FindingVerdictKind::Wrong, 'reason' => FindingVerdictReason::HandledElsewhere, 'note' => 'The writer escapes it.']);
+    FindingVerdict::query()->create(['review_run_id' => $run->id, 'user_id' => $user->id, 'finding_id' => 'F7', 'verdict' => FindingVerdictKind::NotAProblem, 'reason' => FindingVerdictReason::Intended, 'note' => 'Exports are small.']);
+
+    Queue::fake();
+    $question = app(ReviewQuestions::class)->recheck($run, ['F2', 'F5', 'F7']);
+    Queue::assertPushed(AnswerReviewQuestion::class, 1);
+
+    $steps = fakeReviewer(['type' => 'result', 'result' => '', 'total_cost_usd' => 0.2, 'modelUsage' => ['claude-opus-5-5' => []], 'structured_output' => ['findings' => [
+        ['id' => 'F2', 'agrees' => false, 'reply' => 'cell() only quotes, see app/CsvWriter.php:40.'],
+        // A second answer to the same finding counts for nothing.
+        ['id' => 'F2', 'agrees' => true, 'reply' => ''],
+        ['id' => 'F5', 'agrees' => false, 'reply' => 'Still set here, app/Export.php:3.'],
+        ['id' => 'F7', 'agrees' => true, 'reply' => ''],
+        // One it was not asked about is no answer of its.
+        ['id' => 'F9', 'agrees' => true, 'reply' => ''],
+    ]]]);
+
+    app(QuestionAnswer::class)->give($question);
+
+    $step = collect($steps)->first(fn (array $step): bool => $step['command'][1] === 'run');
+
+    // It reads the commit its review read, whatever was pushed since.
+    expect(collect($steps)->contains(fn (array $step): bool => in_array('checkout', $step['command'], true) && in_array(str_repeat('a', 40), $step['command'], true)))->toBeTrue();
+
+    expect($step['environment'])->toMatchArray(['REVIEW_RECHECK' => 'true'])
+        ->not->toHaveKey('REVIEW_QUESTION')
+        ->and($step['recheck'])->toContain('F2: Unescaped CSV cell — app/Export.php:12', 'Sam Sample: Factually wrong · Handled elsewhere — The writer escapes it.', '- Sam Sample: CsvWriter::cell() escapes it.', 'Exports are small.')
+        ->not->toContain('ai-settled');
+
+    // Only what it agreed to leave is settled, by the job that publishes.
+    Queue::assertPushed(ApplySettledFindings::class, fn (ApplySettledFindings $job): bool => $job->runId === $run->id && $job->agreed === ['F7']
+        && $job->asked === $question->created_at->toIso8601String());
+
+    // Under F2, as the review's own word; F5's thread already ends with it.
+    $posted = Http::recorded(fn (Request $request): bool => $request->method() === 'POST')->map(fn (array $pair): array => $pair[0]->data())->values();
+
+    expect($posted)->toHaveCount(1)
+        ->and($posted[0]['parent'])->toBe(['id' => 600])
+        ->and($posted[0]['content']['raw'])->toBe("cell() only quotes, see app/CsvWriter.php:40.\n\n[//]: # (ai-review-reply)")
+        ->and($question->refresh()->only(['status', 'answer', 'comment_id']))->toBe([
+            'status' => ReviewQuestion::STATUS_ANSWERED,
+            'answer' => "F2: not agreed; it stays open. cell() only quotes, see app/CsvWriter.php:40.\nF5: not agreed; it stays open. Still set here, app/Export.php:3.\nF7: agreed.",
+            'comment_id' => null,
+        ]);
+
+    // Pushed to since the review, and a finding left out: nothing is said on the pull request, and the page says what was not answered.
+    $this->head = str_repeat('b', 40);
+    $again = app(ReviewQuestions::class)->recheck($run, ['F2', 'F5', 'F7']);
+    fakeReviewer(['type' => 'result', 'result' => '', 'structured_output' => ['findings' => [['id' => 'F2', 'agrees' => false, 'reply' => 'cell() only quotes.'], ['id' => 'F7', 'agrees' => true, 'reply' => '']]]]);
+
+    app(QuestionAnswer::class)->give($again);
+
+    // Nor settled: what it agreed to is about code the review did not read.
+    Queue::assertPushed(ApplySettledFindings::class, 1);
+    expect(Http::recorded(fn (Request $request): bool => $request->method() === 'POST'))->toHaveCount(1)
+        ->and($again->refresh()->answer)->toBe("F2: not agreed; it stays open. cell() only quotes.\nF5: not answered; it stays open for the next review.\nF7: agreed.\n\nNothing was said or settled on the pull request: it was pushed to after the review, and the next review checks the code as it is.");
+
+    // A host that cannot say: nothing is posted, and settling asks it again under the lock.
+    $this->head = 'down';
+    $this->travel(1)->second();
+    $third = app(ReviewQuestions::class)->recheck($run, ['F7']);
+    fakeReviewer(['type' => 'result', 'result' => '', 'structured_output' => ['findings' => [['id' => 'F7', 'agrees' => true, 'reply' => '']]]]);
+
+    app(QuestionAnswer::class)->give($third);
+
+    Queue::assertPushed(ApplySettledFindings::class, 2);
+    expect($third->refresh()->answer)->toBe("F7: agreed.\n\nNothing was said on the pull request: the host could not say whether it was pushed to after the review.");
+
+    // A follow-up typed on the page follows up on a question someone asked, not on a recheck.
+    $user->tenants()->attach($this->repository->tenant);
+    $asked = app(ReviewQuestions::class)->askInPanel($run, $user, 'Where else does that happen?');
+
+    expect($asked->follows_id)->toBeNull();
+});
+
+it('has a recheck that ends without its structured answer fail, saying nothing on the pull request', function () {
+    $run = ReviewRun::query()->create([
+        'tenant_id' => $this->repository->tenant_id, 'repository_id' => $this->repository->id, 'workspace' => 'acme', 'slug' => 'shop',
+        'branch' => 'feature/export', 'commit' => str_repeat('a', 40), 'pull_request_id' => 570, 'status' => ReviewRun::STATUS_FINISHED, 'started_at' => now(),
+        'findings' => [['id' => 'F2', 'severity' => 'HIGH', 'status' => 'false_positive', 'title' => 'Unescaped CSV cell']],
+    ]);
+    Queue::fake();
+    $question = app(ReviewQuestions::class)->recheck($run, ['F2']);
+    fakeReviewer(['type' => 'result', 'result' => 'The code bears it out.', 'total_cost_usd' => 0.2]);
+
+    app(QuestionAnswer::class)->give($question);
+
+    expect($question->refresh()->status)->toBe(ReviewQuestion::STATUS_FAILED);
+    Http::assertNotSent(fn (Request $request): bool => $request->method() === 'POST');
+});
+
+it('asks the reviewer for a recheck\'s verdicts with the schema, and takes no answer without them', function (bool $structured) {
+    $dir = storage_path('framework/testing/review-work/recheck');
+    File::ensureDirectoryExists("{$dir}/home/.local/bin");
+    $output = $structured ? ',"structured_output":{"findings":[{"id":"F2","agrees":true,"reply":""}]}' : '';
+    File::put("{$dir}/home/.review-recheck", 'F2: Unescaped CSV cell');
+    File::put("{$dir}/home/.local/bin/claude", <<<SH
+        #!/bin/sh
+        [ "\$1" = "--version" ] && { echo "2.0.0 (Claude Code)"; exit 0; }
+        printf '%s\n' "\$@" > "{$dir}-args"
+        cat > "{$dir}-prompt"
+        echo '{"type":"result","subtype":"success","is_error":false,"result":"","total_cost_usd":0.12{$output}}'
+        SH);
+    chmod("{$dir}/home/.local/bin/claude", 0755);
+
+    $result = Process::path($dir)
+        ->env(['HOME' => "{$dir}/home", 'REVIEW_LOCAL' => 'true', 'REVIEW_RECHECK' => 'true'])
+        ->run(['sh', resource_path('review/skill/answer-question.sh')]);
+
+    expect($result->successful())->toBe($structured)
+        ->and(File::get("{$dir}-args"))->toContain('--json-schema', '"agrees"')
+        ->and(File::get("{$dir}-prompt"))->toContain('What you answer decides', "The findings:\n\nF2: Unescaped CSV cell")->not->toContain('The question:');
+
+    File::delete(["{$dir}-args", "{$dir}-prompt"]);
+})->with(['with its verdicts' => true, 'without' => false]);

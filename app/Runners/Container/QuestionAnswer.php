@@ -4,8 +4,15 @@ declare(strict_types=1);
 
 namespace App\Runners\Container;
 
+use App\Enums\FindingVerdictKind;
+use App\Jobs\ApplySettledFindings;
+use App\Models\FindingVerdict;
 use App\Models\ReviewQuestion;
+use App\Services\FindingSettlement;
+use App\Services\PullRequestFeedback;
+use App\Services\ReviewContext;
 use App\Services\ReviewCredentials;
+use App\Services\ReviewPublisher;
 use App\Services\ReviewQuestions;
 use App\Services\ReviewSettings;
 use Illuminate\Support\Facades\File;
@@ -21,11 +28,19 @@ use Throwable;
  * with the AI provider's key and nothing else, and vendor/ as the review has it. Its home is a copy of the session
  * the last review of the branch ended in: the answer is no part of the review, and
  * a review may be using the home it was copied from.
+ *
+ * A recheck is asked by Review Central, not by a person: the reviewer checks the
+ * findings the team called wrong against the code, and where the code does not
+ * bear the person out, says so in the finding's thread, as the next review would.
+ * The team's decision stands either way.
  */
 class QuestionAnswer
 {
     /** The longest answer that is posted; the rest is cut with a note. */
     protected const LONGEST = 6000;
+
+    /** Where in the sandbox's home a recheck's findings are put, beside the review's session: too many for one variable of its environment. */
+    protected const RECHECK_FILE = '.review-recheck';
 
     public function __construct(
         protected Checkout $checkout,
@@ -36,6 +51,7 @@ class QuestionAnswer
         protected Sandboxes $sandboxes,
         protected RunLog $log,
         protected ComposerCache $composerCache,
+        protected PullRequestFeedback $feedback,
     ) {}
 
     public function give(ReviewQuestion $question): void
@@ -58,7 +74,9 @@ class QuestionAnswer
             $resumed = $this->sessions->copy($repository, $question->run === null ? $question->branch : ReviewSessions::forRun($question->run), $home) !== null;
             File::ensureDirectoryExists($home, 0700);
 
-            $this->checkout->clone($repository, $question->branch, null, $directory);
+            // A recheck reads the commit its review read, whatever was pushed since:
+            // what it agrees to settles that review's findings.
+            $this->checkout->clone($repository, $question->branch, $question->recheck === null ? null : $question->run?->commit, $directory);
 
             // The branch it merges into, so the reviewer can see the change itself and
             // not only the code as it is. Without it, it still answers from the code.
@@ -76,6 +94,11 @@ class QuestionAnswer
             }
 
             File::delete("{$directory}/review-answer.json");
+
+            // A recheck's findings, all of them, in the sandbox's own home, as its session is.
+            if ($question->recheck !== null) {
+                File::put("{$home}/".self::RECHECK_FILE, $this->asked($question));
+            }
             File::ensureDirectoryExists("{$directory}/.review/skill");
 
             $settings = ReviewSettings::variables($repository, null, (string) $question->pull_request_id);
@@ -89,7 +112,8 @@ class QuestionAnswer
                 $directory,
                 $environment
                     + array_intersect_key($settings, ['CLAUDE_REVIEW_MODEL' => true, 'REVIEW_QUESTION_WEB_SEARCH' => true])
-                    + ['REVIEW_QUESTION' => $this->asked($question), 'CI' => 'true'],
+                    + ['CI' => 'true']
+                    + ($question->recheck === null ? ['REVIEW_QUESTION' => $this->asked($question)] : ['REVIEW_RECHECK' => 'true']),
                 trusted: false,
                 timeout: (int) config('review.container.question_timeout'),
                 home: $home,
@@ -99,7 +123,7 @@ class QuestionAnswer
             );
             $log?->flush();
 
-            $answer = $result->successful() ? $this->read("{$directory}/review-answer.json") : null;
+            $answer = $result->successful() ? $this->read("{$directory}/review-answer.json", $question->recheck !== null) : null;
 
             if ($answer === null) {
                 Log::warning('A question for the reviewer got no answer', ['repository' => $repository->fullName(), 'question' => $question->getKey(), 'exit' => $result->exitCode()]);
@@ -110,6 +134,10 @@ class QuestionAnswer
             }
 
             $log?->note('Answered.');
+
+            if ($question->recheck !== null) {
+                $answer['text'] = $this->rechecked($question, $answer['structured'] ?? []);
+            }
 
             // Asked on the review's page: answered there alone.
             $reply = $question->comment_id === null ? null : $this->questions->reply($repository, $question->pull_request_id, $question->comment_id, $answer['text']);
@@ -140,7 +168,151 @@ class QuestionAnswer
      */
     protected function asked(ReviewQuestion $question): string
     {
-        return $this->review($question).$this->question($question);
+        return $this->review($question).($question->recheck === null ? $this->question($question) : $this->recheck($question));
+    }
+
+    /**
+     * The findings the team dismissed, each with who did and why, and what was
+     * said in its thread on the pull request.
+     */
+    protected function recheck(ReviewQuestion $question): string
+    {
+        $findings = collect($question->run->findings ?? [])->keyBy(fn (array $finding): string => (string) ($finding['id'] ?? ''));
+        $threads = $this->threads($question);
+        $verdicts = FindingVerdict::query()->with('user')
+            ->where('review_run_id', $question->review_run_id)
+            ->whereIn('finding_id', $question->recheck ?? [])
+            ->where('verdict', '!=', FindingVerdictKind::Valid)
+            ->get()
+            ->groupBy('finding_id');
+        $parts = [];
+
+        foreach ($question->recheck ?? [] as $id) {
+            $finding = $findings->get($id, []);
+            $said = collect($threads[$id]['replies'] ?? [])
+                ->reject(fn (array $reply): bool => (bool) $reply['by_review'])
+                ->map(fn (array $reply): string => '- '.$reply['author'].': '.mb_substr(trim(str_replace(FindingSettlement::SETTLED_MARKER, '', (string) $reply['text'])), 0, 1000));
+
+            $parts[] = "{$id}: ".($finding['title'] ?? '')
+                .(isset($finding['path']) ? ' — '.$finding['path'].(isset($finding['line']) ? ':'.$finding['line'] : '') : '')
+                .(filled($finding['details'] ?? null) ? "\n".mb_substr((string) $finding['details'], 0, 1500) : '')
+                ."\n\nWho dismissed it, and why:\n".($verdicts->get($id)?->map(fn (FindingVerdict $verdict): string => '- '.$verdict->explanation())->implode("\n") ?: '- (no reason given)')
+                .($said->isEmpty() ? '' : "\n\nWhat they said in its thread:\n".$said->implode("\n"));
+        }
+
+        return "The team dismissed these findings of the review. Check each against the code.\n\n".implode("\n\n---\n\n", $parts);
+    }
+
+    /**
+     * The threads of the review's findings on the pull request, by finding id;
+     * none where the host cannot be read.
+     *
+     * @return array<string, array{comment_id: mixed, resolved: bool, replies: array<int, array<string, mixed>>}>
+     */
+    protected function threads(ReviewQuestion $question): array
+    {
+        return rescue(fn (): array => $this->feedback->threads(ReviewContext::compactComments(
+            $question->repository->sourceControl()->getPullRequestComments((string) $question->pull_request_id),
+            null,
+        )), [], false);
+    }
+
+    /**
+     * Settles the findings the reviewer agreed to leave, posts its word in the
+     * thread of each it did not, which stays open, and says what came of the
+     * check for the review's page.
+     *
+     * @param  array<mixed>  $structured  Claude Code's structured output
+     */
+    protected function rechecked(ReviewQuestion $question, array $structured): string
+    {
+        // One answer a finding asked about, the first it gave.
+        $answers = [];
+
+        foreach ((array) ($structured['findings'] ?? []) as $checked) {
+            $id = is_array($checked) ? (string) ($checked['id'] ?? '') : '';
+
+            if (in_array($id, $question->recheck ?? [], true) && ! isset($answers[$id])) {
+                $answers[$id] = $checked;
+            }
+        }
+
+        // Pushed to since the review: the next review checks the code as it is. Null
+        // where the host cannot say: nothing is posted, and settling asks it again.
+        $moved = $this->moved($question);
+        $threads = null;
+        $lines = [];
+        $agreed = [];
+
+        foreach ($question->recheck ?? [] as $id) {
+            $checked = $answers[$id] ?? null;
+            $reply = mb_substr(trim((string) ($checked['reply'] ?? '')), 0, ReviewPublisher::MAX_DETAILS);
+
+            if ($checked === null) {
+                $lines[] = "{$id}: not answered; it stays open for the next review.";
+
+                continue;
+            }
+
+            if (($checked['agrees'] ?? null) === true) {
+                $agreed[] = $id;
+                // Whether it holds the merge no longer is for settling to say: a verdict
+                // changed meanwhile is asked about again.
+                $lines[] = "{$id}: agreed.";
+
+                continue;
+            }
+
+            if ($reply === '') {
+                $lines[] = "{$id}: not agreed, without saying why; it stays open.";
+
+                continue;
+            }
+
+            $lines[] = "{$id}: not agreed; it stays open. {$reply}";
+
+            if ($moved !== false) {
+                continue;
+            }
+
+            $threads ??= $this->threads($question);
+            $parent = $threads[$id]['comment_id'] ?? null;
+
+            if (is_numeric($parent) && ! $this->answeredAlready($threads[$id]['replies'])) {
+                $this->questions->reply($question->repository, $question->pull_request_id, (int) $parent, $reply);
+            }
+        }
+
+        // Settled by the job that publishes, under the branch's lock; never on a check
+        // of code the review did not read.
+        if ($agreed !== [] && $moved !== true && $question->review_run_id !== null) {
+            ApplySettledFindings::dispatch($question->review_run_id, $agreed, $question->created_at->toIso8601String());
+        }
+
+        return implode("\n", $lines).match ($moved) {
+            true => "\n\nNothing was said or settled on the pull request: it was pushed to after the review, and the next review checks the code as it is.",
+            null => "\n\nNothing was said on the pull request: the host could not say whether it was pushed to after the review.",
+            false => '',
+        };
+    }
+
+    /**
+     * Whether the pull request moved on from the commit its review read; null
+     * where the host cannot say.
+     */
+    protected function moved(ReviewQuestion $question): ?bool
+    {
+        $commit = $question->run?->commit;
+
+        if ($commit === null) {
+            return true;
+        }
+
+        return rescue(function () use ($question, $commit): ?bool {
+            $head = (string) ($question->repository->sourceControl()->getPullRequest((string) $question->pull_request_id)['source']['commit']['hash'] ?? '');
+
+            return $head === '' ? null : ! ReviewContext::isSameCommit($head, $commit);
+        }, null, false);
     }
 
     /**
@@ -226,11 +398,34 @@ class QuestionAnswer
     }
 
     /**
-     * The answer Claude Code wrote, from a plain file of a sane size.
+     * Whether the review already said its word in the thread since a person last
+     * wrote there: it is said once. The line it marks a finding with when it has
+     * nothing to add, as when the team's verdict was published, is no word.
      *
-     * @return array{text: string, cost: float|null, model: string|null}|null
+     * @param  array<int, array<string, mixed>>  $replies  oldest first
      */
-    protected function read(string $path): ?array
+    protected function answeredAlready(array $replies): bool
+    {
+        foreach (array_reverse($replies) as $reply) {
+            if (! (bool) ($reply['by_review'] ?? false)) {
+                return false;
+            }
+
+            if (trim(str_replace(ReviewPublisher::REPLY_MARKER, '', (string) ($reply['text'] ?? ''))) !== ReviewPublisher::FALSE_POSITIVE_LINE) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * The answer Claude Code wrote, from a plain file of a sane size. A recheck's
+     * is its structured output.
+     *
+     * @return array{text: string, cost: float|null, model: string|null, structured?: array<mixed>}|null
+     */
+    protected function read(string $path, bool $structured = false): ?array
     {
         if (! is_file($path) || is_link($path) || filesize($path) > 2_000_000) {
             return null;
@@ -238,8 +433,9 @@ class QuestionAnswer
 
         $result = json_decode((string) File::get($path), true);
         $text = is_array($result) && is_string($result['result'] ?? null) && ($result['is_error'] ?? false) !== true ? trim($result['result']) : '';
+        $output = is_array($result) && ($result['is_error'] ?? false) !== true && is_array($result['structured_output'] ?? null) ? $result['structured_output'] : null;
 
-        if ($text === '') {
+        if ($structured ? $output === null : $text === '') {
             return null;
         }
 
@@ -253,6 +449,6 @@ class QuestionAnswer
             'text' => $text,
             'cost' => is_numeric($result['total_cost_usd'] ?? null) ? (float) $result['total_cost_usd'] : null,
             'model' => is_string($models[0] ?? null) ? $models[0] : null,
-        ];
+        ] + ($structured ? ['structured' => $output] : []);
     }
 }

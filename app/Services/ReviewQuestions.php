@@ -305,9 +305,48 @@ class ReviewQuestions
                 ->where('repository_id', $repository->getKey())
                 ->where('pull_request_id', $run->pull_request_id)
                 ->whereNull('comment_id')
+                // A recheck is no question anyone asked, to follow up on.
+                ->whereNull('recheck')
                 ->where('status', ReviewQuestion::STATUS_ANSWERED)
                 ->latest('id')
                 ->value('id'),
+        ]);
+
+        AnswerReviewQuestion::dispatch($question->getKey())
+            ->onConnection(config('review.container.connection') ?: null)
+            ->onQueue(config('review.container.queue'));
+
+        return $question;
+    }
+
+    /**
+     * Has the reviewer check the findings of a review the team dismissed against
+     * the code: those it agrees to leave are settled after, and where it does not
+     * agree it says why in the finding's thread and the finding stays open.
+     * Nothing where an answer cannot be had here: the findings then wait for the
+     * next review.
+     *
+     * @param  list<string>  $findings  the ids
+     */
+    public function recheck(ReviewRun $run, array $findings): ?ReviewQuestion
+    {
+        $repository = $run->repository;
+
+        if ($findings === [] || $run->pull_request_id === null || $this->refusal($repository, $run->pull_request_id) !== null) {
+            return null;
+        }
+
+        $question = ReviewQuestion::query()->create([
+            'tenant_id' => $repository->tenant_id,
+            'repository_id' => $repository->getKey(),
+            'pull_request_id' => $run->pull_request_id,
+            'review_run_id' => $run->getKey(),
+            'branch' => $run->branch,
+            'comment_id' => null,
+            'author' => 'Review Central',
+            'question' => 'Do you agree with the team to leave '.implode(', ', $findings).' as it is?',
+            'recheck' => $findings,
+            'status' => ReviewQuestion::STATUS_ASKED,
         ]);
 
         AnswerReviewQuestion::dispatch($question->getKey())

@@ -16,6 +16,7 @@ use App\Services\ReviewRules;
 use Filament\Actions\CreateAction;
 use Filament\Facades\Filament;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Queue;
 
 use function Pest\Livewire\livewire;
 
@@ -65,6 +66,8 @@ it('lets an admin write a rule for one repository or for all, and a member only 
 });
 
 it('lets an admin make a rule of a finding anyone in the team judged not to be one, for its repository and file', function () {
+    // The verdicts settle the findings on the pull request too: not what this is about.
+    Queue::fake();
     ($this->as)($this->admin);
     $run = ReviewRun::query()->create([
         'tenant_id' => $this->tenant->id, 'repository_id' => $this->repository->id, 'workspace' => 'acme', 'slug' => 'shop',

@@ -15,6 +15,7 @@ use App\Filament\Concerns\RefreshesOnBroadcast;
 use App\Filament\CurrentTenant;
 use App\Filament\RunPresenter;
 use App\Filament\TenantRole;
+use App\Jobs\ApplySettledFindings;
 use App\Models\FindingVerdict;
 use App\Models\ReviewClassification;
 use App\Models\ReviewComparison;
@@ -218,7 +219,13 @@ class ViewReviewRun extends ViewRecord
             $feedback->give($this->record, $user, $finding, $kind);
         } catch (InvalidArgumentException) {
             // A finding this run does not have: nothing to store.
+            return;
         }
+
+        // The reviewer checks what was dismissed, also a dismissal left when a Valid
+        // is taken back: after a minute, so the verdicts given in a row on this page
+        // come to one check.
+        ApplySettledFindings::dispatch($this->record->getKey())->delay(now()->addMinute());
     }
 
     /**
