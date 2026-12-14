@@ -54,7 +54,8 @@ class ApplySettledFindings implements ShouldBeUniqueUntilProcessing, ShouldQueue
 
     public function uniqueId(): string
     {
-        return $this->runId.($this->agreed === null ? '' : '-'.md5(implode(',', $this->agreed)));
+        // Each answer its own: a newer one is never dropped for an older still waiting.
+        return $this->runId.($this->agreed === null ? '' : '-'.md5(implode(',', $this->agreed).'@'.$this->asked));
     }
 
     public function handle(SettledFindings $settled, ReviewQuestions $questions): void

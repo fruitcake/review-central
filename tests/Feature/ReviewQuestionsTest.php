@@ -892,7 +892,8 @@ it('has the reviewer check the findings the team dismissed, settles those it agr
             ['id' => 612, 'parent' => ['id' => 611], 'content' => ['raw' => "It is not: see app/Export.php:3.\n\n[//]: # (ai-review-reply)"]],
         ]]),
         // Still at the commit the review read, unless the test pushes.
-        'api.bitbucket.org/*/pullrequests/570' => fn () => Http::response(['id' => 570, 'state' => 'OPEN', 'source' => ['commit' => ['hash' => $this->head ?? str_repeat('a', 40)]]]),
+        'api.bitbucket.org/*/pullrequests/570' => fn () => ($this->head ?? null) === 'down' ? Http::response([], 503)
+            : Http::response(['id' => 570, 'state' => 'OPEN', 'source' => ['commit' => ['hash' => $this->head ?? str_repeat('a', 40)]]]),
         'api.bitbucket.org/*' => Http::response(['id' => 901]),
     ]);
     $user = User::factory()->create(['name' => 'Sam Sample']);
@@ -926,6 +927,9 @@ it('has the reviewer check the findings the team dismissed, settles those it agr
 
     $step = collect($steps)->first(fn (array $step): bool => $step['command'][1] === 'run');
 
+    // It reads the commit its review read, whatever was pushed since.
+    expect(collect($steps)->contains(fn (array $step): bool => in_array('checkout', $step['command'], true) && in_array(str_repeat('a', 40), $step['command'], true)))->toBeTrue();
+
     expect($step['environment'])->toMatchArray(['REVIEW_RECHECK' => 'true'])
         ->not->toHaveKey('REVIEW_QUESTION')
         ->and($step['recheck'])->toContain('F2: Unescaped CSV cell — app/Export.php:12', 'Sam Sample: Factually wrong · Handled elsewhere — The writer escapes it.', '- Sam Sample: CsvWriter::cell() escapes it.', 'Exports are small.')
@@ -943,7 +947,7 @@ it('has the reviewer check the findings the team dismissed, settles those it agr
         ->and($posted[0]['content']['raw'])->toBe("cell() only quotes, see app/CsvWriter.php:40.\n\n[//]: # (ai-review-reply)")
         ->and($question->refresh()->only(['status', 'answer', 'comment_id']))->toBe([
             'status' => ReviewQuestion::STATUS_ANSWERED,
-            'answer' => "F2: not agreed; it stays open. cell() only quotes, see app/CsvWriter.php:40.\nF5: not agreed; it stays open. Still set here, app/Export.php:3.\nF7: agreed; it holds the merge no longer.",
+            'answer' => "F2: not agreed; it stays open. cell() only quotes, see app/CsvWriter.php:40.\nF5: not agreed; it stays open. Still set here, app/Export.php:3.\nF7: agreed.",
             'comment_id' => null,
         ]);
 
@@ -958,6 +962,17 @@ it('has the reviewer check the findings the team dismissed, settles those it agr
     Queue::assertPushed(ApplySettledFindings::class, 1);
     expect(Http::recorded(fn (Request $request): bool => $request->method() === 'POST'))->toHaveCount(1)
         ->and($again->refresh()->answer)->toBe("F2: not agreed; it stays open. cell() only quotes.\nF5: not answered; it stays open for the next review.\nF7: agreed.\n\nNothing was said or settled on the pull request: it was pushed to after the review, and the next review checks the code as it is.");
+
+    // A host that cannot say: nothing is posted, and settling asks it again under the lock.
+    $this->head = 'down';
+    $this->travel(1)->second();
+    $third = app(ReviewQuestions::class)->recheck($run, ['F7']);
+    fakeReviewer(['type' => 'result', 'result' => '', 'structured_output' => ['findings' => [['id' => 'F7', 'agrees' => true, 'reply' => '']]]]);
+
+    app(QuestionAnswer::class)->give($third);
+
+    Queue::assertPushed(ApplySettledFindings::class, 2);
+    expect($third->refresh()->answer)->toBe("F7: agreed.\n\nNothing was said on the pull request: the host could not say whether it was pushed to after the review.");
 
     // A follow-up typed on the page follows up on a question someone asked, not on a recheck.
     $user->tenants()->attach($this->repository->tenant);

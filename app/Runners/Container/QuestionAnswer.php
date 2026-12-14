@@ -74,7 +74,9 @@ class QuestionAnswer
             $resumed = $this->sessions->copy($repository, $question->run === null ? $question->branch : ReviewSessions::forRun($question->run), $home) !== null;
             File::ensureDirectoryExists($home, 0700);
 
-            $this->checkout->clone($repository, $question->branch, null, $directory);
+            // A recheck reads the commit its review read, whatever was pushed since:
+            // what it agrees to settles that review's findings.
+            $this->checkout->clone($repository, $question->branch, $question->recheck === null ? null : $question->run?->commit, $directory);
 
             // The branch it merges into, so the reviewer can see the change itself and
             // not only the code as it is. Without it, it still answers from the code.
@@ -235,7 +237,8 @@ class QuestionAnswer
             }
         }
 
-        // Pushed to since the review: the code it checked may be gone, and the next review says.
+        // Pushed to since the review: the next review checks the code as it is. Null
+        // where the host cannot say: nothing is posted, and settling asks it again.
         $moved = $this->moved($question);
         $threads = null;
         $lines = [];
@@ -253,7 +256,9 @@ class QuestionAnswer
 
             if (($checked['agrees'] ?? null) === true) {
                 $agreed[] = $id;
-                $lines[] = $moved ? "{$id}: agreed." : "{$id}: agreed; it holds the merge no longer.";
+                // Whether it holds the merge no longer is for settling to say: a verdict
+                // changed meanwhile is asked about again.
+                $lines[] = "{$id}: agreed.";
 
                 continue;
             }
@@ -266,7 +271,7 @@ class QuestionAnswer
 
             $lines[] = "{$id}: not agreed; it stays open. {$reply}";
 
-            if ($moved) {
+            if ($moved !== false) {
                 continue;
             }
 
@@ -280,26 +285,34 @@ class QuestionAnswer
 
         // Settled by the job that publishes, under the branch's lock; never on a check
         // of code the review did not read.
-        if ($agreed !== [] && ! $moved && $question->review_run_id !== null) {
+        if ($agreed !== [] && $moved !== true && $question->review_run_id !== null) {
             ApplySettledFindings::dispatch($question->review_run_id, $agreed, $question->created_at->toIso8601String());
         }
 
-        return implode("\n", $lines).($moved ? "\n\nNothing was said or settled on the pull request: it was pushed to after the review, and the next review checks the code as it is." : '');
+        return implode("\n", $lines).match ($moved) {
+            true => "\n\nNothing was said or settled on the pull request: it was pushed to after the review, and the next review checks the code as it is.",
+            null => "\n\nNothing was said on the pull request: the host could not say whether it was pushed to after the review.",
+            false => '',
+        };
     }
 
     /**
-     * Whether the pull request moved on from the commit its review read; so it is
-     * taken where the host cannot say.
+     * Whether the pull request moved on from the commit its review read; null
+     * where the host cannot say.
      */
-    protected function moved(ReviewQuestion $question): bool
+    protected function moved(ReviewQuestion $question): ?bool
     {
         $commit = $question->run?->commit;
 
-        return rescue(function () use ($question, $commit): bool {
+        if ($commit === null) {
+            return true;
+        }
+
+        return rescue(function () use ($question, $commit): ?bool {
             $head = (string) ($question->repository->sourceControl()->getPullRequest((string) $question->pull_request_id)['source']['commit']['hash'] ?? '');
 
-            return $commit === null || $head === '' || ! ReviewContext::isSameCommit($head, $commit);
-        }, true, false);
+            return $head === '' ? null : ! ReviewContext::isSameCommit($head, $commit);
+        }, null, false);
     }
 
     /**

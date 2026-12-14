@@ -63,9 +63,9 @@ class SettledFindings
                 continue;
             }
 
-            // Asked after its last verdict; one given the same second is asked again, to be sure.
+            // Asked since its last verdict, stored to the second as settling compares it.
             $latest = $given->max('updated_at');
-            $asked = $checks->contains(fn (ReviewQuestion $check): bool => in_array($id, $check->recheck ?? [], true) && $check->created_at > $latest);
+            $asked = $checks->contains(fn (ReviewQuestion $check): bool => in_array($id, $check->recheck ?? [], true) && $check->created_at >= $latest);
 
             if (! $asked) {
                 $pending[] = $id;
@@ -109,7 +109,8 @@ class SettledFindings
                 continue;
             }
 
-            if (($verdicts[$id] ?? collect())->contains(fn (FindingVerdict $verdict): bool => $verdict->updated_at >= $asked)) {
+            // Stored to the second: one given the second it was asked counts as seen.
+            if (($verdicts[$id] ?? collect())->contains(fn (FindingVerdict $verdict): bool => $verdict->updated_at > $asked)) {
                 $settled['changed'][] = $id;
 
                 continue;
