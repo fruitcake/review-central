@@ -418,17 +418,21 @@ class SecurityRules
      */
     public static function rehash(string $lock, string $before, string $after): ?string
     {
-        if (preg_match('/"content-hash":\s*"([0-9a-f]{32})"/', $lock, $match) !== 1) {
+        // The lock file's own hash, not one a package keeps in its extra.
+        $current = json_decode($lock, true)['content-hash'] ?? null;
+
+        if (! is_string($current) || ! in_array($current, [self::contentHash($before), self::contentHash($before, false)], true)) {
             return null;
         }
 
-        if (! in_array($match[1], [self::contentHash($before), self::contentHash($before, false)], true)) {
+        // Replaced where it is written, and only where it is written once, so the rest of the file stays as it is.
+        $pattern = '/("content-hash"\s*:\s*")'.preg_quote($current, '/').'"/';
+
+        if (preg_match_all($pattern, $lock) !== 1) {
             return null;
         }
 
-        $hash = (string) self::contentHash($after);
-
-        return (string) preg_replace('/("content-hash":\s*")[0-9a-f]{32}"/', '${1}'.$hash.'"', $lock, 1);
+        return (string) preg_replace($pattern, '${1}'.self::contentHash($after).'"', $lock, 1);
     }
 
     /**
@@ -501,9 +505,13 @@ class SecurityRules
                 File::put($lockPath, $lock);
             }
 
-            $this->checkout->pushTracked($repository, $clone, $branch, ['composer.json', 'composer.lock'], $title);
+            // The lock file only where it got the new hash: one the repository does not have is not named.
+            $this->checkout->pushTracked($repository, $clone, $branch, $lock === null ? ['composer.json'] : ['composer.json', 'composer.lock'], $title);
         } catch (CheckoutFailed $exception) {
-            throw new ActionRefused(__('The branch :branch could not be pushed. The connection\'s token needs write access to the repository\'s contents.', ['branch' => $branch]).' '.$exception->getMessage(), previous: $exception);
+            // What git said is kept in the log; the panel says what to do about it.
+            report($exception);
+
+            throw new ActionRefused(__('The branch :branch could not be pushed. The connection\'s token needs write access to the repository\'s contents.', ['branch' => $branch]), previous: $exception);
         } finally {
             File::deleteDirectory($directory);
         }

@@ -154,6 +154,29 @@ it('gives composer.lock the hash of the new composer.json where it had that of t
         ->and(SecurityRules::rehash($lock(str_repeat('0', 32)), $before, $after))->toBeNull();
 });
 
+it('rewrites the lock file\'s own hash, not one a package keeps', function () {
+    $before = '{"require": {"php": "^8.4"}}';
+    $after = (string) SecurityRules::fix($this->rules, $before);
+    $old = (string) SecurityRules::contentHash($before);
+    $package = str_repeat('a', 32);
+    $lock = "{\"packages\": [{\"name\": \"acme/log\", \"extra\": {\"content-hash\": \"{$package}\"}}], \"content-hash\": \"{$old}\"}";
+
+    $rehashed = json_decode((string) SecurityRules::rehash($lock, $before, $after), true);
+
+    expect($rehashed['content-hash'])->toBe(SecurityRules::contentHash($after))
+        ->and($rehashed['packages'][0]['extra']['content-hash'])->toBe($package);
+});
+
+it('commits composer.json alone where the repository keeps no lock file', function () {
+    $this->tenant->update(['security_rules' => $this->rules]);
+    ($this->host)('{}');
+    $steps = ($this->git)('{}');
+
+    app(SecurityRules::class)->openPullRequest($this->repository);
+
+    expect($steps['added'])->toBe(['--update', '--', 'composer.json']);
+});
+
 it('keeps what composer.json on the main branch does not set, and forgets it once it does', function () {
     $this->tenant->update(['security_rules' => $this->rules]);
     ($this->host)('{"config": {"policy": {"cooldown": {"period": "1 day"}}}}');
