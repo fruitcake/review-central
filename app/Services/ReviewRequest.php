@@ -54,6 +54,9 @@ class ReviewRequest
 {
     public const COMMAND = '/review';
 
+    /** What the pull requests with the security updates and the security rules change. */
+    protected const DEPENDENCY_FILES = ['composer.json', 'composer.lock'];
+
     /** How long a review started by hand still has its draft reviewed, when its run has not got that far. */
     public const ASKED_DAYS = 2;
 
@@ -207,15 +210,30 @@ class ReviewRequest
     }
 
     /**
-     * Whether the pull request is the one SecurityUpdate keeps: from its branch
-     * in this repository, which a fork's branch of the same name is not.
+     * Whether the pull request is one this application opens for the security
+     * updates or the security rules, and its diff changes nothing but composer.json
+     * and composer.lock. One whose diff cannot be read is reviewed.
      *
      * @param  array<string, mixed>  $pullRequest
      */
-    public static function isSecurityUpdate(array $pullRequest): bool
+    protected static function isOwnDependencyChange(Repository $repository, array $pullRequest): bool
     {
-        return ($pullRequest['from_fork'] ?? false) !== true
-            && ($pullRequest['source']['branch']['name'] ?? null) === config('review.security_updates.branch');
+        $branch = $pullRequest['source']['branch']['name'] ?? null;
+
+        if (($pullRequest['from_fork'] ?? false) === true
+            || ! in_array($branch, [config('review.security_updates.branch'), config('review.security_rules.branch')], true)) {
+            return false;
+        }
+
+        try {
+            $diff = $repository->sourceControl()->getPullRequestDiff((string) $pullRequest['id']);
+        } catch (Throwable $exception) {
+            report($exception);
+
+            return false;
+        }
+
+        return array_diff(array_keys(PullRequestClassifier::files($diff)['files']), self::DEPENDENCY_FILES) === [];
     }
 
     /**
@@ -327,9 +345,10 @@ class ReviewRequest
             return;
         }
 
-        // The pull request with the security updates is this application's own
-        // work, a lock file Composer wrote: listed, and reviewed when a person asks.
-        if (self::isSecurityUpdate($data)) {
+        // The pull requests with the security updates and the security rules are
+        // this application's own work: as long as they change only composer.json
+        // and composer.lock, listed, and reviewed when a person asks.
+        if (self::isOwnDependencyChange($repository, $data)) {
             return;
         }
 
