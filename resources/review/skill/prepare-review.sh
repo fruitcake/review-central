@@ -357,23 +357,18 @@ if [ "$IS_CODEX" = "true" ] && [ -f "${REVIEW_AGENT_CONFIG:-}" ]; then
 fi
 
 # The image carries PHP 5.6 to 8.5; pick the one this project uses, so the reviewer
-# parses its syntax. REVIEW_PHP_VERSION wins, otherwise composer.json says it
-# (config.platform.php, else the require entry).
+# parses its syntax. REVIEW_PHP_VERSION wins, otherwise composer.json and its lock
+# file say it: see project-php.sh.
+. .review/skill/project-php.sh
 REVIEW_PHP="${REVIEW_PHP_VERSION:-}"
 if [ -z "$REVIEW_PHP" ] && [ -f composer.json ]; then
-  REVIEW_PHP=$(jq -r '.config.platform.php // .require.php // ""' composer.json | grep -oE '[0-9]+\.[0-9]+' | head -1)
+  REVIEW_PHP=$(project_php)
 fi
 if [ -n "$REVIEW_PHP" ] && [ -x "/usr/bin/php${REVIEW_PHP}" ]; then
   # The image's default is root's to change. A step that runs as another user, as
   # in the container runner, puts that PHP first on the PATH instead, where the
   # reviewer and Composer find it just the same.
-  if [ "$(id -u)" = "0" ] && update-alternatives --set php "/usr/bin/php${REVIEW_PHP}"; then
-    :
-  elif mkdir -p "$HOME/.tools/bin" && ln -sf "/usr/bin/php${REVIEW_PHP}" "$HOME/.tools/bin/php"; then
-    export PATH="$HOME/.tools/bin:$PATH"
-  else
-    echo "Could not select PHP $REVIEW_PHP; using the default."
-  fi
+  use_php "$REVIEW_PHP" || echo "Could not select PHP $REVIEW_PHP; using the default."
 elif [ -n "$REVIEW_PHP" ]; then
   echo "PHP $REVIEW_PHP is not in this image; using the default."
 fi

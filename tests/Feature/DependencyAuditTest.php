@@ -890,12 +890,13 @@ it('keeps Composer\'s reason with Claude\'s where Claude made no update, and ask
     Connection::factory()->anthropic('sk-ant-claude-key-0001')->create(['tenant_id' => $this->repository->tenant_id]);
     $this->repository->forceFill(['security_update_agent' => true])->save();
     ($this->hosts)($this->vulnerable);
-    $steps = ($this->composer)(null, 2, "Your requirements could not be resolved to an installable set of packages.\n  Problem 1\n", claude: ['result' => 'gave_up', 'cost' => 1.5, 'output' => ['result' => 'gave_up', 'summary' => 'acme/http 2.x needs PHP 9.']]);
+    $steps = ($this->composer)(null, 2, "Your requirements could not be resolved to an installable set of packages.\n  Problem 1\n", claude: ['result' => 'gave_up', 'cost' => 1.5, 'output' => ['result' => 'gave_up', 'summary' => 'acme/http 2.x needs PHP 9.'.str_repeat(' Why, at length.', 200).' The end.']]);
 
     app(SecurityUpdate::class)->run($this->repository);
 
+    // All of what Claude said, which is longer than what is kept of Composer.
     expect($this->repository->refresh()->security_update_status)->toBe(SecurityUpdate::IMPOSSIBLE)
-        ->and($this->repository->security_update_note)->toStartWith('Your requirements could not be resolved')->toContain('Claude made no update ($1.50): acme/http 2.x needs PHP 9.');
+        ->and($this->repository->security_update_note)->toStartWith('Your requirements could not be resolved')->toContain('Claude made no update ($1.50): acme/http 2.x needs PHP 9.')->toEndWith('The end.');
 
     // The main branch moved on with the same advisories: Composer is asked again, Claude is not.
     $steps = ($this->composer)(null, 2, "Your requirements could not be resolved to an installable set of packages.\n");

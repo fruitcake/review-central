@@ -57,16 +57,10 @@ if [ ! -f composer.json ] || [ ! -f composer.lock ]; then
   finish 4 failed
 fi
 
-# The PHP this project runs on, as prepare-review.sh picks it, so Composer solves
-# for that version and not for the image's newest.
-PROJECT_PHP=$(jq -r '.config.platform.php // .require.php // ""' composer.json 2> /dev/null | grep -oE '[0-9]+\.[0-9]+' | head -1)
-if [ -n "$PROJECT_PHP" ] && [ -x "/usr/bin/php${PROJECT_PHP}" ]; then
-  if [ "$(id -u)" = "0" ] && update-alternatives --set php "/usr/bin/php${PROJECT_PHP}" > /dev/null 2>&1; then
-    :
-  elif mkdir -p "$HOME/.tools/bin" && ln -sf "/usr/bin/php${PROJECT_PHP}" "$HOME/.tools/bin/php"; then
-    export PATH="$HOME/.tools/bin:$PATH"
-  fi
-fi
+# The PHP this project runs on, as the review picks it: see project-php.sh.
+. "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/project-php.sh"
+PROJECT_PHP=$(project_php)
+use_php "$PROJECT_PHP" || true
 
 export COMPOSER_HOME="$HOME/.composer"
 
