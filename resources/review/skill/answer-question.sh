@@ -13,8 +13,8 @@
 # cost as `total_cost_usd`. The worker posts the answer; this step has no
 # credential for the repository's host. Exits 1 when there is no answer.
 #
-# With REVIEW_RECHECK=true it is no question but the findings the team called
-# wrong, to check against the code: the answer is then the structured output of
+# With REVIEW_RECHECK=true it is no question but the findings the team dismissed,
+# to check against the code: the answer is then the structured output of
 # recheck.schema.json, one verdict a finding.
 set -u
 

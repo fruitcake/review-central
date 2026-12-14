@@ -6,14 +6,18 @@ namespace App\Services;
 
 use App\Enums\FindingVerdictKind;
 use App\Models\FindingVerdict;
+use App\Models\OpenPullRequest;
+use App\Models\ReviewQuestion;
 use App\Models\ReviewRun;
 use App\Runners\RunConclusion;
 use Illuminate\Support\Collection;
 use Throwable;
 
 /**
- * What the team settled on a review, put on the pull request at once rather than
- * by the next review: a finding someone dismissed holds the merge no longer.
+ * What the team settled on a review, put on the pull request without waiting for
+ * the next review: a finding someone dismissed, and the reviewer then agreed to in
+ * a short check of its own, holds the merge no longer. One it does not agree to
+ * stays open, and the reviewer says why in its thread.
  *
  * The next review would come to the same: a person saying a finding is left on
  * purpose makes it `acknowledged`, and one saying it is wrong makes it
@@ -29,14 +33,57 @@ class SettledFindings
     public function __construct(protected ReviewPublisher $publisher, protected PullRequestFeedback $feedback, protected RunConclusion $conclusion) {}
 
     /**
-     * Settles the review's open findings that someone dismissed and nobody judged
-     * valid, and publishes the review again: the threads, the tasks, the
-     * description and the approval follow, and the commit's build status once
-     * nothing holds the merge any more.
+     * The review's open findings that someone dismissed, nobody judged valid, and
+     * the reviewer has not been asked about since: a check of them waiting or
+     * running counts, so a verdict on another finding asks nothing twice. None on
+     * a pull request that is closed.
      *
+     * @return list<string>
+     */
+    public function pending(ReviewRun $run): array
+    {
+        if (! $this->settles($run)) {
+            return [];
+        }
+
+        $verdicts = FindingVerdict::query()->where('review_run_id', $run->getKey())->get()->groupBy('finding_id');
+        $checks = ReviewQuestion::query()
+            ->where('review_run_id', $run->getKey())
+            ->whereNotNull('recheck')
+            ->where('status', '!=', ReviewQuestion::STATUS_FAILED)
+            ->get();
+        $pending = [];
+
+        foreach ($run->findings ?? [] as $finding) {
+            $id = (string) ($finding['id'] ?? '');
+            $given = $verdicts[$id] ?? collect();
+
+            if (! $this->dismissed($given->pluck('verdict')) || ! in_array(strtolower((string) ($finding['status'] ?? 'new')), ReviewPublisher::OPEN, true)) {
+                continue;
+            }
+
+            $latest = $given->max('updated_at');
+            $asked = $checks->contains(fn (ReviewQuestion $check): bool => in_array($id, $check->recheck ?? [], true) && $check->created_at >= $latest);
+
+            if (! $asked) {
+                $pending[] = $id;
+            }
+        }
+
+        // A pull request closed meanwhile is asked nothing of.
+        return $pending !== [] && $this->isOpen($run) ? $pending : [];
+    }
+
+    /**
+     * Settles those of the given findings that are still open and dismissed with
+     * nobody judging them valid, and publishes the review again: the threads, the
+     * tasks, the description and the approval follow, and the commit's build
+     * status once nothing holds the merge any more.
+     *
+     * @param  list<string>  $agreed  the findings the reviewer agreed to leave
      * @return array{acknowledged: list<string>, false_positive: list<string>, published?: array<string, mixed>}
      */
-    public function apply(ReviewRun $run): array
+    public function apply(ReviewRun $run, array $agreed): array
     {
         $settled = ['acknowledged' => [], 'false_positive' => []];
 
@@ -51,9 +98,8 @@ class SettledFindings
             $id = (string) ($finding['id'] ?? '');
             /** @var Collection<int, FindingVerdictKind> $kinds */
             $kinds = ($verdicts[$id] ?? collect())->pluck('verdict');
-            $dismissed = $kinds->isNotEmpty() && ! $kinds->contains(FindingVerdictKind::Valid);
 
-            if (! $dismissed || ! in_array(strtolower((string) ($finding['status'] ?? 'new')), ReviewPublisher::OPEN, true)) {
+            if (! in_array($id, $agreed, true) || ! $this->dismissed($kinds) || ! in_array(strtolower((string) ($finding['status'] ?? 'new')), ReviewPublisher::OPEN, true)) {
                 continue;
             }
 
@@ -92,20 +138,33 @@ class SettledFindings
     }
 
     /**
-     * Whether another pull request's newest review of this same commit failed,
-     * whose status a settled one here would turn green.
+     * Whether the team dismissed a finding: someone did, and nobody judged it valid.
+     *
+     * @param  Collection<int, FindingVerdictKind>  $kinds
+     */
+    protected function dismissed(Collection $kinds): bool
+    {
+        return $kinds->isNotEmpty() && ! $kinds->contains(FindingVerdictKind::Valid);
+    }
+
+    /**
+     * Whether another open pull request's newest review is of this same commit,
+     * however the host wrote it, and failed: the commit has one status, which a
+     * settled review here would turn green over it.
      */
     protected function failsElsewhere(ReviewRun $run): bool
     {
-        return ReviewRun::query()
+        $others = OpenPullRequest::query()
             ->where('repository_id', $run->repository_id)
-            ->where('commit', $run->commit)
             ->where('pull_request_id', '!=', $run->pull_request_id)
-            ->whereIn('status', PullRequestFeedback::REPORTED)
-            ->where('custom', false)
-            ->get()
-            ->groupBy('pull_request_id')
-            ->contains(fn ($runs): bool => strtoupper((string) $runs->sortByDesc('started_at')->first()?->result) === 'FAILED');
+            ->pluck('pull_request_id');
+
+        return $others->contains(function (int $pullRequestId) use ($run): bool {
+            $latest = $this->feedback->latestRun($run->repository, $pullRequestId);
+
+            return $latest !== null && ReviewContext::isSameCommit((string) $latest->commit, (string) $run->commit)
+                && strtoupper((string) $latest->result) === 'FAILED';
+        });
     }
 
     /**

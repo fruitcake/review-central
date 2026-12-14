@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Runners\Container;
 
 use App\Enums\FindingVerdictKind;
+use App\Jobs\ApplySettledFindings;
 use App\Models\FindingVerdict;
 use App\Models\ReviewQuestion;
 use App\Services\FindingSettlement;
@@ -169,8 +170,8 @@ class QuestionAnswer
     }
 
     /**
-     * The findings the team called wrong, each with who said so and why, and
-     * what was said in its thread on the pull request.
+     * The findings the team dismissed, each with who did and why, and what was
+     * said in its thread on the pull request.
      */
     protected function recheck(ReviewQuestion $question): string
     {
@@ -179,7 +180,7 @@ class QuestionAnswer
         $verdicts = FindingVerdict::query()->with('user')
             ->where('review_run_id', $question->review_run_id)
             ->whereIn('finding_id', $question->recheck ?? [])
-            ->where('verdict', FindingVerdictKind::Wrong)
+            ->where('verdict', '!=', FindingVerdictKind::Valid)
             ->get()
             ->groupBy('finding_id');
         $parts = [];
@@ -193,11 +194,11 @@ class QuestionAnswer
             $parts[] = "{$id}: ".($finding['title'] ?? '')
                 .(isset($finding['path']) ? ' — '.$finding['path'].(isset($finding['line']) ? ':'.$finding['line'] : '') : '')
                 .(filled($finding['details'] ?? null) ? "\n".mb_substr((string) $finding['details'], 0, 1500) : '')
-                ."\n\nWho called it wrong, and why:\n".($verdicts->get($id)?->map(fn (FindingVerdict $verdict): string => '- '.$verdict->explanation())->implode("\n") ?: '- (no reason given)')
+                ."\n\nWho dismissed it, and why:\n".($verdicts->get($id)?->map(fn (FindingVerdict $verdict): string => '- '.$verdict->explanation())->implode("\n") ?: '- (no reason given)')
                 .($said->isEmpty() ? '' : "\n\nWhat they said in its thread:\n".$said->implode("\n"));
         }
 
-        return "The team called these findings of the review wrong. Check each against the code.\n\n".implode("\n\n---\n\n", $parts);
+        return "The team dismissed these findings of the review. Check each against the code.\n\n".implode("\n\n---\n\n", $parts);
     }
 
     /**
@@ -215,8 +216,9 @@ class QuestionAnswer
     }
 
     /**
-     * Posts the reviewer's word in the thread of each finding the code does not
-     * bear the team out on, and says what came of the check for the review's page.
+     * Settles the findings the reviewer agreed to leave, posts its word in the
+     * thread of each it did not, which stays open, and says what came of the
+     * check for the review's page.
      *
      * @param  array<mixed>  $structured  Claude Code's structured output
      */
@@ -237,30 +239,32 @@ class QuestionAnswer
         $moved = $this->moved($question);
         $threads = null;
         $lines = [];
+        $agreed = [];
 
         foreach ($question->recheck ?? [] as $id) {
             $checked = $answers[$id] ?? null;
             $reply = mb_substr(trim((string) ($checked['reply'] ?? '')), 0, ReviewPublisher::MAX_DETAILS);
 
             if ($checked === null) {
-                $lines[] = "{$id}: not answered.";
+                $lines[] = "{$id}: not answered; it stays open for the next review.";
 
                 continue;
             }
 
-            if (($checked['borne_out'] ?? null) !== false) {
-                $lines[] = "{$id}: the code bears the team out.";
+            if (($checked['agrees'] ?? null) === true) {
+                $agreed[] = $id;
+                $lines[] = "{$id}: agreed; it holds the merge no longer.";
 
                 continue;
             }
 
             if ($reply === '') {
-                $lines[] = "{$id}: the code does not bear the team out, the reviewer said, without saying why.";
+                $lines[] = "{$id}: not agreed, without saying why; it stays open.";
 
                 continue;
             }
 
-            $lines[] = "{$id}: {$reply}";
+            $lines[] = "{$id}: not agreed; it stays open. {$reply}";
 
             if ($moved) {
                 continue;
@@ -272,6 +276,11 @@ class QuestionAnswer
             if (is_numeric($parent) && ! $this->answeredAlready($threads[$id]['replies'])) {
                 $this->questions->reply($question->repository, $question->pull_request_id, (int) $parent, $reply);
             }
+        }
+
+        // Settled by the job that publishes, under the branch's lock.
+        if ($agreed !== [] && $question->review_run_id !== null) {
+            ApplySettledFindings::dispatch($question->review_run_id, $agreed);
         }
 
         return implode("\n", $lines).($moved ? "\n\nNothing was said on the pull request: it was pushed to after the review, and the next review checks the code as it is." : '');

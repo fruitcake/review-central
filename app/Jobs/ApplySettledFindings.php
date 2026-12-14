@@ -15,14 +15,15 @@ use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Str;
 
 /**
- * Puts what the team settled on a review on its pull request: a dismissed finding
- * stops holding the merge without waiting for the next review. Then the reviewer
- * checks the findings someone called wrong against the code, as the next review
- * would, and says so in the thread where the code does not bear that out.
+ * Puts what the team settled on a review on its pull request, in two steps. First
+ * the reviewer checks the findings dismissed since it was last asked, in a short
+ * run of its own. Then, with the findings it agreed to, this settles them: they
+ * stop holding the merge without waiting for the next review. Where it does not
+ * agree, it says why in the thread, and the finding stays open.
  *
- * One waiting at a time per review, and never while a review of the branch is
- * running: that review read the findings before this, and would publish over it.
- * A verdict given while one runs queues the next, which reads it.
+ * One waiting at a time per review and step, and never settling while a review of
+ * the branch is running: that review read the findings before this, and would
+ * publish over it.
  */
 class ApplySettledFindings implements ShouldBeUniqueUntilProcessing, ShouldQueue
 {
@@ -39,7 +40,10 @@ class ApplySettledFindings implements ShouldBeUniqueUntilProcessing, ShouldQueue
     /** Several verdicts in a row on the review's page come to one job. */
     public int $uniqueFor = 600;
 
-    public function __construct(public int $runId)
+    /**
+     * @param  list<string>|null  $agreed  the findings the reviewer agreed to leave; none yet: ask it
+     */
+    public function __construct(public int $runId, public ?array $agreed = null)
     {
         // The reviews' queue, whose workers wait long enough for a publish of many findings.
         $this->onConnection(config('review.container.connection') ?: null)
@@ -48,7 +52,7 @@ class ApplySettledFindings implements ShouldBeUniqueUntilProcessing, ShouldQueue
 
     public function uniqueId(): string
     {
-        return (string) $this->runId;
+        return $this->runId.($this->agreed === null ? '' : '-'.md5(implode(',', $this->agreed)));
     }
 
     public function handle(SettledFindings $settled, ReviewQuestions $questions): void
@@ -56,6 +60,16 @@ class ApplySettledFindings implements ShouldBeUniqueUntilProcessing, ShouldQueue
         $run = ReviewRun::query()->with('repository.tenant')->find($this->runId);
 
         if ($run === null || ! $settled->settles($run)) {
+            return;
+        }
+
+        if ($this->agreed === null) {
+            $questions->recheck($run, $settled->pending($run));
+
+            return;
+        }
+
+        if ($this->agreed === []) {
             return;
         }
 
@@ -70,15 +84,11 @@ class ApplySettledFindings implements ShouldBeUniqueUntilProcessing, ShouldQueue
 
         try {
             // Read again under the lock: a job before this one may have just settled it.
-            $applied = $settled->apply($run->refresh());
+            $settled->apply($run->refresh(), $this->agreed);
         } finally {
             // A review turned away meanwhile starts now, as after any review, also one
             // of this same commit: nothing was reviewed here.
             ReviewHandover::release($run->repository, $run->branch, '', $holder);
-        }
-
-        if ($applied['false_positive'] !== []) {
-            $questions->recheck($run, $applied['false_positive']);
         }
     }
 }

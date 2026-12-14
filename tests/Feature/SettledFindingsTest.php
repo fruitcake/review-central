@@ -6,6 +6,7 @@ use App\Jobs\AnswerReviewQuestion;
 use App\Jobs\ApplySettledFindings;
 use App\Models\Connection;
 use App\Models\FindingVerdict;
+use App\Models\OpenPullRequest;
 use App\Models\Repository;
 use App\Models\ReviewQuestion;
 use App\Models\ReviewRun;
@@ -68,15 +69,18 @@ function verdict(ReviewRun $run, User $user, string $finding, FindingVerdictKind
     FindingVerdict::query()->create(['review_run_id' => $run->id, 'user_id' => $user->id, 'finding_id' => $finding, 'verdict' => $verdict]);
 }
 
-function applySettled(ReviewRun $run): ApplySettledFindings
+/**
+ * @param  list<string>|null  $agreed  the findings the reviewer agreed to leave; none: ask it
+ */
+function applySettled(ReviewRun $run, ?array $agreed = null): ApplySettledFindings
 {
-    $job = (new ApplySettledFindings($run->id))->withFakeQueueInteractions();
+    $job = (new ApplySettledFindings($run->id, $agreed))->withFakeQueueInteractions();
     app()->call([$job, 'handle']);
 
     return $job;
 }
 
-it('stops a dismissed finding holding the merge at once, as the next review would, and has the reviewer check those called wrong', function () {
+it('has the reviewer check what the team dismissed, and settles only what it agrees to leave, as the next review would', function () {
     verdict($this->run, $this->member, 'F1', FindingVerdictKind::Wrong);
     // Wrong outweighs left on purpose.
     verdict($this->run, $this->colleague, 'F1', FindingVerdictKind::NotAProblem);
@@ -89,27 +93,41 @@ it('stops a dismissed finding holding the merge at once, as the next review woul
 
     applySettled($this->run);
 
+    // Nothing settled yet: first the reviewer checks.
+    expect($this->published)->toBeEmpty()
+        ->and(ReviewQuestion::query()->sole()->only(['review_run_id', 'recheck', 'comment_id']))->toBe(['review_run_id' => $this->run->id, 'recheck' => ['F1', 'F2'], 'comment_id' => null]);
+    Queue::assertPushed(AnswerReviewQuestion::class, 1);
+
+    // A verdict on another finding asks nothing twice.
+    applySettled($this->run);
+
+    expect(ReviewQuestion::query()->count())->toBe(1);
+
+    // It agreed to leave F1, not F2.
+    applySettled($this->run, ['F1']);
+
     expect($this->published->sole())->toBe([
-        'findings' => ['F1' => 'false_positive', 'F2' => 'acknowledged', 'F3' => 'new', 'F4' => 'fixed'],
+        'findings' => ['F1' => 'false_positive', 'F2' => 'open', 'F3' => 'new', 'F4' => 'fixed'],
         'result' => 'FAILED',
         'mode' => 'both',
         'fail_on' => 'medium',
         // The points for a person as the review recorded them, not as the description now says.
         'notes' => ['manual_review' => []],
-    ])->and($this->run->refresh()->result)->toBe('FAILED');
+    ]);
 
-    expect(ReviewQuestion::query()->sole()->only(['review_run_id', 'recheck', 'comment_id']))->toBe(['review_run_id' => $this->run->id, 'recheck' => ['F1'], 'comment_id' => null]);
-    Queue::assertPushed(AnswerReviewQuestion::class, 1);
-
-    // With F3 dismissed by everyone who judged it, nothing holds the merge any more.
+    // With F3 dismissed by everyone who judged it, that one is checked, and F2 again only after a new verdict on it.
     FindingVerdict::query()->where('finding_id', 'F3')->where('user_id', $this->colleague->id)->delete();
+    $this->travel(1)->minute();
+    FindingVerdict::query()->where('finding_id', 'F2')->first()->forceFill(['reason' => 'intended'])->touch();
 
     applySettled($this->run);
 
-    expect($this->published->last()['findings'])->toMatchArray(['F3' => 'acknowledged'])
-        ->and($this->run->refresh()->result)->toBe('PASSED')
-        // Nothing called wrong this time: no second recheck.
-        ->and(ReviewQuestion::query()->count())->toBe(1);
+    expect(ReviewQuestion::query()->latest('id')->first()->recheck)->toBe(['F2', 'F3']);
+
+    applySettled($this->run, ['F2', 'F3']);
+
+    expect($this->published->last()['findings'])->toMatchArray(['F2' => 'acknowledged', 'F3' => 'acknowledged'])
+        ->and($this->run->refresh()->result)->toBe('PASSED');
 });
 
 it('settles nothing on a review that is no longer the newest, a trial, of a removed repository or a closed pull request, or one nobody dismissed anything of', function (string $case) {
@@ -124,28 +142,30 @@ it('settles nothing on a review that is no longer the newest, a trial, of a remo
     };
 
     applySettled($this->run);
+    applySettled($this->run, ['F1']);
 
     expect($this->published)->toBeEmpty()
         ->and($this->run->refresh()->findings[0]['status'])->toBe('new')
         ->and(ReviewQuestion::query()->exists())->toBeFalse();
 })->with(['newer', 'trial', 'removed', 'merged', 'valid']);
 
-it('shows the settled result on the commit\'s build status, which branch protection may require', function () {
+it('shows the settled result on the commit\'s build status, which branch protection may require, unless another open pull request\'s review of it failed', function () {
     $this->run->forceFill(['build_number' => 9, 'findings' => [['id' => 'F1', 'severity' => 'HIGH', 'status' => 'new', 'title' => 'Unescaped CSV cell']]])->save();
     verdict($this->run, $this->member, 'F1', FindingVerdictKind::Wrong);
 
-    // Another pull request at the same commit whose review failed: its status stays.
-    makeRun($this->repository, [], ['pull_request_id' => 571, 'result' => 'FAILED']);
+    // Another open pull request at the same commit, as the host shortened it, whose review failed: its status stays.
+    makeRun($this->repository, [], ['pull_request_id' => 571, 'commit' => str_repeat('a', 12), 'result' => 'FAILED']);
+    OpenPullRequest::query()->create(['repository_id' => $this->repository->id, 'pull_request_id' => 571]);
 
-    applySettled($this->run);
+    applySettled($this->run, ['F1']);
 
     Http::assertNotSent(fn ($request): bool => str_contains($request->url(), '/statuses/build'));
 
-    // Without it, nothing holds the merge any more, and the commit says so.
-    ReviewRun::query()->where('pull_request_id', 571)->delete();
+    // Closed since: nothing holds the merge any more, and the commit says so.
+    OpenPullRequest::close($this->repository->id, 571, merged: false);
     $this->run->refresh()->forceFill(['result' => 'FAILED', 'findings' => [['id' => 'F1', 'severity' => 'HIGH', 'status' => 'new', 'title' => 'Unescaped CSV cell']]])->save();
 
-    applySettled($this->run);
+    applySettled($this->run, ['F1']);
 
     Http::assertSent(fn ($request): bool => str_contains($request->url(), '/commit/'.str_repeat('a', 40).'/statuses/build')
         && $request['state'] === 'SUCCESSFUL' && $request['description'] === 'No findings that block');
@@ -155,7 +175,7 @@ it('leaves the commit\'s build status alone while something still holds the merg
     $this->run->forceFill(['build_number' => 9])->save();
     verdict($this->run, $this->member, 'F2', FindingVerdictKind::NotAProblem);
 
-    applySettled($this->run);
+    applySettled($this->run, ['F2']);
 
     expect($this->published)->toHaveCount(1);
     Http::assertNotSent(fn ($request): bool => str_contains($request->url(), '/statuses/build'));
@@ -165,29 +185,26 @@ it('waits for a review of the branch that is running, which would publish over i
     verdict($this->run, $this->member, 'F1', FindingVerdictKind::Wrong);
     ReviewLock::acquire($this->repository, 'feature/export', '4711');
 
-    applySettled($this->run)->assertReleased(60);
+    applySettled($this->run, ['F1'])->assertReleased(60);
 
     expect($this->published)->toBeEmpty()
         ->and(ReviewLock::heldBy($this->repository, 'feature/export'))->toBe('4711');
 
     ReviewLock::release($this->repository, 'feature/export', '4711');
-    applySettled($this->run)->assertNotReleased();
+    applySettled($this->run, ['F1'])->assertNotReleased();
 
     expect($this->published)->toHaveCount(1)
         ->and(ReviewLock::heldBy($this->repository, 'feature/export'))->toBeNull();
 });
 
-it('settles what is dismissed on the review\'s page a minute later, so verdicts in a row come to one publish', function () {
+it('has what is judged on the review\'s page checked a minute later, so verdicts in a row come to one check', function () {
     $this->actingAs($this->member);
     Filament::setCurrentPanel(Filament::getPanel('app'));
     Filament::setTenant($this->repository->tenant);
     Filament::bootCurrentPanel();
 
+    // Any verdict: a Valid taken back may leave someone else's dismissal to check.
     livewire(ViewReviewRun::class, ['record' => $this->run->uuid])->call('judge', 'F3', 'valid');
 
-    Queue::assertNotPushed(ApplySettledFindings::class);
-
-    livewire(ViewReviewRun::class, ['record' => $this->run->uuid])->call('judge', 'F1', 'not_a_problem');
-
-    Queue::assertPushed(ApplySettledFindings::class, fn (ApplySettledFindings $job): bool => $job->runId === $this->run->id && $job->delay !== null);
+    Queue::assertPushed(ApplySettledFindings::class, fn (ApplySettledFindings $job): bool => $job->runId === $this->run->id && $job->agreed === null && $job->delay !== null);
 });

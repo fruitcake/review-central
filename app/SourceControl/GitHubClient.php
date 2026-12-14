@@ -884,7 +884,8 @@ class GitHubClient implements FiltersSecrets, OpensPullRequests, ReadsBuilds, So
         $existing = $this->findCheckRun($commit);
         $finished = ($existing['status'] ?? null) === 'completed';
 
-        if ($keepReport && is_array($existing) && filled($existing['output']['summary'] ?? null)) {
+        // Only the app's own report: another integration's check may share the name.
+        if ($keepReport && is_array($existing) && $this->isOwnCheckRun($existing) && filled($existing['output']['summary'] ?? null)) {
             $fields['output'] = ['title' => $fields['output']['title'] ?? (string) ($existing['output']['title'] ?? ''), 'summary' => (string) $existing['output']['summary']]
                 + (filled($existing['output']['text'] ?? null) ? ['text' => (string) $existing['output']['text']] : []);
         }

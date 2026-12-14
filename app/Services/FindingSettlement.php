@@ -20,7 +20,7 @@ use Throwable;
  * Settles a pull request's findings in one go, as a person would one by one: for
  * each, what they think of it (valid, not a problem, wrong) with why, and where it
  * needs one, a reply in its thread on the pull request, which the next review reads.
- * What was dismissed is put on the pull request at once ({@see SettledFindings}).
+ * What was dismissed is checked by the reviewer and, where it agrees, put on the pull request without a new review ({@see SettledFindings}).
  */
 class FindingSettlement
 {
@@ -73,15 +73,16 @@ class FindingSettlement
 
         // After the replies, so the threads say why before the review settles them.
         $dismissed = array_filter($settled, fn (array $item): bool => $item['verdict'] !== null && ! $item['verdict']->accepts());
-        $applies = $dismissed !== [] && $this->settledFindings->settles($run);
+        $applies = $this->settledFindings->settles($run);
 
+        // Any verdict: one taken back may leave a dismissal by someone else to check.
         if ($applies) {
             ApplySettledFindings::dispatch($run->getKey());
         }
 
         return [
             'review' => $run->uuid,
-            ...($applies ? ['merge' => 'Queued: a finding dismissed here that nobody in the team judged valid stops holding the merge on the pull request shortly, without a new review. The reviewer then checks those called wrong against the code, and says so in their threads where the code does not bear that out.'] : []),
+            ...($applies && $dismissed !== [] ? ['merge' => 'Queued: the reviewer checks each finding dismissed here that nobody in the team judged valid, in a short run without a new review. One it agrees to leave stops holding the merge on the pull request; where it does not agree, it says why in the thread and the finding stays open.'] : []),
             'findings' => array_map(fn (array $item): array => array_filter([
                 'finding_id' => $item['finding_id'],
                 'verdict' => $item['verdict']->value ?? 'none',

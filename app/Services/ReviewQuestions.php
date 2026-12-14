@@ -320,10 +320,11 @@ class ReviewQuestions
     }
 
     /**
-     * Has the reviewer check the findings of a review the team called wrong
-     * against the code, as the next review would, and say so in a finding's
-     * thread where the code does not bear the person out. Their decision stands
-     * either way. Nothing where an answer cannot be had here.
+     * Has the reviewer check the findings of a review the team dismissed against
+     * the code: those it agrees to leave are settled after, and where it does not
+     * agree it says why in the finding's thread and the finding stays open.
+     * Nothing where an answer cannot be had here: the findings then wait for the
+     * next review.
      *
      * @param  list<string>  $findings  the ids
      */
@@ -343,7 +344,7 @@ class ReviewQuestions
             'branch' => $run->branch,
             'comment_id' => null,
             'author' => 'Review Central',
-            'question' => 'Does the code bear out the team where it called '.implode(', ', $findings).' wrong?',
+            'question' => 'Do you agree with the team to leave '.implode(', ', $findings).' as it is?',
             'recheck' => $findings,
             'status' => ReviewQuestion::STATUS_ASKED,
         ]);

@@ -213,7 +213,7 @@ it('shows the review\'s state as one check run, keeping its report when it ends'
         }
 
         if ($request->method() === 'POST') {
-            $runs[] = ['id' => count($runs) + 1, 'status' => $request['status'], 'output' => $request['output'] ?? []];
+            $runs[] = ['id' => count($runs) + 1, 'name' => $request['name'], 'app' => ['slug' => 'review-central'], 'status' => $request['status'], 'output' => $request['output'] ?? []];
 
             return Http::response(['id' => count($runs)], 201);
         }
@@ -377,12 +377,12 @@ it('shows progress at most every twenty seconds, and never in the way of the rev
     @unlink($path);
 });
 
-it('keeps the report of a finished check on the one a new state puts in its place', function () {
-    Http::fake(function (Request $request) {
+it('keeps the report of its own finished check on the one a new state puts in its place, not another app\'s', function (string $app, bool $kept) {
+    Http::fake(function (Request $request) use ($app) {
         return match (true) {
             str_contains($request->url(), '/access_tokens') => Http::response(['token' => 'ghs_installation']),
             str_contains($request->url(), '/check-runs?') || str_contains($request->url(), '/commits/') => Http::response(['check_runs' => [
-                ['id' => 3, 'status' => 'completed', 'output' => ['title' => '2 findings', 'summary' => 'Two findings.', 'text' => 'The report.']],
+                ['id' => 3, 'name' => 'AI Review', 'app' => ['slug' => $app], 'status' => 'completed', 'output' => ['title' => '2 findings', 'summary' => 'Two findings.', 'text' => 'The report.']],
             ]]),
             default => Http::response(['id' => 4], 201),
         };
@@ -392,5 +392,6 @@ it('keeps the report of a finished check on the one a new state puts in its plac
 
     Http::assertSent(fn (Request $request): bool => $request->method() === 'POST' && str_ends_with($request->url(), '/check-runs')
         && $request['conclusion'] === 'success'
-        && $request['output'] === ['title' => 'No findings that block', 'summary' => 'Two findings.', 'text' => 'The report.']);
-});
+        && ($request['output']['summary'] ?? null) === ($kept ? 'Two findings.' : 'No findings that block')
+        && isset($request['output']['text']) === $kept);
+})->with(['its own' => ['review-central', true], 'another app' => ['other-reviewer', false]]);

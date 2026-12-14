@@ -574,7 +574,7 @@ it('tells a GitHub repository from a Bitbucket one of the same name by the remot
         ->assertStructuredContentCount(0, 'rules');
 });
 
-it('puts a dismissal on the pull request without a new review, and nothing for a finding judged valid', function () {
+it('has the reviewer check a dismissal without a new review, and promises nothing for a finding judged valid', function () {
     $settle = fn (array $findings) => AgentServer::actingAs($this->member)
         ->tool(SettleFindingsTool::class, ['repository' => 'acme/shop', 'pull_request_id' => 570, 'review_id' => $this->run->uuid, 'findings' => $findings]);
 
@@ -582,13 +582,14 @@ it('puts a dismissal on the pull request without a new review, and nothing for a
         ->assertOk()
         ->assertStructuredContentMissingPath('merge');
 
-    Queue::assertNotPushed(ApplySettledFindings::class);
+    // Queued all the same: a Valid taken back may leave someone else's dismissal to check.
+    Queue::assertPushed(ApplySettledFindings::class, 1);
 
     $settle([['finding_id' => 'F2', 'verdict' => 'wrong', 'reason' => 'handled_elsewhere']])
         ->assertOk()
-        ->assertSee('nobody in the team judged valid stops holding the merge on the pull request shortly, without a new review');
+        ->assertSee('One it agrees to leave stops holding the merge on the pull request');
 
-    Queue::assertPushed(ApplySettledFindings::class, fn (ApplySettledFindings $job): bool => $job->runId === $this->run->id);
+    Queue::assertPushed(ApplySettledFindings::class, fn (ApplySettledFindings $job): bool => $job->runId === $this->run->id && $job->agreed === null);
 });
 
 it('settles several findings at once: verdicts with why, and replies in their threads under the user\'s name', function () {
