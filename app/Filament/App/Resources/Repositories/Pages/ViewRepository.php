@@ -122,7 +122,7 @@ class ViewRepository extends ViewRecord
             ->icon(Heroicon::OutlinedShieldCheck)
             ->color('gray')
             ->size('sm')
-            ->visible(fn (): bool => TenantRole::isAdmin() && $this->record->security_rule_violations !== null)
+            ->visible(fn (): bool => TenantRole::isAdmin() && $this->record->security_rule_violations !== null && SecurityRules::current($this->record))
             ->requiresConfirmation()
             ->modalHeading(__('Create a pull request that sets the security rules?'))
             ->modalDescription(__('composer.json on the main branch is changed to set what this team\'s security rules ask for, under config.policy, and nothing else. The pull request is reviewed as any other.'))
@@ -167,7 +167,7 @@ class ViewRepository extends ViewRecord
     /**
      * What composer.json does not set of the team's security rules, once checked.
      *
-     * @return array{violations: list<string>, url: string|null}|null
+     * @return array{current: bool, violations: list<string>, url: string|null}|null
      */
     protected function securityRules(): ?array
     {
@@ -180,8 +180,10 @@ class ViewRepository extends ViewRecord
         $pullRequest = $repository->security_rules_pull_request;
 
         return [
+            // Found for other rules than the team has now: checked again soon.
+            'current' => SecurityRules::current($repository),
             'violations' => array_map(fn (array $violation): string => SecurityRules::describe($violation, $repository->tenant), $repository->security_rule_violations ?? []),
-            'url' => $pullRequest === null || $repository->security_rule_violations === null ? null : rescue(fn (): string => $repository->sourceControl()->pullRequestUrl($pullRequest), null, false),
+            'url' => $pullRequest === null ? null : rescue(fn (): string => $repository->sourceControl()->pullRequestUrl($pullRequest), null, false),
         ];
     }
 

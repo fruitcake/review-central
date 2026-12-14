@@ -255,20 +255,23 @@
                                 <span class="rc-muted">{{ __('Checked :when', ['when' => $repository->security_rules_checked_at->diffForHumans()]) }}</span>
                             @endif
                             {{ $this->checkSecurityRulesAction }}
-                            {{-- The pull request that sets them where one was opened, else the button that opens it. --}}
+                            {{-- The last pull request that set them, whatever became of it, beside the button that opens or updates one. --}}
                             @if ($securityRules['url'] !== null)
-                                <a href="{{ $securityRules['url'] }}" target="_blank" rel="noopener">{{ __('Open pull request #:number', ['number' => $repository->security_rules_pull_request]) }} →</a>
-                            @else
-                                {{ $this->securityRulesAction }}
+                                <a href="{{ $securityRules['url'] }}" target="_blank" rel="noopener">{{ __('Pull request #:number', ['number' => $repository->security_rules_pull_request]) }} →</a>
                             @endif
+                            {{ $this->securityRulesAction }}
                         </span>
                     </div>
                     <div class="rc-activity">
-                        @forelse ($securityRules['violations'] as $violation)
-                            <span class="rc-pad"><span class="rc-chip rc-chip-high">{{ __('Not met') }}</span> {{ $violation }}</span>
-                        @empty
-                            <span class="rc-muted rc-pad">{{ $repository->security_rules_checked_at === null ? __('Not checked yet: tonight\'s audit checks composer.json on the main branch.') : __('composer.json on the main branch meets every security rule of the team.') }}</span>
-                        @endforelse
+                        @if (! $securityRules['current'])
+                            <span class="rc-muted rc-pad">{{ $repository->security_rules_checked_at === null ? __('Not checked yet: tonight\'s audit checks composer.json on the main branch.') : __('The team\'s rules changed since the last check: composer.json is checked against them again.') }}</span>
+                        @else
+                            @forelse ($securityRules['violations'] as $violation)
+                                <span class="rc-pad"><span class="rc-chip rc-chip-high">{{ __('Not met') }}</span> {{ $violation }}</span>
+                            @empty
+                                <span class="rc-muted rc-pad">{{ __('composer.json on the main branch meets every security rule of the team.') }}</span>
+                            @endforelse
+                        @endif
                     </div>
                 </section>
             </div>

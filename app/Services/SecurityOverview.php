@@ -147,8 +147,8 @@ class SecurityOverview
             'production_commit' => $repository->production_commit,
             'advisories' => $this->advisories($repository),
             'update' => $this->update($repository),
-            // What composer.json does not set of the team's security rules, as last checked.
-            'security_rules' => $repository->security_rule_violations === null ? null : array_map(
+            // What composer.json does not set of the team's security rules, as last checked against the rules as they are.
+            'security_rules' => $repository->security_rule_violations === null || ! SecurityRules::current($repository) ? null : array_map(
                 fn (array $violation): string => SecurityRules::describe($violation, $repository->tenant),
                 $repository->security_rule_violations,
             ),

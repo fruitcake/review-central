@@ -1,5 +1,6 @@
 <?php
 
+use App\Exceptions\ActionRefused;
 use App\Filament\App\Pages\ReviewDefaults;
 use App\Filament\App\Resources\Repositories\Pages\ViewRepository;
 use App\Jobs\AuditDependencies;
@@ -43,20 +44,29 @@ beforeEach(function () {
     };
 
     /** Fakes git: the clone has this composer.json, and what is pushed is kept. */
-    $this->git = function (string $composer): ArrayObject {
+    $this->git = function (string $composer, ?string $lock = null): ArrayObject {
         $steps = new ArrayObject;
 
-        Process::fake(function ($process) use ($steps, $composer) {
+        Process::fake(function ($process) use ($steps, $composer, $lock) {
             $command = (array) $process->command;
 
             if ($command[0] === 'git' && $command[1] === 'clone') {
                 File::ensureDirectoryExists(end($command));
                 File::put(end($command).'/composer.json', $composer);
+
+                if ($lock !== null) {
+                    File::put(end($command).'/composer.lock', $lock);
+                }
+            }
+
+            if ($command[0] === 'git' && in_array('add', $command, true)) {
+                $steps['added'] = array_slice($command, array_search('add', $command, true) + 1);
             }
 
             if ($command[0] === 'git' && in_array('push', $command, true)) {
                 $steps['branch'] = end($command);
                 $steps['pushed'] = File::get($process->path.'/composer.json');
+                $steps['lock'] = File::exists($process->path.'/composer.lock') ? File::get($process->path.'/composer.lock') : null;
             }
 
             return Process::result(in_array('rev-parse', $command, true) ? str_repeat('a', 40)."\n" : '');
@@ -82,6 +92,10 @@ it('finds what composer.json does not set of the rules', function (array $config
     'long enough' => [['policy' => ['cooldown' => ['period' => '2 days']]], []],
     'in weeks' => [['policy' => ['cooldown' => ['period' => '1 week']]], []],
     'in seconds' => [['policy' => ['cooldown' => ['period' => 172800]]], []],
+    'in seconds, as a string' => [['policy' => ['cooldown' => ['period' => '172800']]], []],
+    'none' => [['policy' => ['cooldown' => ['period' => '0']]], [['rule' => 'cooldown', 'state' => 'missing', 'period' => '0']]],
+    'a unit Composer does not read' => [['policy' => ['cooldown' => ['period' => '2 DAYS']]], [['rule' => 'cooldown', 'state' => 'unreadable', 'period' => '2 DAYS']]],
+    'spaces around it' => [['policy' => ['cooldown' => ['period' => ' 2 days']]], [['rule' => 'cooldown', 'state' => 'unreadable', 'period' => ' 2 days']]],
     'too short' => [['policy' => ['cooldown' => ['period' => '36 hours']]], [['rule' => 'cooldown', 'state' => 'short', 'period' => '36 hours']]],
     'not a period' => [['policy' => ['cooldown' => ['period' => 'two days']]], [['rule' => 'cooldown', 'state' => 'unreadable', 'period' => 'two days']]],
     'cooldown not blocking' => [['policy' => ['cooldown' => ['period' => '3 days', 'block' => false]]], [['rule' => 'cooldown', 'state' => 'off', 'period' => '3 days']]],
@@ -97,7 +111,7 @@ it('asks nothing of a rule the team did not choose', function () {
 });
 
 it('sets the rules in composer.json and changes nothing else, at the indentation the file had', function () {
-    $before = "{\n  \"name\": \"acme/shop\",\n  \"require\": {},\n  \"config\": {\n    \"sort-packages\": true,\n    \"audit\": {\"block-insecure\": false},\n    \"policy\": {\"cooldown\": {\"period\": \"6 hours\", \"block\": false}, \"malware\": false, \"abandoned\": {\"block\": true}}\n  },\n  \"homepage\": \"https://example.com/shop\"\n}\n";
+    $before = "{\n  \"name\": \"acme/shop\",\n  \"require\": {},\n  \"config\": {\n    \"sort-packages\": true,\n    \"audit\": {\"block-insecure\": false, \"ignore\": [\"PKSA-1111-2222-3333\"]},\n    \"policy\": {\"cooldown\": {\"period\": \"6 hours\", \"block\": false}, \"malware\": false, \"abandoned\": {\"block\": true}}\n  },\n  \"homepage\": \"https://example.com/shop\"\n}\n";
 
     $after = SecurityRules::fix($this->rules, $before);
     $decoded = json_decode((string) $after, true);
@@ -106,14 +120,38 @@ it('sets the rules in composer.json and changes nothing else, at the indentation
         ->toContain('"homepage": "https://example.com/shop"')
         ->toEndWith("}\n")
         ->and($decoded['config']['sort-packages'])->toBeTrue()
-        ->and($decoded['config']['policy'])->toBe(['cooldown' => ['period' => '2 days'], 'abandoned' => ['block' => true], 'advisories' => ['block' => true]])
+        ->and($decoded['config']['policy'])->toBe(['cooldown' => ['period' => '2 days'], 'abandoned' => ['block' => true]])
+        // Advisory blocking comes back where it was turned off, so the exceptions listed there still count.
+        ->and($decoded['config']['audit'])->toBe(['ignore' => ['PKSA-1111-2222-3333']])
         ->and(SecurityRules::violations($this->rules, $decoded))->toBe([]);
 });
 
-it('turns the policies on again where composer.json turned them all off', function () {
+it('turns on only the policies the team asks for where composer.json turned them all off', function () {
     $after = json_decode((string) SecurityRules::fix(['cooldown_days' => 1, 'malware' => true, 'advisories' => false], '{"config": {"policy": false}}'), true);
 
-    expect($after['config']['policy'])->toBe(['cooldown' => ['period' => '1 day']]);
+    expect($after['config']['policy'])->toEqual(['advisories' => false, 'abandoned' => false, 'ignore-unreachable' => true, 'cooldown' => ['period' => '1 day']]);
+});
+
+it('keeps a cooldown that is long enough, and only turns its blocking on', function () {
+    $after = json_decode((string) SecurityRules::fix($this->rules, '{"config": {"policy": {"cooldown": {"period": "14 days", "block": false}}}}'), true);
+
+    expect($after['config']['policy'])->toBe(['cooldown' => ['period' => '14 days']]);
+});
+
+it('writes no composer.json that would change more than its policies', function () {
+    expect(SecurityRules::fix($this->rules, '{"extra": {"id": 18446744073709551615}}'))->toBeNull()
+        ->and(SecurityRules::fix($this->rules, '[]'))->toBeNull();
+});
+
+it('gives composer.lock the hash of the new composer.json where it had that of the old one', function () {
+    $before = '{"require": {"php": "^8.4"}}';
+    $after = (string) SecurityRules::fix($this->rules, $before);
+    $lock = fn (string $hash): string => "{\n    \"_readme\": [],\n    \"content-hash\": \"{$hash}\",\n    \"packages\": []\n}\n";
+
+    expect(SecurityRules::rehash($lock((string) SecurityRules::contentHash($before)), $before, $after))->toBe($lock((string) SecurityRules::contentHash($after)))
+        ->and(SecurityRules::contentHash($after))->not->toBe(SecurityRules::contentHash($before))
+        // Out of date already: left as it is.
+        ->and(SecurityRules::rehash($lock(str_repeat('0', 32)), $before, $after))->toBeNull();
 });
 
 it('keeps what composer.json on the main branch does not set, and forgets it once it does', function () {
@@ -130,9 +168,32 @@ it('keeps what composer.json on the main branch does not set, and forgets it onc
         ->and($this->repository->security_rules_checked_at)->not->toBeNull();
 });
 
+it('takes a composer.json that is not a JSON object for one that sets none of the rules', function () {
+    $this->tenant->update(['security_rules' => ['cooldown_days' => null, 'malware' => true, 'advisories' => false]]);
+    ($this->host)('[]');
+
+    expect(app(SecurityRules::class)->check($this->repository))->toBe([['rule' => 'composer', 'state' => 'unreadable']]);
+});
+
+it('claims nothing of what was found for other rules than the team has now', function () {
+    $this->tenant->update(['security_rules' => $this->rules]);
+    ($this->host)('{"config": {"policy": {"cooldown": {"period": "3 days"}}}}');
+    app(SecurityRules::class)->check($this->repository);
+    ($this->actingAsAdmin)();
+
+    livewire(ViewRepository::class, ['record' => $this->repository->getRouteKey()])
+        ->assertSee(__('composer.json on the main branch meets every security rule of the team.'));
+
+    $this->tenant->update(['security_rules' => ['cooldown_days' => 7] + $this->rules]);
+
+    livewire(ViewRepository::class, ['record' => $this->repository->refresh()->getRouteKey()])
+        ->assertSee(__('The team\'s rules changed since the last check: composer.json is checked against them again.'))
+        ->assertDontSee(__('composer.json on the main branch meets every security rule of the team.'));
+});
+
 it('asks nothing of a repository without composer.json, and keeps what was found when the host does not show it', function () {
     $this->tenant->update(['security_rules' => $this->rules]);
-    $this->repository->forceFill(['security_rule_violations' => [['rule' => 'malware', 'state' => 'off']]])->save();
+    $this->repository->forceFill(['security_rule_violations' => [['rule' => 'malware', 'state' => 'off']], 'security_rules_checked_at' => now(), 'security_rules_checked_for' => SecurityRules::version($this->tenant->refresh())])->save();
 
     ($this->host)(null);
     expect(app(SecurityRules::class)->check($this->repository))->toBeNull()
@@ -186,9 +247,10 @@ it('saves the team\'s rules and checks every repository again when they change',
 
 it('opens a pull request that sets the rules in composer.json', function () {
     $this->tenant->update(['security_rules' => $this->rules]);
-    $this->repository->forceFill(['security_rule_violations' => [['rule' => 'cooldown', 'state' => 'missing']]])->save();
+    $this->repository->forceFill(['security_rule_violations' => [['rule' => 'cooldown', 'state' => 'missing']], 'security_rules_checked_at' => now(), 'security_rules_checked_for' => SecurityRules::version($this->tenant->refresh())])->save();
     ($this->host)('{}');
-    $steps = ($this->git)("{\n    \"name\": \"acme/shop\"\n}\n");
+    $before = "{\n    \"name\": \"acme/shop\"\n}\n";
+    $steps = ($this->git)($before, json_encode(['content-hash' => SecurityRules::contentHash($before), 'packages' => []]));
     ($this->actingAsAdmin)();
 
     livewire(ViewRepository::class, ['record' => $this->repository->getRouteKey()])
@@ -198,17 +260,20 @@ it('opens a pull request that sets the rules in composer.json', function () {
 
     expect(json_decode($steps['pushed'], true))->toBe(['name' => 'acme/shop', 'config' => ['policy' => ['cooldown' => ['period' => '2 days']]]])
         ->and($steps['branch'])->toBe('HEAD:refs/heads/review-central/security-rules')
+        // composer.lock gets the hash Composer 2.11 works out, where git tracks it.
+        ->and($steps['added'])->toBe(['--update', '--', 'composer.json', 'composer.lock'])
+        ->and(json_decode((string) $steps['lock'], true)['content-hash'])->toBe(SecurityRules::contentHash($steps['pushed']))
         ->and($this->repository->refresh()->security_rules_pull_request)->toBe(44)
         ->and(File::exists(storage_path("framework/testing/review-work/{$this->repository->id}-security-rules")))->toBeFalse();
 
     Http::assertSent(fn (Request $request): bool => $request->method() === 'POST' && str_ends_with($request->url(), '/acme/shop/pullrequests')
         && $request['source']['branch']['name'] === 'review-central/security-rules'
-        && str_contains($request['description'], '**Cooldown** of 2 days'));
+        && str_contains($request['description'], '**Cooldown** of at least 2 days'));
 });
 
 it('opens no pull request where composer.json on the main branch already sets the rules', function () {
     $this->tenant->update(['security_rules' => $this->rules]);
-    $this->repository->forceFill(['security_rule_violations' => [['rule' => 'cooldown', 'state' => 'missing']]])->save();
+    $this->repository->forceFill(['security_rule_violations' => [['rule' => 'cooldown', 'state' => 'missing']], 'security_rules_checked_at' => now(), 'security_rules_checked_for' => SecurityRules::version($this->tenant->refresh())])->save();
     ($this->host)('{}');
     $steps = ($this->git)('{"config": {"policy": {"cooldown": {"period": "2 days"}}}}');
     ($this->actingAsAdmin)();
@@ -222,9 +287,32 @@ it('opens no pull request where composer.json on the main branch already sets th
     Http::assertNotSent(fn (Request $request): bool => $request->method() === 'POST');
 });
 
+it('pushes nothing over the main branch', function () {
+    config(['review.security_rules.branch' => 'main']);
+    $this->tenant->update(['security_rules' => $this->rules]);
+    $this->repository->forceFill(['security_rule_violations' => [['rule' => 'cooldown', 'state' => 'missing']], 'security_rules_checked_at' => now(), 'security_rules_checked_for' => SecurityRules::version($this->tenant->refresh())])->save();
+    ($this->host)('{}');
+    $steps = ($this->git)('{}');
+
+    expect(fn () => app(SecurityRules::class)->openPullRequest($this->repository))->toThrow(ActionRefused::class);
+    expect($steps)->not->toHaveKey('pushed');
+});
+
+it('offers a new pull request beside the one opened before, as long as a rule is not met', function () {
+    $this->tenant->update(['security_rules' => $this->rules]);
+    ($this->host)('{}');
+    app(SecurityRules::class)->check($this->repository);
+    $this->repository->forceFill(['security_rules_pull_request' => 12])->save();
+    ($this->actingAsAdmin)();
+
+    livewire(ViewRepository::class, ['record' => $this->repository->getRouteKey()])
+        ->assertSee(__('Pull request #:number', ['number' => 12]))
+        ->assertActionVisible('securityRules');
+});
+
 it('offers the pull request to an admin only', function () {
     $this->tenant->update(['security_rules' => $this->rules]);
-    $this->repository->forceFill(['security_rule_violations' => [['rule' => 'cooldown', 'state' => 'missing']]])->save();
+    $this->repository->forceFill(['security_rule_violations' => [['rule' => 'cooldown', 'state' => 'missing']], 'security_rules_checked_at' => now(), 'security_rules_checked_for' => SecurityRules::version($this->tenant->refresh())])->save();
     ($this->actingAsAdmin)('member');
 
     livewire(ViewRepository::class, ['record' => $this->repository->getRouteKey()])
@@ -234,7 +322,7 @@ it('offers the pull request to an admin only', function () {
 
 it('lists what a repository does not set of the rules in the security overview', function () {
     $this->tenant->update(['security_rules' => $this->rules]);
-    $this->repository->forceFill(['security_rule_violations' => [['rule' => 'malware', 'state' => 'off']]])->save();
+    $this->repository->forceFill(['security_rule_violations' => [['rule' => 'malware', 'state' => 'off']], 'security_rules_checked_at' => now(), 'security_rules_checked_for' => SecurityRules::version($this->tenant->refresh())])->save();
     $user = User::factory()->create();
     $user->tenants()->attach($this->tenant, ['role' => 'admin']);
 

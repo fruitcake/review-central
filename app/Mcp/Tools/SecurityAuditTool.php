@@ -22,7 +22,7 @@ use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 
     For an open one, `builds` says how the builds of its head stand on the host right now: `state` is `failed`, `in_progress`, `stopped`, `successful` or `none`, with each that did not succeed under `not_successful`. `incomplete` (and `complete: false`) means the host kept part of them back, such as GitHub's checks from a token without Checks read access, and none of the rest failed: do not take it for success. `builds` is left out when the host was not asked or would not say; in a list the hosts are only asked for some seconds, so name the `repository` to be sure of a fresh answer. `review` is its newest AI review that reported, with the `commit` it read and whether that is the head the builds are of (`current`): one that is not current says nothing of the newest commits.
 
-    `security_rules` lists what the composer.json on the main branch does not set of the team's security rules, such as Composer's cooldown, as last checked; it is left out where every rule is met or the team has none. An admin opens a pull request that sets them from the repository's page.
+    `security_rules` lists what the composer.json on the main branch does not set of the team's security rules, such as Composer's cooldown, as last checked; it is left out where every rule is met, the team has none, or the rules changed since the last check. An admin opens a pull request that sets them from the repository's page.
 
     Without `scope` it lists the repositories you work on: those you opened or were asked to review a pull request of. `scope: "all"` lists every repository of the tenants you are an admin of. With `repository` it reads that one.
     TXT)]

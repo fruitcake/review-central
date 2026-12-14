@@ -1359,9 +1359,19 @@
     "Composer's cooldown is turned off.": "Composers cooldown staat uit.",
     "Composer's blocking of versions flagged as malware is turned off.": "Composers blokkade van versies die als malware gemarkeerd zijn staat uit.",
     "Composer's blocking of versions with a security advisory is turned off.": "Composers blokkade van versies met een security advisory staat uit.",
-    "composer.json on the main branch is not valid JSON.": "composer.json op de hoofdbranch is geen geldige JSON.",
     "A security rule is not met.": "Aan een securityregel is niet voldaan.",
     "Not met": "Niet voldaan",
     "Not checked yet: tonight's audit checks composer.json on the main branch.": "Nog niet gecontroleerd: de audit van vannacht controleert composer.json op de hoofdbranch.",
-    "composer.json on the main branch meets every security rule of the team.": "composer.json op de hoofdbranch voldoet aan elke securityregel van het team."
+    "composer.json on the main branch meets every security rule of the team.": "composer.json op de hoofdbranch voldoet aan elke securityregel van het team.",
+    "composer.json on the main branch is not a JSON object.": "composer.json op de hoofdbranch is geen JSON-object.",
+    "This connection opens no pull request: it only reads, or its host has none.": "Deze koppeling opent geen pull request: ze leest alleen, of de host kent er geen.",
+    "The repository's main branch could not be read from its host.": "De hoofdbranch van de repository kon niet bij de host worden gelezen.",
+    "The branch for the security rules (:branch) is the repository's main branch. Set REVIEW_SECURITY_RULES_BRANCH to a branch of its own.": "De branch voor de securityregels (:branch) is de hoofdbranch van de repository. Zet REVIEW_SECURITY_RULES_BRANCH op een eigen branch.",
+    "The main branch has no composer.json that can be read.": "De hoofdbranch heeft geen composer.json die gelezen kan worden.",
+    "composer.json on the main branch already sets every rule of the team.": "composer.json op de hoofdbranch stelt elke regel van het team al in.",
+    "composer.json cannot be written again without changing more than its policies, for instance a number too large to keep exactly. Set the rules in it by hand.": "composer.json kan niet opnieuw worden geschreven zonder meer dan de policies te wijzigen, bijvoorbeeld een getal dat te groot is om precies te bewaren. Stel de regels er met de hand in.",
+    "The branch :branch could not be pushed. The connection's token needs write access to the repository's contents.": "De branch :branch kon niet worden gepusht. Het token van de koppeling heeft schrijftoegang tot de inhoud van de repository nodig.",
+    "The branch was pushed, but the host refused the new title and description of pull request #:number (:answer).": "De branch is gepusht, maar de host weigerde de nieuwe titel en beschrijving van pull request #:number (:answer).",
+    "Pull request #:number": "Pull request #:number",
+    "The team's rules changed since the last check: composer.json is checked against them again.": "De regels van het team zijn gewijzigd sinds de laatste controle: composer.json wordt er opnieuw tegen gecontroleerd."
 }

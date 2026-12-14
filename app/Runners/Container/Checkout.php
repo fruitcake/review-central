@@ -246,6 +246,28 @@ class Checkout
     }
 
     /**
+     * Commits those of these files that git already tracks, as they are in the
+     * clone, and puts the commit on a branch as pushFile() does. A file the
+     * repository leaves out of git, such as an ignored lock file, stays out.
+     *
+     * @param  list<string>  $paths
+     * @return string the commit that was pushed
+     *
+     * @throws CheckoutFailed when the host refuses the push
+     */
+    public function pushTracked(Repository $repository, string $directory, string $branch, array $paths, string $message): string
+    {
+        $this->guard($branch);
+        foreach ($paths as $path) {
+            $this->guard($path);
+        }
+
+        $this->git($repository, $directory, ['add', '--update', '--', ...$paths], 'add');
+
+        return $this->pushStaged($repository, $directory, $branch, $message);
+    }
+
+    /**
      * Applies a patch to a clone and stages what it changed: a git diff, as a
      * file outside the clone. Nothing of it is run, and its paths are git's to
      * keep inside the clone.

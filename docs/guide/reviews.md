@@ -258,7 +258,17 @@ A team can ask every one of its repositories to set some of Composer's own safeg
 
 `"policy": false` turns every policy off, and so breaks each rule. Every night, with the audit of the lock files, `composer.json` on each main branch of the team is read from the host, nothing run, and what it does not set is kept. That happens whether the connection audits advisories or not. When the rules change, every repository of the team is checked again at once. A repository without `composer.json` has nothing to set.
 
-A repository's page then has a **Security rules** card that lists what is not met, with **Check now** and, for an admin, **Create pull request**: that clones the main branch, sets what the rules ask for under `config.policy` in `composer.json`, keeps the rest of the file and its indentation, and opens a pull request from `review-central/security-rules`. `composer.lock` needs no change, as its hash does not cover these settings. Nothing is opened by itself, and the pull request is reviewed as any other. The `security-audit` tool lists what a repository does not set under `security_rules`. Pushing needs the same token rights as the pull request with the updates.
+A repository's page then has a **Security rules** card that lists what is not met, with **Check now** and, for an admin, **Create pull request**. Once the rules change, the card says the repository is being checked again instead of showing what was found for the old rules.
+
+**Create pull request** clones the main branch and sets what the rules ask for under `config.policy` in `composer.json`. It keeps the rest of the file and its indentation, and pushes `review-central/security-rules`, then opens a pull request or updates the open one:
+
+- A policy the team does not ask for stays as it was. Where `"policy": false` turned everything off, the policies the team does not ask for are turned off by name.
+- A cooldown that is already long enough keeps its period.
+- Advisory blocking that the older `audit.block-insecure` turned off is turned on there, so the exceptions listed under `audit` still count.
+- Composer 2.11 counts the policies in the content-hash of `composer.lock`, so a lock file that git tracks and that was up to date gets the new hash in the same commit. No package changes.
+- Where writing `composer.json` again would change anything else, such as a number too large for PHP to keep exactly, no pull request is opened.
+
+Nothing is opened by itself, and the pull request is reviewed as any other. Pushing needs the same token rights as the pull request with the updates. The `security-audit` tool lists what a repository does not set under `security_rules`.
 
 ## Reviews and cost
 

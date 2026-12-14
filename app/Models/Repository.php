@@ -51,6 +51,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
  * @property string|null $security_update_agent_for The advisories Claude was last asked about, so it is asked once for them.
  * @property list<array{rule: string, state: string, period?: string}>|null $security_rule_violations What its main branch's composer.json does not set of the team's security rules: see SecurityRules.
  * @property CarbonInterface|null $security_rules_checked_at
+ * @property string|null $security_rules_checked_for The team's rules that check was of: see SecurityRules::version().
  * @property int|null $security_rules_pull_request The pull request that sets them, once someone asked for one.
  * @property CarbonInterface|null $deleted_at
  */

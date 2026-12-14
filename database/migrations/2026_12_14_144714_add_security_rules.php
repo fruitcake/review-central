@@ -20,6 +20,8 @@ return new class extends Migration
             // What its main branch's composer.json does not set of the team's rules, as last checked.
             $table->json('security_rule_violations')->nullable();
             $table->timestamp('security_rules_checked_at')->nullable();
+            // The rules that check was of: one of other rules says nothing of these.
+            $table->string('security_rules_checked_for', 32)->nullable();
             // The pull request that sets them, once someone asked for one.
             $table->unsignedBigInteger('security_rules_pull_request')->nullable();
         });
@@ -32,7 +34,7 @@ return new class extends Migration
         });
 
         Schema::table('repositories', function (Blueprint $table) {
-            $table->dropColumn(['security_rule_violations', 'security_rules_checked_at', 'security_rules_pull_request']);
+            $table->dropColumn(['security_rule_violations', 'security_rules_checked_at', 'security_rules_checked_for', 'security_rules_pull_request']);
         });
     }
 };
