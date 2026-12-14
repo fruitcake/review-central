@@ -87,6 +87,7 @@ See [`cloudflare/README.md`](https://github.com/fruitcake/review-central/blob/ma
 | `REVIEW_SECURITY_UPDATES_AGENT_BUDGET` | `5` | The most Claude may spend, in dollars, on an update Composer could not make, where a repository asks for it. |
 | `REVIEW_SECURITY_UPDATES_AGENT_TIMEOUT` | `1800` | Seconds Claude may take on it. |
 | `REVIEW_SECURITY_UPDATES_AGENT_MODEL` | Claude Code's own | The model Claude makes it with. |
+| `REVIEW_SECURITY_RULES_BRANCH` | `review-central/security-rules` | The branch the pull request that sets a team's security rules in `composer.json` is built on. It is overwritten each time. |
 | `REVIEW_SECURITY_UPDATES_QUEUE` | `security` | The queue the audits of the lock files and the security updates wait on, on the reviews' connection. One process works it, so they go one after another. |
 | `REVIEW_ADVISORIES_GITHUB_TOKEN` | — | A GitHub token for reading the advisories of the repositories an administrator has the audit follow. It needs no scope for public repositories, and raises GitHub's sixty requests an hour to five thousand. |
 | `REVIEW_ADVISORIES_CACHE_MINUTES` | `360` | How long what a followed repository published is kept before GitHub is asked again. |

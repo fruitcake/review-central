@@ -49,6 +49,10 @@ use Illuminate\Database\Eloquent\SoftDeletes;
  * @property CarbonInterface|null $security_update_at
  * @property bool $security_update_agent Where Composer finds no update that fits, Claude is asked to make one: see SecurityUpdate.
  * @property string|null $security_update_agent_for The advisories Claude was last asked about, so it is asked once for them.
+ * @property list<array{rule: string, state: string, period?: string}>|null $security_rule_violations What its main branch's composer.json does not set of the team's security rules: see SecurityRules.
+ * @property CarbonInterface|null $security_rules_checked_at
+ * @property string|null $security_rules_checked_for The team's rules that check was of: see SecurityRules::version().
+ * @property int|null $security_rules_pull_request The pull request that sets them, once someone asked for one.
  * @property CarbonInterface|null $deleted_at
  */
 class Repository extends Model
@@ -88,6 +92,9 @@ class Repository extends Model
             'security_update_agent' => 'boolean',
             'security_update_pull_request' => 'integer',
             'security_update_at' => 'datetime',
+            'security_rule_violations' => 'array',
+            'security_rules_checked_at' => 'datetime',
+            'security_rules_pull_request' => 'integer',
         ];
     }
 

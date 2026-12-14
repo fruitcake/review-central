@@ -1,0 +1,600 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services;
+
+use App\Exceptions\ActionRefused;
+use App\Exceptions\CheckoutFailed;
+use App\Models\Repository;
+use App\Models\Tenant;
+use App\Runners\Container\Checkout;
+use App\SourceControl\OpensPullRequests;
+use App\SourceControl\SourceControl;
+use Illuminate\Support\Facades\File;
+use stdClass;
+
+/**
+ * What every repository of a team has to set in its own configuration, as the
+ * team's admins chose: Composer's policies in composer.json (`config.policy`),
+ * such as a cooldown before a new version is installed, and the malware and
+ * advisory blocking it has on unless a repository turns it off.
+ *
+ * Checked every night on each repository's main branch, from composer.json as
+ * the host shows it: nothing is run. What a repository does not set is listed on
+ * its page, and someone can have a pull request opened that sets it.
+ */
+class SecurityRules
+{
+    /** Composer's cooldown: a version is installed once it is this many days out. */
+    public const COOLDOWN = 'cooldown';
+
+    /** Composer keeps versions flagged as malware out. */
+    public const MALWARE = 'malware';
+
+    /** Composer keeps versions with a security advisory out. */
+    public const ADVISORIES = 'advisories';
+
+    /** Not set at all. */
+    public const MISSING = 'missing';
+
+    /** Set, but shorter than the rule. */
+    public const SHORT = 'short';
+
+    /** Turned off. */
+    public const OFF = 'off';
+
+    /** Set to something Composer would not read. */
+    public const UNREADABLE = 'unreadable';
+
+    protected const SECONDS = ['second' => 1, 'minute' => 60, 'hour' => 3600, 'day' => 86400, 'week' => 604800];
+
+    public function __construct(protected Checkout $checkout) {}
+
+    /**
+     * The team's rules, with what is not chosen left off.
+     *
+     * @return array{cooldown_days: int|null, malware: bool, advisories: bool}
+     */
+    public static function of(Tenant $tenant): array
+    {
+        $rules = $tenant->security_rules ?? [];
+        $days = $rules['cooldown_days'] ?? null;
+
+        return [
+            'cooldown_days' => is_numeric($days) && (int) $days > 0 ? (int) $days : null,
+            'malware' => (bool) ($rules['malware'] ?? false),
+            'advisories' => (bool) ($rules['advisories'] ?? false),
+        ];
+    }
+
+    /**
+     * Whether the team has any rule at all.
+     */
+    public static function any(Tenant $tenant): bool
+    {
+        $rules = self::of($tenant);
+
+        return $rules['cooldown_days'] !== null || $rules['malware'] || $rules['advisories'];
+    }
+
+    /**
+     * What the rules are now, as kept beside a check's result: a result of other
+     * rules says nothing of these.
+     */
+    public static function version(Tenant $tenant): string
+    {
+        return md5((string) json_encode(self::of($tenant)));
+    }
+
+    /**
+     * Whether what was last found was found for the team's rules as they are now.
+     */
+    public static function current(Repository $repository): bool
+    {
+        return $repository->security_rules_checked_at !== null
+            && $repository->security_rules_checked_for === self::version($repository->tenant);
+    }
+
+    /**
+     * What a composer.json does not set of the rules, each with how it falls short.
+     *
+     * @param  array{cooldown_days: int|null, malware: bool, advisories: bool}  $rules
+     * @param  array<mixed>  $composer  composer.json, decoded
+     * @return list<array{rule: string, state: string, period?: string}>
+     */
+    public static function violations(array $rules, array $composer): array
+    {
+        $config = is_array($composer['config'] ?? null) ? $composer['config'] : [];
+        // `"policy": false` turns every policy off.
+        $policy = $config['policy'] ?? [];
+        $violations = [];
+
+        if ($rules['cooldown_days'] !== null) {
+            $cooldown = $policy === false ? false : ($policy['cooldown'] ?? null);
+            $period = is_array($cooldown) ? ($cooldown['period'] ?? null) : null;
+            $seconds = self::seconds($period);
+
+            $state = match (true) {
+                $cooldown === false || (is_array($cooldown) && ($cooldown['block'] ?? true) === false) => self::OFF,
+                $seconds === false => self::UNREADABLE,
+                $seconds === null => self::MISSING,
+                $seconds < $rules['cooldown_days'] * self::SECONDS['day'] => self::SHORT,
+                default => null,
+            };
+
+            if ($state !== null) {
+                $violations[] = ['rule' => self::COOLDOWN, 'state' => $state] + (is_scalar($period) && $period !== '' ? ['period' => (string) $period] : []);
+            }
+        }
+
+        foreach ([self::MALWARE, self::ADVISORIES] as $rule) {
+            if (! $rules[$rule]) {
+                continue;
+            }
+
+            $section = $policy === false ? false : ($policy[$rule] ?? null);
+            // The old setting counts where the policy does not say.
+            $legacy = $rule === self::ADVISORIES && $section === null && ($config['audit']['block-insecure'] ?? true) === false;
+
+            if ($section === false || (is_array($section) && ($section['block'] ?? true) === false) || $legacy) {
+                $violations[] = ['rule' => $rule, 'state' => self::OFF];
+            }
+        }
+
+        return $violations;
+    }
+
+    /**
+     * A cooldown period in seconds, read as Composer 2.11 reads it: a number of
+     * seconds, also as a string of digits, or a number and a lowercase unit.
+     *
+     * @return int|false|null null for none, false for one Composer refuses
+     */
+    public static function seconds(mixed $period): int|false|null
+    {
+        if ($period === null || $period === '' || $period === 0 || $period === '0') {
+            return null;
+        }
+
+        if (is_int($period)) {
+            return $period >= 0 ? $period : false;
+        }
+
+        if (! is_string($period)) {
+            return false;
+        }
+
+        if (preg_match('/^\d+$/D', $period) === 1) {
+            return (int) $period;
+        }
+
+        if (preg_match('/^(\d+)\s*(second|minute|hour|day|week)s?$/D', $period, $match) !== 1) {
+            return false;
+        }
+
+        return (int) $match[1] * self::SECONDS[$match[2]];
+    }
+
+    /**
+     * What a violation says, for the repository's page.
+     *
+     * @param  array{rule: string, state: string, period?: string}  $violation
+     */
+    public static function describe(array $violation, Tenant $tenant): string
+    {
+        $days = self::of($tenant)['cooldown_days'] ?? 0;
+
+        return match ([$violation['rule'], $violation['state']]) {
+            [self::COOLDOWN, self::MISSING] => $days === 1
+                ? __('Composer\'s cooldown is not set: a new version can be installed the day it is out, where the team asks for 1 day.')
+                : __('Composer\'s cooldown is not set: a new version can be installed the day it is out, where the team asks for :count days.', ['count' => $days]),
+            [self::COOLDOWN, self::SHORT] => $days === 1
+                ? __('Composer\'s cooldown is :period, where the team asks for at least 1 day.', ['period' => $violation['period'] ?? ''])
+                : __('Composer\'s cooldown is :period, where the team asks for at least :count days.', ['period' => $violation['period'] ?? '', 'count' => $days]),
+            [self::COOLDOWN, self::UNREADABLE] => __('Composer\'s cooldown is set to :period, which Composer does not read as a period.', ['period' => $violation['period'] ?? '']),
+            [self::COOLDOWN, self::OFF] => __('Composer\'s cooldown is turned off.'),
+            [self::MALWARE, self::OFF] => __('Composer\'s blocking of versions flagged as malware is turned off.'),
+            [self::ADVISORIES, self::OFF] => __('Composer\'s blocking of versions with a security advisory is turned off.'),
+            ['composer', self::UNREADABLE] => __('composer.json on the main branch is not a JSON object.'),
+            default => __('A security rule is not met.'),
+        };
+    }
+
+    /**
+     * Reads composer.json on the repository's main branch and keeps what it does
+     * not set of the team's rules, with the rules it was checked against. A
+     * repository without composer.json has nothing to set; one of a team without
+     * rules has nothing kept.
+     *
+     * @return list<array{rule: string, state: string, period?: string}>|null null when the host would not show the file: what was found before stays
+     */
+    public function check(Repository $repository): ?array
+    {
+        $tenant = $repository->tenant;
+
+        if (! self::any($tenant)) {
+            $repository->forceFill(['security_rule_violations' => null, 'security_rules_checked_at' => null, 'security_rules_checked_for' => null])->save();
+
+            return [];
+        }
+
+        // The rules as they are before the host is asked: a change while it answers is checked again after.
+        $rules = self::of($tenant);
+        $version = self::version($tenant);
+        $json = $repository->sourceControl()->fileOnMainBranch('composer.json');
+
+        if ($json === null) {
+            return null;
+        }
+
+        $violations = $json === false ? [] : self::evaluate($rules, $json);
+
+        $repository->forceFill([
+            'security_rule_violations' => $violations === [] ? null : $violations,
+            'security_rules_checked_at' => now(),
+            'security_rules_checked_for' => $version,
+        ])->save();
+
+        return $violations;
+    }
+
+    /**
+     * What composer.json does not set of the rules; one that is not a JSON
+     * object, as Composer requires, sets none of them.
+     *
+     * @param  array{cooldown_days: int|null, malware: bool, advisories: bool}  $rules
+     * @return list<array{rule: string, state: string, period?: string}>
+     */
+    protected static function evaluate(array $rules, string $json): array
+    {
+        $composer = json_decode($json, true);
+
+        return json_decode($json) instanceof stdClass && is_array($composer)
+            ? self::violations($rules, $composer)
+            : [['rule' => 'composer', 'state' => self::UNREADABLE]];
+    }
+
+    /**
+     * composer.json as it is with the rules set, its own indentation and the rest
+     * of it kept; null where it is not a JSON object, or where writing it again
+     * would change anything else in it, such as a number too large for PHP.
+     *
+     * A policy the team does not ask for stays as it was: one that `"policy":
+     * false` turned off is turned off by name. A cooldown that is long enough
+     * keeps its period, and advisory blocking that the old `audit` setting turned
+     * off is turned on there, so the exceptions listed beside it still count.
+     *
+     * @param  array{cooldown_days: int|null, malware: bool, advisories: bool}  $rules
+     */
+    public static function fix(array $rules, string $json): ?string
+    {
+        $composer = json_decode($json);
+        $assoc = json_decode($json, true);
+
+        if (! $composer instanceof stdClass || ! is_array($assoc)) {
+            return null;
+        }
+
+        $violations = collect(self::violations($rules, $assoc))->keyBy('rule');
+        $config = $composer->config ?? null;
+        $config = $config instanceof stdClass ? $config : new stdClass;
+        $policy = $config->policy ?? null;
+
+        if ($policy === false) {
+            // Each policy that was off stays off, but for those the team asks for.
+            $policy = new stdClass;
+
+            foreach (['advisories', 'malware', 'abandoned', 'cooldown'] as $name) {
+                if (! in_array($name, [self::COOLDOWN, self::MALWARE, self::ADVISORIES], true) || ! $violations->has($name)) {
+                    $policy->{$name} = false;
+                }
+            }
+
+            $policy->{'ignore-unreachable'} = true;
+        }
+
+        $policy = $policy instanceof stdClass ? $policy : new stdClass;
+
+        if ($violations->has(self::COOLDOWN)) {
+            $cooldown = $policy->cooldown ?? null;
+            $cooldown = $cooldown instanceof stdClass ? $cooldown : new stdClass;
+            $seconds = self::seconds($cooldown->period ?? null);
+            unset($cooldown->block);
+
+            if (! is_int($seconds) || $seconds < $rules['cooldown_days'] * self::SECONDS['day']) {
+                $cooldown->period = $rules['cooldown_days'] === 1 ? '1 day' : $rules['cooldown_days'].' days';
+            }
+
+            $policy->cooldown = $cooldown;
+        }
+
+        foreach ([self::MALWARE, self::ADVISORIES] as $rule) {
+            if (! $violations->has($rule)) {
+                continue;
+            }
+
+            $section = $policy->{$rule} ?? null;
+
+            if ($section instanceof stdClass) {
+                // Composer blocks by default.
+                unset($section->block);
+            } else {
+                unset($policy->{$rule});
+            }
+
+            // The old setting, read where the policy says nothing.
+            $audit = $config->audit ?? null;
+
+            if ($rule === self::ADVISORIES && $audit instanceof stdClass && ($audit->{'block-insecure'} ?? true) === false) {
+                unset($audit->{'block-insecure'});
+            }
+        }
+
+        $config->policy = $policy;
+        $composer->config = $config;
+        $fixed = self::encode($composer, $json);
+
+        return self::onlyPolicies($json, $fixed) ? $fixed : null;
+    }
+
+    /**
+     * Whether the two composer.json differ in nothing but the policies, read
+     * with every number as it is written.
+     */
+    protected static function onlyPolicies(string $before, string $after): bool
+    {
+        $strip = function (string $json): mixed {
+            $decoded = json_decode($json, true, 512, JSON_BIGINT_AS_STRING);
+
+            if (is_array($decoded) && is_array($decoded['config'] ?? null)) {
+                unset($decoded['config']['policy'], $decoded['config']['audit']['block-insecure']);
+
+                // What only held those, such as the config the policies were added to.
+                if (($decoded['config']['audit'] ?? null) === []) {
+                    unset($decoded['config']['audit']);
+                }
+
+                if ($decoded['config'] === []) {
+                    unset($decoded['config']);
+                }
+            }
+
+            return $decoded;
+        };
+
+        return $strip($before) === $strip($after);
+    }
+
+    /**
+     * Encodes composer.json as Composer writes it, at the indentation the file had.
+     */
+    protected static function encode(stdClass $composer, string $original): string
+    {
+        $encoded = json_encode($composer, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION);
+        $indent = preg_match('/^\{\s*\n([ \t]+)"/', $original, $match) === 1 ? $match[1] : '    ';
+
+        if ($indent !== '    ') {
+            $encoded = preg_replace_callback('/^((?:    )+)/m', fn (array $spaces): string => str_repeat($indent, intdiv(strlen($spaces[1]), 4)), (string) $encoded);
+        }
+
+        return $encoded."\n";
+    }
+
+    /**
+     * The content-hash Composer keeps in composer.lock for a composer.json, as
+     * Composer 2.11 works it out (Locker::getContentHash()), or as older versions
+     * did, without the policies.
+     */
+    public static function contentHash(string $json, bool $policies = true): ?string
+    {
+        $content = json_decode($json, true);
+
+        if (! is_array($content)) {
+            return null;
+        }
+
+        $relevant = array_intersect_key($content, array_flip([
+            'name', 'version', 'require', 'require-dev', 'conflict', 'replace', 'provide',
+            'minimum-stability', 'prefer-stable', 'repositories', 'extra',
+        ]));
+
+        if (isset($content['config']['platform'])) {
+            $relevant['config']['platform'] = $content['config']['platform'];
+        }
+
+        if ($policies && isset($content['config']['policy'])) {
+            $relevant['config']['policy'] = $content['config']['policy'];
+        }
+
+        ksort($relevant);
+
+        return md5((string) json_encode($relevant, 0));
+    }
+
+    /**
+     * composer.lock with the hash of the new composer.json, where it had the hash
+     * of the old one; null where it did not, as it was out of date before.
+     */
+    public static function rehash(string $lock, string $before, string $after): ?string
+    {
+        // The lock file's own hash, not one a package keeps in its extra.
+        $current = json_decode($lock, true)['content-hash'] ?? null;
+
+        if (! is_string($current) || ! in_array($current, [self::contentHash($before), self::contentHash($before, false)], true)) {
+            return null;
+        }
+
+        $at = self::rootMember($lock, 'content-hash');
+
+        // Replaced where it is written, so the rest of the file stays as it is.
+        if ($at === null || substr($lock, $at, 34) !== '"'.$current.'"') {
+            return null;
+        }
+
+        return substr_replace($lock, '"'.self::contentHash($after).'"', $at, 34);
+    }
+
+    /**
+     * Where the value of a member of the JSON document's root object starts, not
+     * of a member of the same name deeper in it; null where the root has none.
+     */
+    protected static function rootMember(string $json, string $name): ?int
+    {
+        $depth = 0;
+        $length = strlen($json);
+
+        for ($i = 0; $i < $length; $i++) {
+            $char = $json[$i];
+
+            if ($char === '{' || $char === '[') {
+                $depth++;
+            } elseif ($char === '}' || $char === ']') {
+                $depth--;
+            } elseif ($char === '"') {
+                // The whole string, with what it escapes.
+                preg_match('/"(?:[^"\\\\]|\\\\.)*"/As', $json, $string, 0, $i);
+                $end = $i + strlen($string[0] ?? '"');
+
+                // A key of the root object: what follows it is a colon.
+                if ($depth === 1 && json_decode($string[0] ?? '') === $name && preg_match('/\s*:\s*/A', $json, $colon, 0, $end) === 1) {
+                    return $end + strlen($colon[0]);
+                }
+
+                $i = $end - 1;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Opens a pull request that sets the rules in composer.json on the main branch,
+     * or brings the one opened before up to date.
+     *
+     * @return array{id: int, url: string}
+     *
+     * @throws ActionRefused when there is nothing to set, or no pull request can be opened
+     */
+    public function openPullRequest(Repository $repository): array
+    {
+        $host = $repository->sourceControl();
+
+        if (! $host instanceof OpensPullRequests || ! $host->publishes()) {
+            throw new ActionRefused(__('This connection opens no pull request: it only reads, or its host has none.'));
+        }
+
+        /** @var SourceControl&OpensPullRequests $host */
+        $main = $host->getRepository()['mainbranch']['name'] ?? null;
+
+        if (! is_string($main) || $main === '') {
+            throw new ActionRefused(__('The repository\'s main branch could not be read from its host.'));
+        }
+
+        $branch = (string) config('review.security_rules.branch');
+
+        // The branch is pushed over: never the main branch itself.
+        if ($branch === $main) {
+            throw new ActionRefused(__('The branch for the security rules (:branch) is the repository\'s main branch. Set REVIEW_SECURITY_RULES_BRANCH to a branch of its own.', ['branch' => $branch]));
+        }
+
+        $rules = self::of($repository->tenant);
+        $directory = rtrim((string) config('review.container.work_directory'), '/')."/{$repository->getKey()}-security-rules";
+        $title = 'Set the team\'s Composer security policies';
+        $lock = null;
+
+        try {
+            File::deleteDirectory($directory);
+            File::ensureDirectoryExists($directory, 0700);
+            $clone = "{$directory}/clone";
+            $this->checkout->clone($repository, $main, null, $clone);
+
+            $path = "{$clone}/composer.json";
+            $before = is_file($path) && ! is_link($path) ? (string) file_get_contents($path) : null;
+
+            if ($before === null || ! json_decode($before) instanceof stdClass) {
+                throw new ActionRefused(__('The main branch has no composer.json that can be read.'));
+            }
+
+            if (self::evaluate($rules, $before) === []) {
+                $repository->forceFill(['security_rule_violations' => null, 'security_rules_checked_at' => now(), 'security_rules_checked_for' => self::version($repository->tenant)])->save();
+
+                throw new ActionRefused(__('composer.json on the main branch already sets every rule of the team.'));
+            }
+
+            $after = self::fix($rules, $before);
+
+            if ($after === null) {
+                throw new ActionRefused(__('composer.json cannot be written again without changing more than its policies, for instance a number too large to keep exactly. Set the rules in it by hand.'));
+            }
+
+            File::put($path, $after);
+
+            // Composer 2.11 counts the policies in the lock file's hash.
+            $lockPath = "{$clone}/composer.lock";
+            $lock = is_file($lockPath) && ! is_link($lockPath) ? self::rehash((string) file_get_contents($lockPath), $before, $after) : null;
+
+            if ($lock !== null) {
+                File::put($lockPath, $lock);
+            }
+
+            // The lock file only where it got the new hash: one the repository does not have is not named.
+            $this->checkout->pushTracked($repository, $clone, $branch, $lock === null ? ['composer.json'] : ['composer.json', 'composer.lock'], $title);
+        } catch (CheckoutFailed $exception) {
+            // What git said is kept in the log; the panel says what to do about it.
+            report($exception);
+
+            throw new ActionRefused(__('The branch :branch could not be pushed. The connection\'s token needs write access to the repository\'s contents.', ['branch' => $branch]), previous: $exception);
+        } finally {
+            File::deleteDirectory($directory);
+        }
+
+        $description = $this->description($rules, $lock !== null);
+        $open = $host->findOpenPullRequestFromBranch($branch);
+
+        if ($open !== null) {
+            $id = (int) $open['id'];
+            $answer = $host->updatePullRequestDescription((string) $id, $title, $description);
+
+            if (! $answer->successful()) {
+                throw new ActionRefused(__('The branch was pushed, but the host refused the new title and description of pull request #:number (:answer).', ['number' => $id, 'answer' => $answer->describe()]));
+            }
+
+            $opened = ['id' => $id, 'url' => $host->pullRequestUrl($id)];
+        } else {
+            $opened = $host->openPullRequest($branch, $main, $title, $description, false);
+        }
+
+        $repository->forceFill(['security_rules_pull_request' => $opened['id']])->save();
+
+        return $opened;
+    }
+
+    /**
+     * What the pull request says: the rules it sets, and what they do.
+     *
+     * @param  array{cooldown_days: int|null, malware: bool, advisories: bool}  $rules
+     */
+    protected function description(array $rules, bool $rehashed): string
+    {
+        $lines = ['This sets the team\'s security rules in `composer.json`, under `config.policy`:', ''];
+
+        if ($rules['cooldown_days'] !== null) {
+            $lines[] = '- **Cooldown** of at least '.($rules['cooldown_days'] === 1 ? '1 day' : $rules['cooldown_days'].' days').': `composer update` and `composer require` take a new version only once it is out that long, so a release that is pulled again within that time, as a hijacked one often is, never gets in. It needs Composer 2.11 or later; an older Composer leaves it unread.';
+        }
+
+        if ($rules['malware']) {
+            $lines[] = '- **Malware blocking** on: Composer keeps versions flagged as malware out, and fails an install of one.';
+        }
+
+        if ($rules['advisories']) {
+            $lines[] = '- **Advisory blocking** on: Composer keeps versions with a security advisory out of an update. Exceptions listed under `audit` still count.';
+        }
+
+        $lock = $rehashed
+            ? '`composer.lock` gets the new content-hash, as Composer 2.11 counts these settings in it; no package changes.'
+            : '`composer.lock` is left as it is.';
+
+        return implode("\n", [...$lines, '', 'Policies the team does not ask for stay as they were, and nothing else in `composer.json` changes. '.$lock, '', '---', 'Opened by Review Central for the team\'s security rules.']);
+    }
+}

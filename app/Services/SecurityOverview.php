@@ -77,7 +77,7 @@ class SecurityOverview
             ->orderBy('workspace')
             ->orderBy('slug')
             ->get()
-            ->filter(fn (Repository $repository): bool => DependencyAudit::mode($repository) !== null || $repository->security_update_status !== null)
+            ->filter(fn (Repository $repository): bool => DependencyAudit::mode($repository) !== null || $repository->security_update_status !== null || $repository->security_rule_violations !== null)
             ->map(fn (Repository $repository): array => $this->describe($repository))
             ->values()
             ->all();
@@ -147,6 +147,11 @@ class SecurityOverview
             'production_commit' => $repository->production_commit,
             'advisories' => $this->advisories($repository),
             'update' => $this->update($repository),
+            // What composer.json does not set of the team's security rules, as last checked against the rules as they are.
+            'security_rules' => $repository->security_rule_violations === null || ! SecurityRules::current($repository) ? null : array_map(
+                fn (array $violation): string => SecurityRules::describe($violation, $repository->tenant),
+                $repository->security_rule_violations,
+            ),
         ], fn (mixed $value): bool => $value !== null);
     }
 

@@ -8,7 +8,9 @@ use App\Enums\ConnectionKind;
 use App\Jobs\AuditDependencies as AuditJob;
 use App\Models\Connection;
 use App\Models\Repository;
+use App\Models\Tenant;
 use App\Services\DependencyAudit;
+use App\Services\SecurityRules;
 use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\Builder;
 
@@ -21,7 +23,7 @@ class AuditDependencies extends Command
 {
     protected $signature = 'review:audit-dependencies';
 
-    protected $description = 'Check the composer.lock on each main branch against the security advisories, for the connections that have it done';
+    protected $description = 'Check the composer.lock on each main branch against the security advisories, for the connections that have it done, and composer.json against the team\'s security rules';
 
     public function handle(): int
     {
@@ -33,9 +35,14 @@ class AuditDependencies extends Command
         $queued = 0;
 
         // Also one whose connection turned it off while a pull request with the updates
-        // was open: the job closes that, and audits nothing.
+        // was open: the job closes that, and audits nothing. And every repository of a
+        // team with security rules, which the job checks composer.json of.
+        $teams = Tenant::query()->whereNotNull('security_rules')->get()->filter(SecurityRules::any(...))->modelKeys();
         $repositories = Repository::query()
-            ->where(fn (Builder $query) => $query->whereIn('connection_id', $connections)->orWhereNotNull('security_update_status'))
+            ->where(fn (Builder $query) => $query->whereIn('connection_id', $connections)
+                ->orWhereNotNull('security_update_status')
+                ->orWhereIn('tenant_id', $teams)
+                ->orWhereNotNull('security_rule_violations'))
             ->pluck('id');
 
         foreach ($repositories as $id) {

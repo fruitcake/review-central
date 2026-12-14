@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Filament\App\Resources\Repositories\Pages;
 
+use App\Exceptions\ActionRefused;
 use App\Filament\App\Pages\Overview;
 use App\Filament\App\Resources\OpenFindings\OpenFindingResource;
 use App\Filament\App\Resources\Repositories\RepositoryResource;
@@ -17,6 +18,7 @@ use App\Runners\Security\SecurityUpdate;
 use App\Services\DependencyAudit;
 use App\Services\RepositoryOverview;
 use App\Services\RepositorySetup;
+use App\Services\SecurityRules;
 use Filament\Actions\Action;
 use Filament\Actions\ActionGroup;
 use Filament\Actions\EditAction;
@@ -25,6 +27,7 @@ use Filament\Resources\Pages\ViewRecord;
 use Filament\Support\Icons\Heroicon;
 use Illuminate\Contracts\Support\Htmlable;
 use Livewire\Attributes\Url;
+use Throwable;
 
 /**
  * One repository at a glance: how its reviews went over a period, its open pull
@@ -110,6 +113,81 @@ class ViewRepository extends ViewRecord
     }
 
     /**
+     * The button on the security rules that opens a pull request setting them.
+     */
+    public function securityRulesAction(): Action
+    {
+        return Action::make('securityRules')
+            ->label(__('Create pull request'))
+            ->icon(Heroicon::OutlinedShieldCheck)
+            ->color('gray')
+            ->size('sm')
+            ->visible(fn (): bool => TenantRole::isAdmin() && $this->record->security_rule_violations !== null && SecurityRules::current($this->record))
+            ->requiresConfirmation()
+            ->modalHeading(__('Create a pull request that sets the security rules?'))
+            ->modalDescription(__('composer.json on the main branch is changed to set what this team\'s security rules ask for, under config.policy, and nothing else. The pull request is reviewed as any other.'))
+            ->modalSubmitActionLabel(__('Create pull request'))
+            ->action(function (SecurityRules $rules): void {
+                try {
+                    $opened = $rules->openPullRequest($this->record);
+                } catch (Throwable $exception) {
+                    if (! $exception instanceof ActionRefused) {
+                        report($exception);
+                    }
+
+                    Notification::make()->title(__('No pull request was opened'))->body($exception->getMessage())->danger()->send();
+
+                    return;
+                }
+
+                Notification::make()->title(__('Pull request #:number is open', ['number' => $opened['id']]))->success()->send();
+            });
+    }
+
+    /**
+     * The button that checks composer.json against the rules now.
+     */
+    public function checkSecurityRulesAction(): Action
+    {
+        return Action::make('checkSecurityRules')
+            ->label(__('Check now'))
+            ->icon(Heroicon::OutlinedArrowPath)
+            ->color('gray')
+            ->size('sm')
+            ->visible(fn (): bool => TenantRole::isAdmin())
+            ->action(function (SecurityRules $rules): void {
+                $found = rescue(fn (): ?array => $rules->check($this->record), null);
+
+                $found === null
+                    ? Notification::make()->title(__('composer.json could not be read'))->body(__('The host would not show composer.json on the main branch.'))->danger()->send()
+                    : Notification::make()->title($found === [] ? __('Every security rule is met') : __('Not every security rule is met'))->success()->send();
+            });
+    }
+
+    /**
+     * What composer.json does not set of the team's security rules, once checked.
+     *
+     * @return array{current: bool, violations: list<string>, url: string|null}|null
+     */
+    protected function securityRules(): ?array
+    {
+        $repository = $this->record;
+
+        if (! SecurityRules::any($repository->tenant)) {
+            return null;
+        }
+
+        $pullRequest = $repository->security_rules_pull_request;
+
+        return [
+            // Found for other rules than the team has now: checked again soon.
+            'current' => SecurityRules::current($repository),
+            'violations' => array_map(fn (array $violation): string => SecurityRules::describe($violation, $repository->tenant), $repository->security_rule_violations ?? []),
+            'url' => $pullRequest === null ? null : rescue(fn (): string => $repository->sourceControl()->pullRequestUrl($pullRequest), null, false),
+        ];
+    }
+
+    /**
      * A period typed into the address counts only when it is one of the three.
      */
     protected function period(): int
@@ -172,6 +250,7 @@ class ViewRepository extends ViewRecord
             'overview' => app(RepositoryOverview::class)->forRepository($this->record, $this->period()),
             'isAdmin' => TenantRole::isAdmin(),
             'dependencies' => $this->dependencies(),
+            'securityRules' => $this->securityRules(),
             'targets' => [
                 'reviews' => ReviewRunResource::getUrl('index', ['filters' => ['repository_id' => ['value' => $id]]]),
                 'pullRequests' => RepositoryResource::pullRequestsUrl($this->record),
