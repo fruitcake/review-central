@@ -46,7 +46,34 @@ class RunConclusion
             ->where('build_number', $build)
             ->first();
 
-        [$state, $description] = match (true) {
+        [$state, $description] = $this->state($run);
+
+        $this->show($repository, $commit, $build, $state, $description);
+    }
+
+    /**
+     * Shows a run's result again on its commit, as when the team settled its
+     * findings after it ended. Only for a run this server started, which showed it.
+     */
+    public function showAgain(ReviewRun $run): void
+    {
+        if ($run->build_number === null) {
+            return;
+        }
+
+        [$state, $description] = $this->state($run);
+
+        $this->show($run->repository, $run->commit, $run->build_number, $state, $description);
+    }
+
+    /**
+     * How a run ended, as its commit's build status says it.
+     *
+     * @return array{0: BuildState, 1: string}
+     */
+    protected function state(?ReviewRun $run): array
+    {
+        return match (true) {
             $run?->status === ReviewRun::STATUS_FINISHED && $run->result === 'FAILED' => [BuildState::Failed, $run->openFindings().' finding(s) to look at'],
             $run?->status === ReviewRun::STATUS_FINISHED && $run->needsManualReview() => [BuildState::Successful, 'No findings that block; not approved, a person has to check '.count($run->manual_review ?? []).' point(s)'],
             $run?->status === ReviewRun::STATUS_FINISHED => [BuildState::Successful, 'No findings that block'],
@@ -54,8 +81,6 @@ class RunConclusion
             $run?->status === ReviewRun::STATUS_SKIPPED => [BuildState::Stopped, rtrim((string) $run->summary, '.') ?: 'Not reviewed'],
             default => [BuildState::Stopped, 'The review did not finish'],
         };
-
-        $this->show($repository, $commit, $build, $state, $description);
     }
 
     /**

@@ -9,9 +9,10 @@ use App\Services\ReviewHandover;
 use App\Services\ReviewLock;
 use App\Services\ReviewQuestions;
 use App\Services\SettledFindings;
-use Illuminate\Contracts\Queue\ShouldBeUnique;
+use Illuminate\Contracts\Queue\ShouldBeUniqueUntilProcessing;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
+use Illuminate\Support\Str;
 
 /**
  * Puts what the team settled on a review on its pull request: a dismissed finding
@@ -19,10 +20,11 @@ use Illuminate\Foundation\Queue\Queueable;
  * checks the findings someone called wrong against the code, as the next review
  * would, and says so in the thread where the code does not bear that out.
  *
- * One at a time per review, and never while a review of the branch is running:
- * that review read the findings before this, and would publish over it.
+ * One waiting at a time per review, and never while a review of the branch is
+ * running: that review read the findings before this, and would publish over it.
+ * A verdict given while one runs queues the next, which reads it.
  */
-class ApplySettledFindings implements ShouldBeUnique, ShouldQueue
+class ApplySettledFindings implements ShouldBeUniqueUntilProcessing, ShouldQueue
 {
     use Queueable;
 
@@ -37,7 +39,12 @@ class ApplySettledFindings implements ShouldBeUnique, ShouldQueue
     /** Several verdicts in a row on the review's page come to one job. */
     public int $uniqueFor = 600;
 
-    public function __construct(public int $runId) {}
+    public function __construct(public int $runId)
+    {
+        // The reviews' queue, whose workers wait long enough for a publish of many findings.
+        $this->onConnection(config('review.container.connection') ?: null)
+            ->onQueue(config('review.container.queue'));
+    }
 
     public function uniqueId(): string
     {
@@ -52,7 +59,8 @@ class ApplySettledFindings implements ShouldBeUnique, ShouldQueue
             return;
         }
 
-        $holder = "settled-{$run->getKey()}";
+        // Its own, so a second delivery of this job can never free the first's lock.
+        $holder = "settled-{$run->getKey()}-".Str::random(12);
 
         if (! ReviewLock::acquire($run->repository, $run->branch, $holder)) {
             $this->release(60);
@@ -63,8 +71,9 @@ class ApplySettledFindings implements ShouldBeUnique, ShouldQueue
         try {
             $applied = $settled->apply($run);
         } finally {
-            // A review turned away meanwhile starts now, as after any review.
-            ReviewHandover::release($run->repository, $run->branch, $run->commit, $holder);
+            // A review turned away meanwhile starts now, as after any review, also one
+            // of this same commit: nothing was reviewed here.
+            ReviewHandover::release($run->repository, $run->branch, '', $holder);
         }
 
         if ($applied['false_positive'] !== []) {

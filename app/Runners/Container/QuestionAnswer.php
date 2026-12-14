@@ -38,6 +38,9 @@ class QuestionAnswer
     /** The longest answer that is posted; the rest is cut with a note. */
     protected const LONGEST = 6000;
 
+    /** The most a recheck puts before the reviewer, whatever was dismissed at once: it goes in as one variable of the sandbox's environment. */
+    protected const RECHECK_LENGTH = 60000;
+
     public function __construct(
         protected Checkout $checkout,
         protected Sandbox $sandbox,
@@ -180,16 +183,16 @@ class QuestionAnswer
             $finding = $findings->get($id, []);
             $said = collect($threads[$id]['replies'] ?? [])
                 ->reject(fn (array $reply): bool => (bool) $reply['by_review'])
-                ->map(fn (array $reply): string => '- '.$reply['author'].': '.mb_substr(trim(str_replace(FindingSettlement::SETTLED_MARKER, '', (string) $reply['text'])), 0, 2000));
+                ->map(fn (array $reply): string => '- '.$reply['author'].': '.mb_substr(trim(str_replace(FindingSettlement::SETTLED_MARKER, '', (string) $reply['text'])), 0, 1000));
 
             $parts[] = "{$id}: ".($finding['title'] ?? '')
                 .(isset($finding['path']) ? ' — '.$finding['path'].(isset($finding['line']) ? ':'.$finding['line'] : '') : '')
-                .(filled($finding['details'] ?? null) ? "\n".mb_substr((string) $finding['details'], 0, 3000) : '')
+                .(filled($finding['details'] ?? null) ? "\n".mb_substr((string) $finding['details'], 0, 1500) : '')
                 ."\n\nWho called it wrong, and why:\n".($verdicts->get($id)?->map(fn (FindingVerdict $verdict): string => '- '.$verdict->explanation())->implode("\n") ?: '- (no reason given)')
                 .($said->isEmpty() ? '' : "\n\nWhat they said in its thread:\n".$said->implode("\n"));
         }
 
-        return "The team called these findings of the review wrong. Check each against the code.\n\n".implode("\n\n---\n\n", $parts);
+        return mb_substr("The team called these findings of the review wrong. Check each against the code.\n\n".implode("\n\n---\n\n", $parts), 0, self::RECHECK_LENGTH);
     }
 
     /**
@@ -214,26 +217,50 @@ class QuestionAnswer
      */
     protected function rechecked(ReviewQuestion $question, array $structured): string
     {
-        $threads = null;
-        $lines = [];
+        // One answer a finding asked about, the first it gave.
+        $answers = [];
 
         foreach ((array) ($structured['findings'] ?? []) as $checked) {
             $id = is_array($checked) ? (string) ($checked['id'] ?? '') : '';
 
-            if (! in_array($id, $question->recheck ?? [], true)) {
+            if (in_array($id, $question->recheck ?? [], true) && ! isset($answers[$id])) {
+                $answers[$id] = $checked;
+            }
+        }
+
+        // Pushed to since the review: the code it checked may be gone, and the next review says.
+        $moved = $this->moved($question);
+        $threads = null;
+        $lines = [];
+
+        foreach ($question->recheck ?? [] as $id) {
+            $checked = $answers[$id] ?? null;
+            $reply = mb_substr(trim((string) ($checked['reply'] ?? '')), 0, ReviewPublisher::MAX_DETAILS);
+
+            if ($checked === null) {
+                $lines[] = "{$id}: not answered.";
+
                 continue;
             }
 
-            $reply = trim((string) ($checked['reply'] ?? ''));
-
-            if (($checked['borne_out'] ?? true) === true || $reply === '') {
+            if (($checked['borne_out'] ?? null) !== false) {
                 $lines[] = "{$id}: the code bears the team out.";
 
                 continue;
             }
 
-            $reply = mb_substr($reply, 0, ReviewPublisher::MAX_DETAILS);
+            if ($reply === '') {
+                $lines[] = "{$id}: the code does not bear the team out, the reviewer said, without saying why.";
+
+                continue;
+            }
+
             $lines[] = "{$id}: {$reply}";
+
+            if ($moved) {
+                continue;
+            }
+
             $threads ??= $this->threads($question);
             $parent = $threads[$id]['comment_id'] ?? null;
 
@@ -242,7 +269,22 @@ class QuestionAnswer
             }
         }
 
-        return $lines === [] ? 'The reviewer checked nothing.' : implode("\n", $lines);
+        return implode("\n", $lines).($moved ? "\n\nNothing was said on the pull request: it was pushed to after the review, and the next review checks the code as it is." : '');
+    }
+
+    /**
+     * Whether the pull request moved on from the commit its review read; so it is
+     * taken where the host cannot say.
+     */
+    protected function moved(ReviewQuestion $question): bool
+    {
+        $commit = $question->run?->commit;
+
+        return rescue(function () use ($question, $commit): bool {
+            $head = (string) ($question->repository->sourceControl()->getPullRequest((string) $question->pull_request_id)['source']['commit']['hash'] ?? '');
+
+            return $commit === null || $head === '' || ! ReviewContext::isSameCommit($head, $commit);
+        }, true, false);
     }
 
     /**

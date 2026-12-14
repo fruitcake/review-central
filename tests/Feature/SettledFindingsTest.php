@@ -21,7 +21,12 @@ use function Pest\Livewire\livewire;
 beforeEach(function () {
     config(['review.docker.enabled' => true]);
     Queue::fake();
-    Http::fake(['*' => Http::response([])]);
+    // The pull request as the host has it: open, at the commit reviewed.
+    $this->pullRequest = ['id' => 570, 'state' => 'OPEN', 'source' => ['branch' => ['name' => 'feature/export'], 'commit' => ['hash' => str_repeat('a', 40)]]];
+    Http::fake([
+        'api.bitbucket.org/2.0/repositories/*/pullrequests/570' => fn () => Http::response($this->pullRequest),
+        '*' => Http::response([]),
+    ]);
 
     $this->repository = Repository::factory()->create(['slug' => 'shop']);
     Connection::factory()->anthropic('sk-ant-one')->create(['tenant_id' => $this->repository->tenant_id]);
@@ -40,7 +45,7 @@ beforeEach(function () {
     // What the review is published with, here: the publisher itself is tested on its own.
     $this->published = collect();
     $this->mock(ReviewPublisher::class)->shouldReceive('publish')->andReturnUsing(function (Repository $repository, ReviewRun $run, string $mode, bool $tasks, string $failOn): array {
-        $this->published->push(['findings' => array_column($run->findings, 'status', 'id'), 'result' => $run->result, 'mode' => $mode, 'fail_on' => $failOn]);
+        $this->published->push(['findings' => array_column($run->findings, 'status', 'id'), 'result' => $run->result, 'mode' => $mode, 'fail_on' => $failOn, 'notes' => func_get_arg(5)]);
 
         return ['published' => true];
     });
@@ -89,6 +94,8 @@ it('stops a dismissed finding holding the merge at once, as the next review woul
         'result' => 'FAILED',
         'mode' => 'both',
         'fail_on' => 'medium',
+        // The points for a person as the review recorded them, not as the description now says.
+        'notes' => ['manual_review' => []],
     ])->and($this->run->refresh()->result)->toBe('FAILED');
 
     expect(ReviewQuestion::query()->sole()->only(['review_run_id', 'recheck', 'comment_id']))->toBe(['review_run_id' => $this->run->id, 'recheck' => ['F1'], 'comment_id' => null]);
@@ -105,12 +112,14 @@ it('stops a dismissed finding holding the merge at once, as the next review woul
         ->and(ReviewQuestion::query()->count())->toBe(1);
 });
 
-it('settles nothing on a review that is no longer the newest, a trial, or one nobody dismissed anything of', function (string $case) {
+it('settles nothing on a review that is no longer the newest, a trial, of a removed repository or a closed pull request, or one nobody dismissed anything of', function (string $case) {
     verdict($this->run, $this->member, 'F1', $case === 'valid' ? FindingVerdictKind::Valid : FindingVerdictKind::Wrong);
 
     match ($case) {
         'newer' => makeRun($this->repository, [], ['commit' => str_repeat('b', 40), 'started_at' => now()->addMinute()]),
         'trial' => $this->run->forceFill(['custom' => true])->save(),
+        'removed' => $this->repository->delete(),
+        'merged' => $this->pullRequest['state'] = 'MERGED',
         default => null,
     };
 
@@ -119,7 +128,36 @@ it('settles nothing on a review that is no longer the newest, a trial, or one no
     expect($this->published)->toBeEmpty()
         ->and($this->run->refresh()->findings[0]['status'])->toBe('new')
         ->and(ReviewQuestion::query()->exists())->toBeFalse();
-})->with(['newer', 'trial', 'valid']);
+})->with(['newer', 'trial', 'removed', 'merged', 'valid']);
+
+it('holds the merge again with a finding whose dismissal is taken back or that someone judges valid after all', function (string $how) {
+    foreach (['F1', 'F2', 'F3'] as $finding) {
+        verdict($this->run, $this->member, $finding, FindingVerdictKind::NotAProblem);
+    }
+    applySettled($this->run);
+
+    expect($this->run->refresh()->result)->toBe('PASSED');
+
+    $how === 'taken back'
+        ? FindingVerdict::query()->where('finding_id', 'F1')->delete()
+        : verdict($this->run, $this->colleague, 'F1', FindingVerdictKind::Valid);
+
+    applySettled($this->run);
+
+    expect($this->published->last()['findings'])->toMatchArray(['F1' => 'new', 'F3' => 'acknowledged'])
+        ->and($this->run->refresh()->result)->toBe('FAILED')
+        ->and(collect($this->run->findings)->firstWhere('id', 'F1'))->not->toHaveKey('settled_from');
+})->with(['taken back', 'judged valid']);
+
+it('shows the settled result on the commit\'s build status, which branch protection may require', function () {
+    $this->run->forceFill(['build_number' => 9, 'findings' => [['id' => 'F1', 'severity' => 'HIGH', 'status' => 'new', 'title' => 'Unescaped CSV cell']]])->save();
+    verdict($this->run, $this->member, 'F1', FindingVerdictKind::Wrong);
+
+    applySettled($this->run);
+
+    Http::assertSent(fn ($request): bool => str_contains($request->url(), '/commit/'.str_repeat('a', 40).'/statuses/build')
+        && $request['state'] === 'SUCCESSFUL' && $request['description'] === 'No findings that block');
+});
 
 it('waits for a review of the branch that is running, which would publish over it', function () {
     verdict($this->run, $this->member, 'F1', FindingVerdictKind::Wrong);
@@ -137,13 +175,14 @@ it('waits for a review of the branch that is running, which would publish over i
         ->and(ReviewLock::heldBy($this->repository, 'feature/export'))->toBeNull();
 });
 
-it('settles what is dismissed on the review\'s page a minute later, so verdicts in a row come to one publish', function () {
+it('settles what is judged on the review\'s page a minute later, so verdicts in a row come to one publish', function () {
     $this->actingAs($this->member);
     Filament::setCurrentPanel(Filament::getPanel('app'));
     Filament::setTenant($this->repository->tenant);
     Filament::bootCurrentPanel();
 
-    livewire(ViewReviewRun::class, ['record' => $this->run->uuid])->call('judge', 'F3', 'valid');
+    // A finding this review does not have changes nothing.
+    livewire(ViewReviewRun::class, ['record' => $this->run->uuid])->call('judge', 'F9', 'valid');
 
     Queue::assertNotPushed(ApplySettledFindings::class);
 

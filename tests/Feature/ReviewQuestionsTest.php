@@ -887,6 +887,8 @@ it('has the reviewer check the findings the team called wrong, and says so only 
             ['id' => 611, 'parent' => ['id' => 610], 'content' => ['raw' => 'The delimiter is set by the client.'], 'user' => ['display_name' => 'Sam Sample']],
             ['id' => 612, 'parent' => ['id' => 611], 'content' => ['raw' => "It is not: see app/Export.php:3.\n\n[//]: # (ai-review-reply)"]],
         ]]),
+        // Still at the commit the review read, unless the test pushes.
+        'api.bitbucket.org/*/pullrequests/570' => fn () => Http::response(['id' => 570, 'state' => 'OPEN', 'source' => ['commit' => ['hash' => $this->head ?? str_repeat('a', 40)]]]),
         'api.bitbucket.org/*' => Http::response(['id' => 901]),
     ]);
     $user = User::factory()->create(['name' => 'Sam Sample']);
@@ -906,6 +908,8 @@ it('has the reviewer check the findings the team called wrong, and says so only 
 
     $steps = fakeReviewer(['type' => 'result', 'result' => '', 'total_cost_usd' => 0.2, 'modelUsage' => ['claude-opus-5-5' => []], 'structured_output' => ['findings' => [
         ['id' => 'F2', 'borne_out' => false, 'reply' => 'cell() only quotes, see app/CsvWriter.php:40.'],
+        // A second answer to the same finding is not posted again.
+        ['id' => 'F2', 'borne_out' => false, 'reply' => 'Twice.'],
         ['id' => 'F5', 'borne_out' => false, 'reply' => 'Still set here, app/Export.php:3.'],
         // One it was not asked about is no reply of its.
         ['id' => 'F9', 'borne_out' => false, 'reply' => 'Elsewhere.'],
@@ -930,6 +934,22 @@ it('has the reviewer check the findings the team called wrong, and says so only 
             'answer' => "F2: cell() only quotes, see app/CsvWriter.php:40.\nF5: Still set here, app/Export.php:3.",
             'comment_id' => null,
         ]);
+
+    // Pushed to since the review, and a finding left out: nothing is said on the pull request, and the page says what was not answered.
+    $this->head = str_repeat('b', 40);
+    $again = app(ReviewQuestions::class)->recheck($run, ['F2', 'F5']);
+    fakeReviewer(['type' => 'result', 'result' => '', 'structured_output' => ['findings' => [['id' => 'F2', 'borne_out' => false, 'reply' => 'cell() only quotes.']]]]);
+
+    app(QuestionAnswer::class)->give($again);
+
+    expect(Http::recorded(fn (Request $request): bool => $request->method() === 'POST'))->toHaveCount(1)
+        ->and($again->refresh()->answer)->toBe("F2: cell() only quotes.\nF5: not answered.\n\nNothing was said on the pull request: it was pushed to after the review, and the next review checks the code as it is.");
+
+    // A follow-up typed on the page follows up on a question someone asked, not on a recheck.
+    $user->tenants()->attach($this->repository->tenant);
+    $asked = app(ReviewQuestions::class)->askInPanel($run, $user, 'Where else does that happen?');
+
+    expect($asked->follows_id)->toBeNull();
 });
 
 it('has a recheck that ends without its structured answer fail, saying nothing on the pull request', function () {

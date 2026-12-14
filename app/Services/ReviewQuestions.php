@@ -305,6 +305,8 @@ class ReviewQuestions
                 ->where('repository_id', $repository->getKey())
                 ->where('pull_request_id', $run->pull_request_id)
                 ->whereNull('comment_id')
+                // A recheck is no question anyone asked, to follow up on.
+                ->whereNull('recheck')
                 ->where('status', ReviewQuestion::STATUS_ANSWERED)
                 ->latest('id')
                 ->value('id'),

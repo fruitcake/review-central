@@ -574,19 +574,20 @@ it('tells a GitHub repository from a Bitbucket one of the same name by the remot
         ->assertStructuredContentCount(0, 'rules');
 });
 
-it('puts a dismissal on the pull request without a new review, and nothing for a finding judged valid', function () {
+it('puts a verdict on the pull request without a new review, and promises an unblocked merge only for a dismissal', function () {
     $settle = fn (array $findings) => AgentServer::actingAs($this->member)
         ->tool(SettleFindingsTool::class, ['repository' => 'acme/shop', 'pull_request_id' => 570, 'review_id' => $this->run->uuid, 'findings' => $findings]);
 
+    // Judged valid: queued as well, as it opens a finding settled before, and promises nothing.
     $settle([['finding_id' => 'F2', 'verdict' => 'valid']])
         ->assertOk()
         ->assertStructuredContentMissingPath('merge');
 
-    Queue::assertNotPushed(ApplySettledFindings::class);
+    Queue::assertPushed(ApplySettledFindings::class, 1);
 
     $settle([['finding_id' => 'F2', 'verdict' => 'wrong', 'reason' => 'handled_elsewhere']])
         ->assertOk()
-        ->assertSee('stop holding the merge on the pull request shortly, without a new review');
+        ->assertSee('nobody in the team judged valid stops holding the merge on the pull request shortly, without a new review');
 
     Queue::assertPushed(ApplySettledFindings::class, fn (ApplySettledFindings $job): bool => $job->runId === $this->run->id);
 });
