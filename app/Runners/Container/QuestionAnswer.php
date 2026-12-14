@@ -38,8 +38,8 @@ class QuestionAnswer
     /** The longest answer that is posted; the rest is cut with a note. */
     protected const LONGEST = 6000;
 
-    /** Where a recheck's findings are put for the reviewer: too many for one variable of the sandbox's environment. */
-    protected const RECHECK_FILE = 'review-recheck.txt';
+    /** Where in the sandbox's home a recheck's findings are put, beside the review's session: too many for one variable of its environment. */
+    protected const RECHECK_FILE = '.review-recheck';
 
     public function __construct(
         protected Checkout $checkout,
@@ -84,17 +84,17 @@ class QuestionAnswer
             }
 
             // The mount point of the scripts, the worker's own whatever the branch has there.
-            foreach (["{$directory}/.review", "{$directory}/.review/skill", "{$directory}/review-answer.json", "{$directory}/".self::RECHECK_FILE] as $path) {
+            foreach (["{$directory}/.review", "{$directory}/.review/skill", "{$directory}/review-answer.json"] as $path) {
                 if (is_link($path)) {
                     unlink($path);
                 }
             }
 
-            File::delete(["{$directory}/review-answer.json", "{$directory}/".self::RECHECK_FILE]);
+            File::delete("{$directory}/review-answer.json");
 
-            // A recheck's findings, all of them, as a file in the checkout the step reads.
+            // A recheck's findings, all of them, in the sandbox's own home, as its session is.
             if ($question->recheck !== null) {
-                File::put("{$directory}/".self::RECHECK_FILE, $this->asked($question));
+                File::put("{$home}/".self::RECHECK_FILE, $this->asked($question));
             }
             File::ensureDirectoryExists("{$directory}/.review/skill");
 
@@ -110,7 +110,7 @@ class QuestionAnswer
                 $environment
                     + array_intersect_key($settings, ['CLAUDE_REVIEW_MODEL' => true, 'REVIEW_QUESTION_WEB_SEARCH' => true])
                     + ['CI' => 'true']
-                    + ($question->recheck === null ? ['REVIEW_QUESTION' => $this->asked($question)] : ['REVIEW_RECHECK' => 'true', 'REVIEW_QUESTION_FILE' => self::RECHECK_FILE]),
+                    + ($question->recheck === null ? ['REVIEW_QUESTION' => $this->asked($question)] : ['REVIEW_RECHECK' => 'true']),
                 trusted: false,
                 timeout: (int) config('review.container.question_timeout'),
                 home: $home,
