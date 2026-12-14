@@ -154,18 +154,24 @@ it('gives composer.lock the hash of the new composer.json where it had that of t
         ->and(SecurityRules::rehash($lock(str_repeat('0', 32)), $before, $after))->toBeNull();
 });
 
-it('rewrites the lock file\'s own hash, not one a package keeps', function () {
+it('rewrites the lock file\'s own hash, not one a package keeps', function (bool $same, bool $packagesFirst) {
     $before = '{"require": {"php": "^8.4"}}';
     $after = (string) SecurityRules::fix($this->rules, $before);
     $old = (string) SecurityRules::contentHash($before);
-    $package = str_repeat('a', 32);
-    $lock = "{\"packages\": [{\"name\": \"acme/log\", \"extra\": {\"content-hash\": \"{$package}\"}}], \"content-hash\": \"{$old}\"}";
+    $package = $same ? $old : str_repeat('a', 32);
+    $packages = "\"packages\": [{\"name\": \"acme/log\", \"extra\": {\"content-hash\": \"{$package}\", \"note\": \"a \\\"quoted\\\" } brace\"}}]";
+    $root = "\"content-hash\" : \"{$old}\"";
+    $lock = '{'.($packagesFirst ? "{$packages}, {$root}" : "{$root}, {$packages}").'}';
 
     $rehashed = json_decode((string) SecurityRules::rehash($lock, $before, $after), true);
 
     expect($rehashed['content-hash'])->toBe(SecurityRules::contentHash($after))
-        ->and($rehashed['packages'][0]['extra']['content-hash'])->toBe($package);
-});
+        ->and($rehashed['packages'][0]['extra'])->toBe(['content-hash' => $package, 'note' => 'a "quoted" } brace']);
+})->with([
+    'another hash, packages first' => [false, true],
+    'the same hash, packages first' => [true, true],
+    'the same hash, packages after' => [true, false],
+]);
 
 it('commits composer.json alone where the repository keeps no lock file', function () {
     $this->tenant->update(['security_rules' => $this->rules]);

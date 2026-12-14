@@ -425,14 +425,47 @@ class SecurityRules
             return null;
         }
 
-        // Replaced where it is written, and only where it is written once, so the rest of the file stays as it is.
-        $pattern = '/("content-hash"\s*:\s*")'.preg_quote($current, '/').'"/';
+        $at = self::rootMember($lock, 'content-hash');
 
-        if (preg_match_all($pattern, $lock) !== 1) {
+        // Replaced where it is written, so the rest of the file stays as it is.
+        if ($at === null || substr($lock, $at, 34) !== '"'.$current.'"') {
             return null;
         }
 
-        return (string) preg_replace($pattern, '${1}'.self::contentHash($after).'"', $lock, 1);
+        return substr_replace($lock, '"'.self::contentHash($after).'"', $at, 34);
+    }
+
+    /**
+     * Where the value of a member of the JSON document's root object starts, not
+     * of a member of the same name deeper in it; null where the root has none.
+     */
+    protected static function rootMember(string $json, string $name): ?int
+    {
+        $depth = 0;
+        $length = strlen($json);
+
+        for ($i = 0; $i < $length; $i++) {
+            $char = $json[$i];
+
+            if ($char === '{' || $char === '[') {
+                $depth++;
+            } elseif ($char === '}' || $char === ']') {
+                $depth--;
+            } elseif ($char === '"') {
+                // The whole string, with what it escapes.
+                preg_match('/"(?:[^"\\\\]|\\\\.)*"/As', $json, $string, 0, $i);
+                $end = $i + strlen($string[0] ?? '"');
+
+                // A key of the root object: what follows it is a colon.
+                if ($depth === 1 && json_decode($string[0] ?? '') === $name && preg_match('/\s*:\s*/A', $json, $colon, 0, $end) === 1) {
+                    return $end + strlen($colon[0]);
+                }
+
+                $i = $end - 1;
+            }
+        }
+
+        return null;
     }
 
     /**
