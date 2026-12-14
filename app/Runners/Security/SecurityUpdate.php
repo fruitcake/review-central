@@ -77,7 +77,7 @@ class SecurityUpdate
     /** The most of what Composer said that is kept as the reason. */
     protected const NOTE_LENGTH = 1500;
 
-    /** The most of Claude's summary that goes into the pull request. */
+    /** The most of Claude's summary that goes into the pull request, or onto the repository's page where it made none. */
     protected const SUMMARY_LENGTH = 10_000;
 
     /**
@@ -648,7 +648,7 @@ class SecurityUpdate
         $toCheck = array_values(array_filter((array) ($output['to_check'] ?? []), fn (mixed $item): bool => is_string($item) && trim($item) !== ''));
 
         if ($ended === 'gave_up') {
-            return "Claude made no update{$spent}: ".mb_substr($secrets->filter($summary === '' ? 'it ended without saying why.' : $summary), 0, self::NOTE_LENGTH);
+            return "Claude made no update{$spent}: ".mb_substr($secrets->filter($summary === '' ? 'it ended without saying why.' : $summary), 0, self::SUMMARY_LENGTH);
         }
 
         $patch = $ended === 'resolved' && $result->successful() ? $this->plain("{$work}/security-update.patch", 5_000_000) : null;
