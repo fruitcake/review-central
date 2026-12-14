@@ -21,9 +21,8 @@ use Throwable;
  * review that is still the pull request's newest is settled here: a newer one
  * read the replies itself.
  *
- * A finding settled here keeps the status it had (`settled_from`): when the
- * dismissal is taken back, or someone judges it valid after all, it is open again
- * and holds the merge as before.
+ * A finding settled here stays settled, as one the next review settled does: a
+ * dismissal taken back afterwards does not open it again.
  */
 class SettledFindings
 {
@@ -31,15 +30,15 @@ class SettledFindings
 
     /**
      * Settles the review's open findings that someone dismissed and nobody judged
-     * valid, opens again those settled here that no longer are, and publishes the
-     * review again: the threads, the tasks, the description, the approval and the
-     * commit's build status follow.
+     * valid, and publishes the review again: the threads, the tasks, the
+     * description and the approval follow, and the commit's build status once
+     * nothing holds the merge any more.
      *
-     * @return array{acknowledged: list<string>, false_positive: list<string>, reopened: list<string>, published?: array<string, mixed>}
+     * @return array{acknowledged: list<string>, false_positive: list<string>, published?: array<string, mixed>}
      */
     public function apply(ReviewRun $run): array
     {
-        $settled = ['acknowledged' => [], 'false_positive' => [], 'reopened' => []];
+        $settled = ['acknowledged' => [], 'false_positive' => []];
 
         if (! $this->settles($run)) {
             return $settled;
@@ -53,16 +52,6 @@ class SettledFindings
             /** @var Collection<int, FindingVerdictKind> $kinds */
             $kinds = ($verdicts[$id] ?? collect())->pluck('verdict');
             $dismissed = $kinds->isNotEmpty() && ! $kinds->contains(FindingVerdictKind::Valid);
-            $from = $finding['settled_from'] ?? null;
-
-            // Settled here, and no longer dismissed by the team: as the review left it.
-            if (is_string($from) && ! $dismissed) {
-                $findings[$index]['status'] = $from;
-                unset($findings[$index]['settled_from']);
-                $settled['reopened'][] = $id;
-
-                continue;
-            }
 
             if (! $dismissed || ! in_array(strtolower((string) ($finding['status'] ?? 'new')), ReviewPublisher::OPEN, true)) {
                 continue;
@@ -70,7 +59,6 @@ class SettledFindings
 
             // Wrong outweighs left on purpose: it is what the team counts the review by.
             $status = $kinds->contains(FindingVerdictKind::Wrong) ? 'false_positive' : 'acknowledged';
-            $findings[$index]['settled_from'] = strtolower((string) ($finding['status'] ?? 'new'));
             $findings[$index]['status'] = $status;
             // What the review said to an earlier word in the thread is no answer to this one.
             unset($findings[$index]['reply']);
@@ -78,11 +66,12 @@ class SettledFindings
         }
 
         // Nothing that moved, or a pull request that is closed: nothing is changed.
-        if (($settled['acknowledged'] === [] && $settled['false_positive'] === [] && $settled['reopened'] === []) || ! $this->isOpen($run)) {
-            return ['acknowledged' => [], 'false_positive' => [], 'reopened' => []];
+        if (($settled['acknowledged'] === [] && $settled['false_positive'] === []) || ! $this->isOpen($run)) {
+            return ['acknowledged' => [], 'false_positive' => []];
         }
 
         $failOn = $run->fail_on ?? ReviewPublisher::DEFAULT_FAIL_ON;
+        $wasFailing = strtoupper((string) $run->result) === 'FAILED';
         $run->findings = $findings;
         $run->result = collect($findings)->contains(fn (array $finding): bool => ReviewPublisher::blocks($finding, $failOn)) ? 'FAILED' : 'PASSED';
         $run->save();
@@ -91,10 +80,32 @@ class SettledFindings
             // The points for a person as the review recorded them: the description
             // is anyone's to edit, and is no say in whether the review approves.
             $settled['published'] = $this->publisher->publish($run->repository, $run, 'both', true, $failOn, ['manual_review' => $run->manual_review ?? []]);
-            $this->conclusion->showAgain($run);
+
+            // Only once nothing holds the merge, and only where no other pull
+            // request's review of this commit failed: the commit has one status.
+            if ($wasFailing && $run->result === 'PASSED' && ! $this->failsElsewhere($run)) {
+                $this->conclusion->showAgain($run);
+            }
         }
 
         return $settled;
+    }
+
+    /**
+     * Whether another pull request's newest review of this same commit failed,
+     * whose status a settled one here would turn green.
+     */
+    protected function failsElsewhere(ReviewRun $run): bool
+    {
+        return ReviewRun::query()
+            ->where('repository_id', $run->repository_id)
+            ->where('commit', $run->commit)
+            ->where('pull_request_id', '!=', $run->pull_request_id)
+            ->whereIn('status', PullRequestFeedback::REPORTED)
+            ->where('custom', false)
+            ->get()
+            ->groupBy('pull_request_id')
+            ->contains(fn ($runs): bool => strtoupper((string) $runs->sortByDesc('started_at')->first()?->result) === 'FAILED');
     }
 
     /**

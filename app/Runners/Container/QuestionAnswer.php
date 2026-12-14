@@ -38,8 +38,8 @@ class QuestionAnswer
     /** The longest answer that is posted; the rest is cut with a note. */
     protected const LONGEST = 6000;
 
-    /** The most a recheck puts before the reviewer, whatever was dismissed at once: it goes in as one variable of the sandbox's environment. */
-    protected const RECHECK_LENGTH = 60000;
+    /** Where a recheck's findings are put for the reviewer: too many for one variable of the sandbox's environment. */
+    protected const RECHECK_FILE = 'review-recheck.txt';
 
     public function __construct(
         protected Checkout $checkout,
@@ -84,13 +84,18 @@ class QuestionAnswer
             }
 
             // The mount point of the scripts, the worker's own whatever the branch has there.
-            foreach (["{$directory}/.review", "{$directory}/.review/skill", "{$directory}/review-answer.json"] as $path) {
+            foreach (["{$directory}/.review", "{$directory}/.review/skill", "{$directory}/review-answer.json", "{$directory}/".self::RECHECK_FILE] as $path) {
                 if (is_link($path)) {
                     unlink($path);
                 }
             }
 
-            File::delete("{$directory}/review-answer.json");
+            File::delete(["{$directory}/review-answer.json", "{$directory}/".self::RECHECK_FILE]);
+
+            // A recheck's findings, all of them, as a file in the checkout the step reads.
+            if ($question->recheck !== null) {
+                File::put("{$directory}/".self::RECHECK_FILE, $this->asked($question));
+            }
             File::ensureDirectoryExists("{$directory}/.review/skill");
 
             $settings = ReviewSettings::variables($repository, null, (string) $question->pull_request_id);
@@ -104,8 +109,8 @@ class QuestionAnswer
                 $directory,
                 $environment
                     + array_intersect_key($settings, ['CLAUDE_REVIEW_MODEL' => true, 'REVIEW_QUESTION_WEB_SEARCH' => true])
-                    + ['REVIEW_QUESTION' => $this->asked($question), 'CI' => 'true']
-                    + ($question->recheck === null ? [] : ['REVIEW_RECHECK' => 'true']),
+                    + ['CI' => 'true']
+                    + ($question->recheck === null ? ['REVIEW_QUESTION' => $this->asked($question)] : ['REVIEW_RECHECK' => 'true', 'REVIEW_QUESTION_FILE' => self::RECHECK_FILE]),
                 trusted: false,
                 timeout: (int) config('review.container.question_timeout'),
                 home: $home,
@@ -192,7 +197,7 @@ class QuestionAnswer
                 .($said->isEmpty() ? '' : "\n\nWhat they said in its thread:\n".$said->implode("\n"));
         }
 
-        return mb_substr("The team called these findings of the review wrong. Check each against the code.\n\n".implode("\n\n---\n\n", $parts), 0, self::RECHECK_LENGTH);
+        return "The team called these findings of the review wrong. Check each against the code.\n\n".implode("\n\n---\n\n", $parts);
     }
 
     /**

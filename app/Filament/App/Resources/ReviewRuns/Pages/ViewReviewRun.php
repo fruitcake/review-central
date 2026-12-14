@@ -216,15 +216,17 @@ class ViewReviewRun extends ViewRecord
         }
 
         try {
-            $feedback->give($this->record, $user, $finding, $kind);
+            $given = $feedback->give($this->record, $user, $finding, $kind);
         } catch (InvalidArgumentException) {
             // A finding this run does not have: nothing to store.
             return;
         }
 
-        // A dismissal holds the merge no longer, and one taken back holds it again:
-        // after a minute, so the verdicts given in a row on this page come to one publish.
-        ApplySettledFindings::dispatch($this->record->getKey())->delay(now()->addMinute());
+        // A dismissal holds the merge no longer: after a minute, so the verdicts given
+        // in a row on this page come to one publish.
+        if ($given !== null && ! $given->accepts()) {
+            ApplySettledFindings::dispatch($this->record->getKey())->delay(now()->addMinute());
+        }
     }
 
     /**

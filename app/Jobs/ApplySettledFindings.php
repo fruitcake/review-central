@@ -69,7 +69,8 @@ class ApplySettledFindings implements ShouldBeUniqueUntilProcessing, ShouldQueue
         }
 
         try {
-            $applied = $settled->apply($run);
+            // Read again under the lock: a job before this one may have just settled it.
+            $applied = $settled->apply($run->refresh());
         } finally {
             // A review turned away meanwhile starts now, as after any review, also one
             // of this same commit: nothing was reviewed here.

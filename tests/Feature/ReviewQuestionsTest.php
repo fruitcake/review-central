@@ -70,7 +70,10 @@ function fakeReviewer(?array $answer, int $exit = 0): ArrayObject
 
     Process::fake(function ($process) use ($steps, $answer, $exit) {
         $command = (array) $process->command;
-        $steps[] = ['command' => $command, 'environment' => $process->environment];
+        $workspace = in_array('--volume', $command, true) ? explode(':', $command[array_search('--volume', $command, true) + 1])[0] : null;
+        // A recheck's findings, which go in as a file in the checkout.
+        $recheck = $workspace !== null && is_file("{$workspace}/review-recheck.txt") ? File::get("{$workspace}/review-recheck.txt") : null;
+        $steps[] = ['command' => $command, 'environment' => $process->environment, 'recheck' => $recheck];
 
         if ($command[0] === 'git') {
             if ($command[1] === 'clone') {
@@ -919,8 +922,9 @@ it('has the reviewer check the findings the team called wrong, and says so only 
 
     $step = collect($steps)->first(fn (array $step): bool => $step['command'][1] === 'run');
 
-    expect($step['environment'])->toMatchArray(['REVIEW_RECHECK' => 'true'])
-        ->and($step['environment']['REVIEW_QUESTION'])->toContain('F2: Unescaped CSV cell — app/Export.php:12', 'Sam Sample: Factually wrong · Handled elsewhere — The writer escapes it.', '- Sam Sample: CsvWriter::cell() escapes it.')
+    expect($step['environment'])->toMatchArray(['REVIEW_RECHECK' => 'true', 'REVIEW_QUESTION_FILE' => 'review-recheck.txt'])
+        ->not->toHaveKey('REVIEW_QUESTION')
+        ->and($step['recheck'])->toContain('F2: Unescaped CSV cell — app/Export.php:12', 'Sam Sample: Factually wrong · Handled elsewhere — The writer escapes it.', '- Sam Sample: CsvWriter::cell() escapes it.')
         ->not->toContain('ai-settled');
 
     // Under F2, as the review's own word; F5's thread already ends with it.
@@ -972,6 +976,7 @@ it('asks the reviewer for a recheck\'s verdicts with the schema, and takes no an
     $dir = storage_path('framework/testing/review-work/recheck');
     File::ensureDirectoryExists("{$dir}/home/.local/bin");
     $output = $structured ? ',"structured_output":{"findings":[{"id":"F2","borne_out":true,"reply":""}]}' : '';
+    File::put("{$dir}/review-recheck.txt", 'F2: Unescaped CSV cell');
     File::put("{$dir}/home/.local/bin/claude", <<<SH
         #!/bin/sh
         [ "\$1" = "--version" ] && { echo "2.0.0 (Claude Code)"; exit 0; }
@@ -982,12 +987,14 @@ it('asks the reviewer for a recheck\'s verdicts with the schema, and takes no an
     chmod("{$dir}/home/.local/bin/claude", 0755);
 
     $result = Process::path($dir)
-        ->env(['HOME' => "{$dir}/home", 'REVIEW_LOCAL' => 'true', 'REVIEW_RECHECK' => 'true', 'REVIEW_QUESTION' => 'F2: Unescaped CSV cell'])
+        ->env(['HOME' => "{$dir}/home", 'REVIEW_LOCAL' => 'true', 'REVIEW_RECHECK' => 'true', 'REVIEW_QUESTION_FILE' => 'review-recheck.txt'])
         ->run(['sh', resource_path('review/skill/answer-question.sh')]);
 
     expect($result->successful())->toBe($structured)
         ->and(File::get("{$dir}-args"))->toContain('--json-schema', '"borne_out"')
-        ->and(File::get("{$dir}-prompt"))->toContain('Their decision stands', "The findings:\n\nF2: Unescaped CSV cell")->not->toContain('The question:');
+        ->and(File::get("{$dir}-prompt"))->toContain('Their decision stands', "The findings:\n\nF2: Unescaped CSV cell")->not->toContain('The question:')
+        // Read, and gone from the checkout before the reviewer runs.
+        ->and(is_file("{$dir}/review-recheck.txt"))->toBeFalse();
 
     File::delete(["{$dir}-args", "{$dir}-prompt"]);
 })->with(['with its verdicts' => true, 'without' => false]);

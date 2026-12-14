@@ -36,6 +36,13 @@ if [ ! -x "$CLAUDE" ]; then
 fi
 echo "Claude Code $("$CLAUDE" --version)"
 
+# A recheck's findings come as a plain file in the checkout: too many for one
+# variable. Read, then removed, so nothing the reviewer runs takes it for code.
+if [ -n "${REVIEW_QUESTION_FILE:-}" ] && [ -f "$REVIEW_QUESTION_FILE" ] && [ ! -L "$REVIEW_QUESTION_FILE" ]; then
+  REVIEW_QUESTION=$(cat "$REVIEW_QUESTION_FILE")
+  rm -f "$REVIEW_QUESTION_FILE"
+fi
+
 if [ -z "${REVIEW_QUESTION:-}" ]; then
   echo "No question was given."
   exit 1

@@ -884,13 +884,14 @@ class GitHubClient implements FiltersSecrets, OpensPullRequests, ReadsBuilds, So
         $existing = $this->findCheckRun($commit);
         $finished = ($existing['status'] ?? null) === 'completed';
 
+        if ($keepReport && is_array($existing) && filled($existing['output']['summary'] ?? null)) {
+            $fields['output'] = ['title' => $fields['output']['title'] ?? (string) ($existing['output']['title'] ?? ''), 'summary' => (string) $existing['output']['summary']]
+                + (filled($existing['output']['text'] ?? null) ? ['text' => (string) $existing['output']['text']] : []);
+        }
+
         // A finished check is not set going again: a new state starts a new one,
-        // which GitHub then shows in its place.
+        // which GitHub then shows in its place, with the report kept where asked.
         if (is_array($existing) && isset($existing['id']) && ! ($finished && isset($fields['status']))) {
-            if ($keepReport && filled($existing['output']['summary'] ?? null)) {
-                $fields['output'] = ['title' => $fields['output']['title'] ?? (string) ($existing['output']['title'] ?? ''), 'summary' => (string) $existing['output']['summary']]
-                    + (filled($existing['output']['text'] ?? null) ? ['text' => (string) $existing['output']['text']] : []);
-            }
 
             // Its button goes once the review runs or ends.
             if (isset($fields['status']) && ($fields['conclusion'] ?? null) !== 'action_required') {

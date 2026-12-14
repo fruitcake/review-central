@@ -376,3 +376,21 @@ it('shows progress at most every twenty seconds, and never in the way of the rev
 
     @unlink($path);
 });
+
+it('keeps the report of a finished check on the one a new state puts in its place', function () {
+    Http::fake(function (Request $request) {
+        return match (true) {
+            str_contains($request->url(), '/access_tokens') => Http::response(['token' => 'ghs_installation']),
+            str_contains($request->url(), '/check-runs?') || str_contains($request->url(), '/commits/') => Http::response(['check_runs' => [
+                ['id' => 3, 'status' => 'completed', 'output' => ['title' => '2 findings', 'summary' => 'Two findings.', 'text' => 'The report.']],
+            ]]),
+            default => Http::response(['id' => 4], 201),
+        };
+    });
+
+    $this->repository->sourceControl()->setBuildStatus('abc1234def', BuildState::Successful, 'https://review.test/runs/9', 'No findings that block');
+
+    Http::assertSent(fn (Request $request): bool => $request->method() === 'POST' && str_ends_with($request->url(), '/check-runs')
+        && $request['conclusion'] === 'success'
+        && $request['output'] === ['title' => 'No findings that block', 'summary' => 'Two findings.', 'text' => 'The report.']);
+});

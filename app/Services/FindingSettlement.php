@@ -72,9 +72,8 @@ class FindingSettlement
         ['errors' => $posted, 'as' => $as] = $replies === [] ? ['errors' => [], 'as' => []] : $this->reply($user, $repository, $pullRequest['id'], $run, $replies);
 
         // After the replies, so the threads say why before the review settles them.
-        // Any verdict: one taken back or judged valid opens a finding settled before.
         $dismissed = array_filter($settled, fn (array $item): bool => $item['verdict'] !== null && ! $item['verdict']->accepts());
-        $applies = $this->settledFindings->settles($run);
+        $applies = $dismissed !== [] && $this->settledFindings->settles($run);
 
         if ($applies) {
             ApplySettledFindings::dispatch($run->getKey());
@@ -82,7 +81,7 @@ class FindingSettlement
 
         return [
             'review' => $run->uuid,
-            ...($applies && $dismissed !== [] ? ['merge' => 'Queued: a finding dismissed here that nobody in the team judged valid stops holding the merge on the pull request shortly, without a new review. The reviewer then checks those called wrong against the code, and says so in their threads where the code does not bear that out.'] : []),
+            ...($applies ? ['merge' => 'Queued: a finding dismissed here that nobody in the team judged valid stops holding the merge on the pull request shortly, without a new review. The reviewer then checks those called wrong against the code, and says so in their threads where the code does not bear that out.'] : []),
             'findings' => array_map(fn (array $item): array => array_filter([
                 'finding_id' => $item['finding_id'],
                 'verdict' => $item['verdict']->value ?? 'none',

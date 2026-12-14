@@ -130,33 +130,35 @@ it('settles nothing on a review that is no longer the newest, a trial, of a remo
         ->and(ReviewQuestion::query()->exists())->toBeFalse();
 })->with(['newer', 'trial', 'removed', 'merged', 'valid']);
 
-it('holds the merge again with a finding whose dismissal is taken back or that someone judges valid after all', function (string $how) {
-    foreach (['F1', 'F2', 'F3'] as $finding) {
-        verdict($this->run, $this->member, $finding, FindingVerdictKind::NotAProblem);
-    }
-    applySettled($this->run);
-
-    expect($this->run->refresh()->result)->toBe('PASSED');
-
-    $how === 'taken back'
-        ? FindingVerdict::query()->where('finding_id', 'F1')->delete()
-        : verdict($this->run, $this->colleague, 'F1', FindingVerdictKind::Valid);
-
-    applySettled($this->run);
-
-    expect($this->published->last()['findings'])->toMatchArray(['F1' => 'new', 'F3' => 'acknowledged'])
-        ->and($this->run->refresh()->result)->toBe('FAILED')
-        ->and(collect($this->run->findings)->firstWhere('id', 'F1'))->not->toHaveKey('settled_from');
-})->with(['taken back', 'judged valid']);
-
 it('shows the settled result on the commit\'s build status, which branch protection may require', function () {
     $this->run->forceFill(['build_number' => 9, 'findings' => [['id' => 'F1', 'severity' => 'HIGH', 'status' => 'new', 'title' => 'Unescaped CSV cell']]])->save();
     verdict($this->run, $this->member, 'F1', FindingVerdictKind::Wrong);
+
+    // Another pull request at the same commit whose review failed: its status stays.
+    makeRun($this->repository, [], ['pull_request_id' => 571, 'result' => 'FAILED']);
+
+    applySettled($this->run);
+
+    Http::assertNotSent(fn ($request): bool => str_contains($request->url(), '/statuses/build'));
+
+    // Without it, nothing holds the merge any more, and the commit says so.
+    ReviewRun::query()->where('pull_request_id', 571)->delete();
+    $this->run->refresh()->forceFill(['result' => 'FAILED', 'findings' => [['id' => 'F1', 'severity' => 'HIGH', 'status' => 'new', 'title' => 'Unescaped CSV cell']]])->save();
 
     applySettled($this->run);
 
     Http::assertSent(fn ($request): bool => str_contains($request->url(), '/commit/'.str_repeat('a', 40).'/statuses/build')
         && $request['state'] === 'SUCCESSFUL' && $request['description'] === 'No findings that block');
+});
+
+it('leaves the commit\'s build status alone while something still holds the merge', function () {
+    $this->run->forceFill(['build_number' => 9])->save();
+    verdict($this->run, $this->member, 'F2', FindingVerdictKind::NotAProblem);
+
+    applySettled($this->run);
+
+    expect($this->published)->toHaveCount(1);
+    Http::assertNotSent(fn ($request): bool => str_contains($request->url(), '/statuses/build'));
 });
 
 it('waits for a review of the branch that is running, which would publish over it', function () {
@@ -175,14 +177,13 @@ it('waits for a review of the branch that is running, which would publish over i
         ->and(ReviewLock::heldBy($this->repository, 'feature/export'))->toBeNull();
 });
 
-it('settles what is judged on the review\'s page a minute later, so verdicts in a row come to one publish', function () {
+it('settles what is dismissed on the review\'s page a minute later, so verdicts in a row come to one publish', function () {
     $this->actingAs($this->member);
     Filament::setCurrentPanel(Filament::getPanel('app'));
     Filament::setTenant($this->repository->tenant);
     Filament::bootCurrentPanel();
 
-    // A finding this review does not have changes nothing.
-    livewire(ViewReviewRun::class, ['record' => $this->run->uuid])->call('judge', 'F9', 'valid');
+    livewire(ViewReviewRun::class, ['record' => $this->run->uuid])->call('judge', 'F3', 'valid');
 
     Queue::assertNotPushed(ApplySettledFindings::class);
 
