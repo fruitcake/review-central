@@ -345,7 +345,8 @@ it('opens a pull request that sets the PHP version the lock file needs, with the
     $this->repository->forceFill(['security_rule_violations' => [['rule' => 'platform', 'state' => 'missing']], 'security_rules_checked_at' => now(), 'security_rules_checked_for' => SecurityRules::version($this->tenant->refresh())])->save();
     ($this->host)('{}');
     $before = "{\n    \"require\": {\"php\": \"^8.2\"}\n}\n";
-    $steps = ($this->git)($before, (string) json_encode(['content-hash' => SecurityRules::contentHash($before), 'packages' => [['name' => 'symfony/string', 'require' => ['php' => '>=8.4.1']]]]));
+    $lock = json_encode(['content-hash' => SecurityRules::contentHash($before), 'packages' => [['name' => 'symfony/string', 'require' => ['php' => '>=8.4.1']]], 'platform' => ['php' => '^8.2'], 'platform-dev' => (object) [], 'plugin-api-version' => '2.9.0'], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)."\n";
+    $steps = ($this->git)($before, $lock);
     ($this->actingAsAdmin)();
 
     livewire(ViewRepository::class, ['record' => $this->repository->getRouteKey()])
@@ -354,12 +355,27 @@ it('opens a pull request that sets the PHP version the lock file needs, with the
         ->assertNotified(__('Pull request #:number is open', ['number' => 44]));
 
     expect(json_decode($steps['pushed'], true))->toBe(['require' => ['php' => '^8.2'], 'config' => ['platform' => ['php' => '8.4.1']]])
-        // Composer counts the platform in the lock file's hash, whatever its version.
-        ->and(json_decode((string) $steps['lock'], true)['content-hash'])->toBe(SecurityRules::contentHash($steps['pushed']));
+        // Composer counts the platform in the lock file's hash, whatever its version, and `composer install`
+        // takes it from the lock file, where Composer keeps it before the plugin API version.
+        ->and(json_decode((string) $steps['lock'], true)['content-hash'])->toBe(SecurityRules::contentHash($steps['pushed']))
+        ->and(array_keys(json_decode((string) $steps['lock'], true)))->toBe(['content-hash', 'packages', 'platform', 'platform-dev', 'platform-overrides', 'plugin-api-version'])
+        ->and(json_decode((string) $steps['lock'], true)['platform-overrides'])->toBe(['php' => '8.4.1']);
 
     Http::assertSent(fn (Request $request): bool => $request->method() === 'POST' && str_ends_with($request->url(), '/acme/shop/pullrequests')
         && str_contains($request['description'], '**PHP version** `8.4.1`')
         && ! str_contains($request['description'], 'Cooldown'));
+});
+
+it('leaves a lock file it would write otherwise than Composer as it is where the platform changes', function () {
+    $before = '{"require": {"php": "^8.2"}}';
+    $after = '{"require": {"php": "^8.2"}, "config": {"platform": {"php": "8.4.1"}}}';
+    $data = ['content-hash' => SecurityRules::contentHash($before), 'packages' => []];
+
+    expect(SecurityRules::relock(json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)."\n", $before, $after))->not->toBeNull()
+        // Two spaces, or slashes escaped: not as Composer writes it.
+        ->and(SecurityRules::relock(json_encode($data)."\n", $before, $after))->toBeNull()
+        // Out of date already.
+        ->and(SecurityRules::relock(json_encode(['content-hash' => str_repeat('0', 32)] + $data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)."\n", $before, $after))->toBeNull();
 });
 
 it('opens no pull request where no PHP version fits composer.json and the lock file', function () {

@@ -541,6 +541,54 @@ class SecurityRules
     }
 
     /**
+     * composer.lock as Composer writes it for the new composer.json: the new hash
+     * and, where the platform changed, the platform the lock file keeps for
+     * `composer install` (`platform-overrides`). Null where the lock file was out
+     * of date before, or is not written as Composer writes it, so writing it again
+     * would change more than that.
+     */
+    public static function relock(string $lock, string $before, string $after): ?string
+    {
+        $platform = fn (string $json): mixed => json_decode($json, true)['config']['platform'] ?? null;
+
+        if ($platform($before) === $platform($after)) {
+            return self::rehash($lock, $before, $after);
+        }
+
+        $current = json_decode($lock, true)['content-hash'] ?? null;
+        $data = json_decode($lock);
+        $flags = JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE;
+
+        if (! $data instanceof stdClass || ! is_string($current)
+            || ! in_array($current, [self::contentHash($before), self::contentHash($before, false)], true)
+            || json_encode($data, $flags)."\n" !== $lock) {
+            return null;
+        }
+
+        $overrides = json_decode($after)->config->platform ?? null;
+        $relocked = new stdClass;
+
+        // Where Composer keeps it: after the platform requirements, before the plugin API version.
+        foreach (get_object_vars($data) as $key => $value) {
+            if ($key === 'platform-overrides') {
+                continue;
+            }
+
+            if ($key === 'plugin-api-version' && $overrides instanceof stdClass && get_object_vars($overrides) !== []) {
+                $relocked->{'platform-overrides'} = $overrides;
+            }
+
+            $relocked->{$key} = $key === 'content-hash' ? self::contentHash($after) : $value;
+        }
+
+        if ($overrides instanceof stdClass && get_object_vars($overrides) !== [] && ! isset($relocked->{'platform-overrides'})) {
+            $relocked->{'platform-overrides'} = $overrides;
+        }
+
+        return json_encode($relocked, $flags)."\n";
+    }
+
+    /**
      * Where the value of a member of the JSON document's root object starts, not
      * of a member of the same name deeper in it; null where the root has none.
      */
@@ -645,8 +693,9 @@ class SecurityRules
 
             File::put($path, $after);
 
-            // Composer counts the platform in the lock file's hash, and 2.11 the policies.
-            $lock = $lockBefore === null ? null : self::rehash($lockBefore, $before, $after);
+            // Composer counts the platform in the lock file's hash, and 2.11 the policies;
+            // `composer install` takes the platform from the lock file.
+            $lock = $lockBefore === null ? null : self::relock($lockBefore, $before, $after);
 
             if ($lock !== null) {
                 File::put($lockPath, $lock);
@@ -710,8 +759,8 @@ class SecurityRules
         }
 
         $lock = $rehashed
-            ? '`composer.lock` gets the new content-hash, as Composer counts these settings in it; no package changes.'
-            : '`composer.lock` is left as it is.';
+            ? '`composer.lock` gets the new content-hash, as Composer counts these settings in it'.($platform === null ? '' : ', and the PHP version under `platform-overrides`, which `composer install` reads').', as `composer update --lock` would write it; no package changes.'
+            : '`composer.lock` is left as it is; where the repository has one, `composer update --lock` on this branch brings it up to date.';
 
         return implode("\n", [...$lines, '', 'Policies the team does not ask for stay as they were, and nothing else in `composer.json` changes. '.$lock, '', '---', 'Opened by Review Central for the team\'s security rules.']);
     }

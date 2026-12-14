@@ -267,7 +267,7 @@ A repository's page then has a **Security rules** card that lists what is not me
 - A cooldown that is already long enough keeps its period.
 - Advisory blocking that the older `audit.block-insecure` turned off is turned on there, so the exceptions listed under `audit` still count.
 - The PHP version it sets is the lowest that `require.php` and every package in `composer.lock` accept, such as `8.4.1` where a locked package needs `>=8.4.1`: no package changes. Raise it to what production runs. Where no version fits them all, no pull request is opened.
-- Composer counts the platform, and 2.11 the policies, in the content-hash of `composer.lock`, so a lock file that git tracks and that was up to date gets the new hash in the same commit. No package changes.
+- Composer counts the platform, and 2.11 the policies, in the content-hash of `composer.lock`, so a lock file that git tracks and that was up to date gets the new hash in the same commit. A new PHP version also goes under `platform-overrides` in the lock file, which `composer install` reads, as `composer update --lock` writes it. No package changes. A lock file that was out of date already, or that Composer would write differently, is left as it is, and the pull request says to run `composer update --lock` on its branch.
 - Where writing `composer.json` again would change anything else, such as a number too large for PHP to keep exactly, no pull request is opened.
 
 Nothing is opened by itself, and the pull request is reviewed as any other. Pushing needs the same token rights as the pull request with the updates. The `security-audit` tool lists what a repository does not set under `security_rules`.
