@@ -57,6 +57,8 @@ class CloudflareSandbox extends Sandbox
         'claude-review.jsonl', 'codex-review.jsonl', 'pi-review.jsonl', 'ocr-review.json',
         // What a security update leaves: the lock file Composer wrote, what it said, and how it ended.
         'security-update.lock', 'security-update.log', 'security-update.result',
+        // And where Claude made it: its patch and what it said.
+        'security-update.patch', 'security-update.agent.json',
     ];
 
     public function name(): string

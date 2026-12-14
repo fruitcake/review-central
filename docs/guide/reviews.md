@@ -208,7 +208,7 @@ GitHub answers sixty requests an hour without a token, and an answer is kept for
 
 ### The pull request with the updates
 
-Composer makes it, in the sandbox a review runs in: `composer update --minimal-changes` for the affected packages by name, direct or not. For the time of the update the versions each advisory names are added to `composer.json` as conflicts, so Composer keeps and picks none of them, whether it knows the advisory itself or not. Each package moves to the newest version `composer.json` allows, and what it needs moves only as far as it has to. Afterwards `composer.json` is the project's own again, and the lock file gets that file's hash, worked out by Composer's own code without solving anything again. Every other package stays exactly as it was locked, also one that follows a branch such as `dev-main`: a full update would move that to the branch's newest commit. Where naming them leaves no way out, because another locked package holds one at the affected version and has a release of its own that allows the fix, Composer tries once more with every package free to move as far as it must. A package that follows a branch may then move to another commit, and the pull request says so. Nothing is installed and no script or plugin of the project runs. Only `composer.lock` changes.
+Composer makes it, in the sandbox a review runs in: `composer update --minimal-changes` for the affected packages by name, direct or not. For the time of the update the versions each advisory names are added to `composer.json` as conflicts, so Composer keeps and picks none of them, whether it knows the advisory itself or not. Each package moves to the newest version `composer.json` allows, and what it needs moves only as far as it has to. Afterwards `composer.json` is the project's own again, and the lock file gets that file's hash, worked out by Composer's own code without solving anything again. Every other package stays exactly as it was locked, also one that follows a branch such as `dev-main`: a full update would move that to the branch's newest commit. Where naming them leaves no way out, because another locked package holds one at the affected version and has a release of its own that allows the fix, Composer tries once more with every package free to move as far as it must. A package that follows a branch may then move to another commit, and the pull request says so. Nothing is installed and no script or plugin of the project runs. Only `composer.lock` changes, except where Claude made the update, below.
 
 There is one pull request at a time, on the branch `review-central/security-updates`, which is Review Central's own and overwritten each time:
 
@@ -220,9 +220,18 @@ There is one pull request at a time, on the branch `review-central/security-upda
 | Someone closes it without a merge | Left closed, until the lock file or the advisories change. |
 | The connection or the repository turns the pull requests off, or down to checking only | Still open, it is closed at the next audit, unless an admin asked for this one. |
 | An admin asked for it on a repository that is only checked, and it is merged or closed | Nothing more: no other is opened until someone asks again. |
-| No version without the advisory fits `composer.json` | None is opened, and one that is open is closed. The repository's page says so, with Composer's own explanation of what holds it back. |
+| No version without the advisory fits `composer.json` | None is opened, and one that is open is closed. The repository's page says so, with Composer's own explanation of what holds it back. Where the repository asks Claude, Claude makes the update instead, as a draft. |
 
 The repository's page always says which of these it is: a pull request that is open, with its link, that no update is possible and why, or that it could not be made, such as with a token that may not push. What could not be made for a reason that is not the project's, such as a registry that did not answer, closes nothing and is tried again by the next audit. The pull request is reviewed like any other.
+
+### When Composer finds no update: asking Claude
+
+A repository can have Claude make the update Composer could not: **When Composer finds no update, ask Claude**, on the repository, off by default. Where no version without the advisory fits `composer.json`, Claude raises the constraints that hold the package back, no further than the fix needs, has Composer write the lock file, and reads what changed in the packages' own code and upgrade notes to change the project's code where the new versions need it.
+
+- It runs in the same sandbox, with the team's own Anthropic connection and nothing else of the team's, within a budget (`REVIEW_SECURITY_UPDATES_AGENT_BUDGET`, five dollars by default). Nothing of the project runs: Composer only through a script that adds `--no-scripts --no-plugins`, no tests, no web.
+- Its change comes back as a patch. The worker refuses one that touches what the host runs with the repository's secrets (`.github/`, `bitbucket-pipelines.yml`, `.gitlab-ci.yml` and the like), a symbolic link, or that leaves no lock file. It applies the rest in its own clone, checks the advisories on the lock file again, and pushes from there.
+- The result is a **draft** pull request, with what Claude did, what to check before merging, and what it cost. An open pull request of Composer's on the branch is closed first. It is reviewed like any other, and the project's CI runs on it as on any branch.
+- Claude is asked once for the same advisories, also where it gave up: the repository's page says why. A draft of its that is open stays as it is. Trying again on the repository's page asks it again.
 
 It needs:
 

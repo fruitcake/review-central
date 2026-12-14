@@ -247,8 +247,8 @@ return [
             'memory' => 256,
             // Each job says how often it may be tried.
             'tries' => 1,
-            // Above the update's own timeout (Composer's limit plus 600).
-            'timeout' => (int) env('REVIEW_SECURITY_UPDATES_TIMEOUT', 900) + 660,
+            // Above the update's own timeout (Composer's limit and Claude's, plus 600).
+            'timeout' => (int) env('REVIEW_SECURITY_UPDATES_TIMEOUT', 900) + (int) env('REVIEW_SECURITY_UPDATES_AGENT_TIMEOUT', 1800) + 660,
             'nice' => 0,
         ],
     ],

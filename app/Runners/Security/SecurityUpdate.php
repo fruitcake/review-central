@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Runners\Security;
 
+use App\Enums\ReviewProvider;
 use App\Exceptions\CheckoutFailed;
 use App\Jobs\RunSecurityUpdate;
 use App\Models\Repository;
@@ -13,10 +14,14 @@ use App\Runners\Container\Sandbox;
 use App\Runners\Container\Sandboxes;
 use App\Runners\Runners;
 use App\Services\DependencyAudit;
+use App\Services\ReviewCredentials;
 use App\SourceControl\OpensPullRequests;
 use App\SourceControl\SourceControl;
+use App\Support\SecretFilter;
+use Composer\Semver\VersionParser;
 use Illuminate\Support\Facades\File;
 use Throwable;
+use UnexpectedValueException;
 
 /**
  * The pull request with a repository's security updates: every Composer package
@@ -32,6 +37,13 @@ use Throwable;
  * directory, and installs and runs nothing of the project. The worker takes the
  * lock file it wrote, commits that in a clone no sandbox touched, and pushes.
  * The host's token never enters the sandbox.
+ *
+ * Where Composer finds no way out within composer.json, and the repository asks
+ * for it, Claude is asked once for the same advisories: it raises the constraints
+ * that hold them back and changes the project's code where the new versions need
+ * it, within a budget, in a sandbox that runs nothing of the project. Its change
+ * comes back as a patch the worker checks, applies to its own clone and opens as
+ * a draft pull request.
  */
 class SecurityUpdate
 {
@@ -65,12 +77,22 @@ class SecurityUpdate
     /** The most of what Composer said that is kept as the reason. */
     protected const NOTE_LENGTH = 1500;
 
+    /** The most of Claude's summary that goes into the pull request. */
+    protected const SUMMARY_LENGTH = 10_000;
+
+    /**
+     * What Claude's patch may not touch: what the host runs with the
+     * repository's secrets once the branch is pushed, and the CLI's settings.
+     */
+    protected const UNTOUCHABLE = '#^(\.github/|\.gitlab-ci\.yml$|\.gitlab/|bitbucket-pipelines\.yml$|\.circleci/|\.buildkite/|azure-pipelines\.yml$|Jenkinsfile$|\.claude/|\.review)#';
+
     public function __construct(
         protected DependencyAudit $audit,
         protected Checkout $checkout,
         protected Sandbox $sandbox,
         protected Sandboxes $sandboxes,
         protected Runners $runners,
+        protected ReviewCredentials $credentials,
     ) {}
 
     /**
@@ -87,6 +109,13 @@ class SecurityUpdate
         $host = $this->host($repository);
 
         $oneOff = DependencyAudit::mode($repository) === DependencyAudit::CHECK;
+
+        // A person asking anew has Claude asked again too, and so does one trying
+        // again where no update of Claude's is open: a routine check leaves an
+        // open draft of its as it is.
+        if (($ask || ($force && $repository->security_update_status !== self::OPEN)) && $repository->security_update_agent_for !== null) {
+            $repository->forceFill(['security_update_agent_for' => null])->save();
+        }
 
         // Only where one can be opened: a request a connection that only reads
         // cannot fulfil would be kept, and failed again by every audit.
@@ -132,7 +161,7 @@ class SecurityUpdate
             return;
         }
 
-        if (! $force && $repository->security_update_key === $key && $this->stands($repository, $host)) {
+        if (! $force && $repository->security_update_key === $key && $this->stands($repository, $host) && ! $this->claudeOwed($repository, $audit['found'])) {
             return;
         }
 
@@ -213,8 +242,7 @@ class SecurityUpdate
             }
 
             if ($after === null) {
-                $this->close($host, $branch, 'No update is possible any more for the lock file as it is on the main branch now, so this pull request is closed. Review Central lists why on the repository\'s page.');
-                $this->settle($repository, self::IMPOSSIBLE, $this->reason($said), $key);
+                $this->impossible($repository, $host, $branch, $main, $directory, $found, $key, $this->reason($said), $said);
 
                 return;
             }
@@ -223,8 +251,7 @@ class SecurityUpdate
             $resolved = array_values(array_filter($found, fn (array $advisory): bool => ! in_array($this->name($advisory), array_map($this->name(...), $remaining), true)));
 
             if ($resolved === []) {
-                $this->close($host, $branch, 'No update is possible any more for the lock file as it is on the main branch now, so this pull request is closed. Review Central lists why on the repository\'s page.');
-                $this->settle($repository, self::IMPOSSIBLE, 'Composer changed no package an advisory names.', $key);
+                $this->impossible($repository, $host, $branch, $main, $directory, $found, $key, 'Composer changed no package an advisory names.', $said);
 
                 return;
             }
@@ -265,6 +292,8 @@ class SecurityUpdate
                 $id = $host->openPullRequest($branch, $main, $title, $description, false)['id'];
             }
 
+            // Composer's own update replaces what Claude made: Claude is asked again where it is needed again.
+            $repository->forceFill(['security_update_agent_for' => null])->save();
             $this->settle($repository, self::OPEN, $remaining === [] ? null : count($remaining).' advisory(ies) stay after this update: no version without them fits composer.json.', $key, $id);
         } catch (Throwable $exception) {
             report($exception);
@@ -522,6 +551,347 @@ class SecurityUpdate
     }
 
     /**
+     * Composer found no update that fits: Claude makes one where the repository
+     * asks for it, else the pull request is closed and Composer's reason kept,
+     * with what came of asking Claude.
+     *
+     * @param  list<array<string, mixed>>  $found
+     */
+    protected function impossible(Repository $repository, SourceControl&OpensPullRequests $host, string $branch, string $main, string $directory, array $found, string $key, string $reason, string $said): void
+    {
+        $claude = $this->claude($repository, $host, $branch, $main, $directory, $found, $key, $said);
+
+        if ($claude === true) {
+            return;
+        }
+
+        $this->close($host, $branch, 'No update is possible any more for the lock file as it is on the main branch now, so this pull request is closed. Review Central lists why on the repository\'s page.');
+        $this->settle($repository, self::IMPOSSIBLE, $claude === null ? $reason : $reason."\n\n".$claude, $key);
+    }
+
+    /**
+     * Has Claude make the update Composer could not, once for the same
+     * advisories, and opens it as a draft pull request.
+     *
+     * @param  list<array<string, mixed>>  $found
+     * @return true|string|null true where Claude's pull request is open; what came of asking it where that did not work out; null where it is not asked
+     */
+    protected function claude(Repository $repository, SourceControl&OpensPullRequests $host, string $branch, string $main, string $directory, array $found, string $key, string $said): bool|string|null
+    {
+        if (! $repository->security_update_agent) {
+            return null;
+        }
+
+        $for = $this->claudeFor($found);
+
+        // Asked about these before: its pull request stays while it is open, and
+        // what it could not do is not asked again until the advisories change.
+        if ($repository->security_update_agent_for === $for) {
+            $open = $this->openOne($host, $branch);
+
+            if ($open === null) {
+                return 'Claude was asked about these advisories before, and no update of its is open.';
+            }
+
+            $this->settle($repository, self::OPEN, 'Made by Claude: a draft to check before merging.', $key, $open);
+
+            return true;
+        }
+
+        $environment = $this->claudeEnvironment($repository);
+
+        if ($environment === null) {
+            return 'Claude was not asked: this team has no Anthropic connection. Add one under AI providers.';
+        }
+
+        $secrets = SecretFilter::forTenant($repository->tenant_id);
+
+        // Asked once, also where it fails: a budget is spent on it either way.
+        $repository->forceFill(['security_update_agent_for' => $for])->save();
+
+        $clone = "{$directory}/clone";
+        $work = "{$directory}/claude";
+        $before = (string) $this->plain("{$clone}/composer.lock");
+
+        $this->checkout->export($clone, $work);
+
+        // The worker's own scripts and files, whatever the project has in their place.
+        foreach (['.review', '.review/skill', 'security-update.advisories.json', 'security-update.said', 'security-update.result', 'security-update.patch', 'security-update.agent.json', 'security-update.log'] as $path) {
+            if (is_link("{$work}/{$path}") || is_file("{$work}/{$path}")) {
+                unlink("{$work}/{$path}");
+            }
+        }
+
+        File::ensureDirectoryExists("{$work}/.review/skill");
+        File::put("{$work}/security-update.advisories.json", (string) json_encode(array_map(fn (array $advisory): array => array_intersect_key($advisory, array_flip(['package', 'version', 'affected_versions', 'title', 'cve', 'link'])), $found), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+        File::put("{$work}/security-update.said", $said);
+
+        $result = $this->sandboxes->for(null, $repository, $this->sandbox)->run(
+            "review-{$repository->getKey()}-security-update-claude",
+            'sh .review/skill/security-update-agent.sh',
+            $work,
+            $environment + array_filter([
+                'CI' => 'true',
+                'SECURITY_UPDATE_BUDGET' => (string) config('review.security_updates.agent_budget'),
+                'SECURITY_UPDATE_MODEL' => (string) config('review.security_updates.agent_model'),
+            ], fn (string $value): bool => preg_match('/^[A-Za-z0-9._:\/@\[\]-]+$/', $value) === 1),
+            trusted: false,
+            timeout: (int) config('review.security_updates.agent_timeout'),
+        );
+
+        $ended = trim((string) $this->plain("{$work}/security-update.result", 100));
+        $answer = json_decode((string) $this->plain("{$work}/security-update.agent.json", 1_000_000), true);
+        $output = is_array($answer) && is_array($answer['output'] ?? null) ? $answer['output'] : [];
+        $cost = is_array($answer) && is_numeric($answer['cost'] ?? null) ? (float) $answer['cost'] : null;
+        $spent = $cost === null ? '' : sprintf(' ($%.2f)', $cost);
+        $summary = is_string($output['summary'] ?? null) ? trim($output['summary']) : '';
+        $toCheck = array_values(array_filter((array) ($output['to_check'] ?? []), fn (mixed $item): bool => is_string($item) && trim($item) !== ''));
+
+        if ($ended === 'gave_up') {
+            return "Claude made no update{$spent}: ".mb_substr($secrets->filter($summary === '' ? 'it ended without saying why.' : $summary), 0, self::NOTE_LENGTH);
+        }
+
+        $patch = $ended === 'resolved' && $result->successful() ? $this->plain("{$work}/security-update.patch", 5_000_000) : null;
+
+        if ($patch === null || trim($patch) === '') {
+            $log = trim((string) ($this->plain("{$work}/security-update.log", 500_000) ?? $result->output().$result->errorOutput()));
+
+            return "Claude's update did not finish{$spent}: ".($log === '' ? 'it left nothing to say why.' : mb_substr($secrets->filter($log), -self::NOTE_LENGTH));
+        }
+
+        $problem = $this->patchProblem($patch, $environment);
+
+        if ($problem !== null) {
+            return "Claude's update was not used{$spent}: {$problem}";
+        }
+
+        File::put("{$directory}/claude.patch", $patch);
+
+        try {
+            $this->checkout->applyPatch($repository, $clone, "{$directory}/claude.patch");
+        } catch (CheckoutFailed $exception) {
+            return "Claude's update did not apply{$spent}: ".mb_substr($secrets->filter($exception->getMessage()), 0, 500);
+        }
+
+        // What git staged, whatever the patch said of itself.
+        $problem = $this->stagedProblem($this->checkout->stagedChanges($repository, $clone));
+
+        if ($problem !== null) {
+            return "Claude's update was not used{$spent}: ".$secrets->filter($problem);
+        }
+
+        $after = $this->plain("{$clone}/composer.lock");
+        $locked = $after === null ? null : json_decode($after, true);
+
+        if (! is_array($locked) || ! is_array($locked['packages'] ?? null) || ! $this->readsAsLock($locked)) {
+            return "Claude's update leaves no composer.lock that reads as one{$spent}.";
+        }
+
+        $remaining = $this->audit->advisories($after);
+        $resolved = array_values(array_filter($found, fn (array $advisory): bool => ! in_array($this->name($advisory), array_map($this->name(...), $remaining), true)));
+
+        if ($resolved === []) {
+            return "Claude's update leaves every advisory{$spent}.";
+        }
+
+        $title = $this->title($resolved);
+        $open = $this->openOne($host, $branch);
+
+        // Asked for once, and the pull request of that request was merged or
+        // closed while Claude worked: the request is over, and nothing is pushed.
+        if ($open === null && $repository->security_update_asked && DependencyAudit::mode($repository) !== DependencyAudit::FIX && $repository->security_update_pull_request !== null) {
+            $this->settle($repository, null, null, null);
+
+            return true;
+        }
+
+        // The pull request that is open may be Composer's, ready to merge: it is
+        // closed rather than given code that only a draft may carry.
+        if ($open !== null) {
+            $host->addPullRequestComment((string) $open, 'This update is made again for the lock file and advisories on the main branch now, by Claude, and it changes more than composer.lock: it is opened as a draft pull request in place of this one.');
+            $host->closePullRequest($open);
+            $open = null;
+        }
+
+        try {
+            $this->checkout->pushStaged($repository, $clone, $branch, $title);
+        } catch (CheckoutFailed $exception) {
+            return "Claude's update could not be pushed to {$branch}{$spent}. The connection's token needs write access to the repository's contents. ".$exception->getMessage();
+        }
+
+        $description = $secrets->filter($this->description($this->changes($before, $after), $resolved, $remaining, $main, ['summary' => $summary, 'to_check' => $toCheck, 'cost' => $cost]));
+        $open = (int) $host->openPullRequest($branch, $main, $title, $description, true)['id'];
+
+        $this->settle($repository, self::OPEN, "Made by Claude{$spent}: a draft to check before merging.".($remaining === [] ? '' : ' '.count($remaining).' advisory(ies) stay after it.'), $key, $open);
+
+        return true;
+    }
+
+    /**
+     * What Claude Code is started with: the team's Anthropic credentials and
+     * settings alone, not the other providers' keys. Null without them.
+     *
+     * @return array<string, string>|null
+     */
+    protected function claudeEnvironment(Repository $repository): ?array
+    {
+        $environment = array_filter(
+            $this->credentials->environment($repository->tenant, ReviewProvider::ClaudeCode->value),
+            fn (string $name): bool => preg_match('/^(ANTHROPIC_[A-Z0-9_]+|CLAUDE_CODE_[A-Z0-9_]+)$/', $name) === 1,
+            ARRAY_FILTER_USE_KEY,
+        );
+
+        return array_key_exists('ANTHROPIC_API_KEY', $environment) || array_key_exists('CLAUDE_CODE_OAUTH_TOKEN', $environment) ? $environment : null;
+    }
+
+    /**
+     * Whether Claude is still to be asked about what the main branch has: the
+     * repository asks for it, Composer could not, and these advisories were not
+     * put to Claude yet, as when the setting was turned on after.
+     *
+     * @param  list<array<string, mixed>>  $found
+     */
+    protected function claudeOwed(Repository $repository, array $found): bool
+    {
+        return $repository->security_update_agent && $found !== []
+            && $repository->security_update_status === self::IMPOSSIBLE
+            && $repository->security_update_agent_for !== $this->claudeFor($found)
+            // Not without a connection to ask with: every audit would run Composer again for nothing.
+            && $this->claudeEnvironment($repository) !== null;
+    }
+
+    /**
+     * The advisories Claude is asked about, as one key.
+     *
+     * @param  list<array<string, mixed>>  $found
+     */
+    protected function claudeFor(array $found): string
+    {
+        // With the versions each names: a corrected range is another question.
+        $names = array_values(array_unique(array_map(fn (array $advisory): string => $this->name($advisory).':'.($advisory['affected_versions'] ?? ''), $found)));
+        sort($names);
+
+        return hash('sha256', implode("\n", $names));
+    }
+
+    /**
+     * Why Claude's patch is not used, or null: one that touches what the host
+     * runs with the repository's secrets once the branch is pushed, a link, a
+     * path git has to quote, or that holds a credential Claude was started with.
+     *
+     * @param  array<string, string>  $environment
+     */
+    protected function patchProblem(string $patch, array $environment): ?string
+    {
+        foreach ($environment as $value) {
+            if (strlen($value) >= 16 && str_contains($patch, $value)) {
+                return 'it holds a credential it was started with.';
+            }
+        }
+
+        if (preg_match('/^((new file mode|new mode|old mode|deleted file mode) 120000|index [0-9a-f]+\.\.[0-9a-f]+ 120000)$/m', $patch) === 1) {
+            return 'it adds or changes a symbolic link.';
+        }
+
+        $paths = [];
+
+        foreach (preg_split('/\R/', $patch) ?: [] as $line) {
+            if (str_starts_with($line, 'diff --git ')) {
+                if (preg_match('#^diff --git a/(\S+) b/(\S+)$#', $line, $match) !== 1) {
+                    return 'it changes a path that git has to quote.';
+                }
+
+                array_push($paths, $match[1], $match[2]);
+            } elseif (preg_match('/^(rename|copy) (from|to) (.+)$/', $line, $match) === 1) {
+                $paths[] = $match[3];
+            }
+        }
+
+        if (! in_array('composer.lock', $paths, true)) {
+            return 'it does not change composer.lock.';
+        }
+
+        foreach (array_unique($paths) as $path) {
+            if (preg_match(self::UNTOUCHABLE, $path) === 1 || str_contains($path, '..')) {
+                return "it changes {$path}, which only a person changes.";
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Why what git staged from Claude's patch is not used, or null: as for the
+     * patch itself, read from the clone's own index.
+     *
+     * @param  list<array{old: string, new: string, path: string}>  $changes
+     */
+    protected function stagedProblem(array $changes): ?string
+    {
+        if (! in_array('composer.lock', array_column($changes, 'path'), true)) {
+            return 'it does not change composer.lock.';
+        }
+
+        foreach ($changes as ['old' => $old, 'new' => $new, 'path' => $path]) {
+            if (preg_match(self::UNTOUCHABLE, $path) === 1) {
+                return "it changes {$path}, which only a person changes.";
+            }
+
+            // A link, or another repository's commit.
+            if (in_array('120000', [$old, $new], true) || in_array('160000', [$old, $new], true)) {
+                return "it changes {$path}, which is a link or a submodule.";
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Whether every package a lock file lists has its name and a version Composer
+     * reads, in both of its lists: one without would read as no package at all.
+     *
+     * @param  array<mixed>  $locked
+     */
+    protected function readsAsLock(array $locked): bool
+    {
+        foreach (['packages', 'packages-dev'] as $list) {
+            if (! array_key_exists($list, $locked)) {
+                continue;
+            }
+
+            if (! is_array($locked[$list])) {
+                return false;
+            }
+
+            foreach ($locked[$list] as $package) {
+                if (! is_array($package) || ! is_string($package['name'] ?? null) || ! is_string($package['version'] ?? null)) {
+                    return false;
+                }
+
+                // A version Composer itself would read: one it cannot reads as no advisory at all.
+                try {
+                    (new VersionParser)->normalize($package['version']);
+                } catch (UnexpectedValueException) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Claude's own words for the pull request: Markdown, without a mention that
+     * notifies someone, HTML, or an image loaded from elsewhere.
+     */
+    protected function claudeText(string $text): string
+    {
+        $text = (string) preg_replace('/(?<![\w`])@(?=\w)/u', "@\u{200B}", mb_substr(trim($text), 0, self::SUMMARY_LENGTH));
+
+        return str_replace(['<', '>', '!['], ['&lt;', '&gt;', '!\['], $text);
+    }
+
+    /**
      * Closes the branch's pull request where it is open, and says why on it.
      */
     protected function close(SourceControl&OpensPullRequests $host, string $branch, string $why): void
@@ -625,12 +995,27 @@ class SecurityUpdate
      * @param  array{updated: list<array{0: string, 1: string, 2: string}>, added: list<string>, removed: list<string>}  $changes
      * @param  list<array<string, mixed>>  $resolved
      * @param  list<array<string, mixed>>  $remaining
+     * @param  array{summary: string, to_check: list<string>, cost: float|null}|null  $claude  what Claude said of the update it made, where it made it
      */
-    protected function description(array $changes, array $resolved, array $remaining, string $main): string
+    protected function description(array $changes, array $resolved, array $remaining, string $main, ?array $claude = null): string
     {
-        $lines = [
+        $lines = $claude === null ? [
             'Moves the Composer packages that have a security advisory to a version without one. Only `composer.lock` changes, and every package the table does not name stays exactly as it was locked.',
             '',
+        ] : [
+            'Moves the Composer packages that have a security advisory to a version without one. Composer could not within `composer.json`, so Claude raised the constraints that held them back and changed the code where the new versions needed it. **A draft: check it before merging.**',
+            '',
+            '### What Claude did',
+            '',
+            $claude['summary'] === '' ? 'Claude said nothing of it.' : $this->claudeText($claude['summary']),
+            '',
+            ...($claude['to_check'] === [] ? [] : ['### To check', '', ...array_map(fn (string $item): string => '- '.$this->claudeText($this->plainText($item)), $claude['to_check']), '']),
+            '### Packages',
+            '',
+        ];
+
+        $lines = [
+            ...$lines,
             '| Package | From | To |',
             '|---|---|---|',
             ...array_map(fn (array $change): string => "| `{$this->plainText($change[0])}` | {$this->plainText($change[1])} | {$this->plainText($change[2])} |", $changes['updated']),
@@ -650,7 +1035,9 @@ class SecurityUpdate
             }
         }
 
-        array_push($lines, '', '---', "Made by Review Central with `composer update --minimal-changes` for the packages above, without installing or running anything of the project. It is built again from `{$this->plainText($main)}` when the lock file there or the advisories change. Closed without a merge, it stays closed until then.");
+        array_push($lines, '', '---', $claude === null
+            ? "Made by Review Central with `composer update --minimal-changes` for the packages above, without installing or running anything of the project. It is built again from `{$this->plainText($main)}` when the lock file there or the advisories change. Closed without a merge, it stays closed until then."
+            : 'Made by Review Central with Claude Code'.($claude['cost'] === null ? '' : sprintf(' for $%.2f', $claude['cost'])).', which read the packages\' code and ran nothing of the project. Claude is asked once for the same advisories: closed without a merge, this is not made again until they change.');
 
         return implode("\n", $lines);
     }

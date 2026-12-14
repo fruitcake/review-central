@@ -241,6 +241,59 @@ class Checkout
         $this->guard($path);
 
         $this->git($repository, $directory, ['add', '--', $path], 'add');
+
+        return $this->pushStaged($repository, $directory, $branch, $message);
+    }
+
+    /**
+     * Applies a patch to a clone and stages what it changed: a git diff, as a
+     * file outside the clone. Nothing of it is run, and its paths are git's to
+     * keep inside the clone.
+     *
+     * @throws CheckoutFailed when the patch does not apply
+     */
+    public function applyPatch(Repository $repository, string $directory, string $patch): void
+    {
+        $this->git($repository, $directory, ['apply', '--index', '--whitespace=nowarn', '--', $patch], 'apply');
+    }
+
+    /**
+     * What is staged in a clone against its commit, as git has it: each path with
+     * its mode before and after, without following renames, and every submodule
+     * whatever the repository says to ignore.
+     *
+     * @return list<array{old: string, new: string, path: string}>
+     *
+     * @throws CheckoutFailed
+     */
+    public function stagedChanges(Repository $repository, string $directory): array
+    {
+        $raw = $this->git($repository, $directory, ['diff', '--cached', '--raw', '--no-renames', '--ignore-submodules=none', '-z'], 'diff');
+        $fields = explode("\0", rtrim($raw, "\0"));
+        $changes = [];
+
+        // ":<old mode> <new mode> <old sha> <new sha> <status>", then the path.
+        for ($index = 0; $index + 1 < count($fields); $index += 2) {
+            if (preg_match('/^:(\d{6}) (\d{6}) /', $fields[$index], $modes) === 1) {
+                $changes[] = ['old' => $modes[1], 'new' => $modes[2], 'path' => $fields[$index + 1]];
+            }
+        }
+
+        return $changes;
+    }
+
+    /**
+     * Commits what is staged in a clone and puts the commit on a branch of the
+     * repository's host, over whatever that branch had, as pushFile() does.
+     *
+     * @return string the commit that was pushed
+     *
+     * @throws CheckoutFailed when the host refuses the push
+     */
+    public function pushStaged(Repository $repository, string $directory, string $branch, string $message): string
+    {
+        $this->guard($branch);
+
         $this->git($repository, $directory, [
             '-c', 'user.name='.CommitAuthor::name(),
             // The connection's own address, so the host shows the commit under its token's account.

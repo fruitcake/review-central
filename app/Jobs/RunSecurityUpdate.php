@@ -29,8 +29,8 @@ class RunSecurityUpdate implements ShouldBeUnique, ShouldQueue
 
     public function __construct(public int $repositoryId)
     {
-        // Above Composer's own limit, with room for the clone and the push.
-        $this->timeout = (int) config('review.security_updates.timeout') + 600;
+        // Above Composer's own limit and Claude's after it, with room for the clone and the push.
+        $this->timeout = (int) config('review.security_updates.timeout') + (int) config('review.security_updates.agent_timeout') + 600;
     }
 
     public function uniqueId(): string

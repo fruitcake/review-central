@@ -1,0 +1,41 @@
+{
+  "disableAllHooks": true,
+  "permissions": {
+    "allow": [
+      "Read",
+      "Grep",
+      "Glob",
+      "Edit",
+      "Write",
+      "Bash(sh .review/skill/security-update-composer.sh *)",
+      "Bash(git diff)",
+      "Bash(git diff *)",
+      "Bash(git status)",
+      "Bash(git status *)",
+      "Bash(php -l *)"
+    ],
+    "deny": [
+      "Edit(.git/**)",
+      "Write(.git/**)",
+      "Edit(.review/**)",
+      "Write(.review/**)",
+      "Edit(.github/**)",
+      "Write(.github/**)",
+      "Edit(.gitlab-ci.yml)",
+      "Write(.gitlab-ci.yml)",
+      "Edit(bitbucket-pipelines.yml)",
+      "Write(bitbucket-pipelines.yml)",
+      "Edit(.circleci/**)",
+      "Write(.circleci/**)",
+      "Edit(.claude/**)",
+      "Write(.claude/**)",
+      "Read(//proc/**)",
+      "WebFetch",
+      "WebSearch",
+      "Task",
+      "Agent",
+      "Skill",
+      "Workflow"
+    ]
+  }
+}

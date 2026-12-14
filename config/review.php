@@ -175,6 +175,12 @@ return [
         // process: the audits and the updates go one after another, and no
         // review waits behind them.
         'queue' => env('REVIEW_SECURITY_UPDATES_QUEUE', 'security'),
+        // Where Composer finds no update that fits composer.json and the
+        // repository asks for it: Claude makes one, at most this many dollars
+        // and seconds, on this model where it is not Claude Code's own.
+        'agent_budget' => env('REVIEW_SECURITY_UPDATES_AGENT_BUDGET', 5),
+        'agent_timeout' => (int) env('REVIEW_SECURITY_UPDATES_AGENT_TIMEOUT', 1800),
+        'agent_model' => env('REVIEW_SECURITY_UPDATES_AGENT_MODEL'),
     ],
 
     /*
