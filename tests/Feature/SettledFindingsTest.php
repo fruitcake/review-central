@@ -26,7 +26,7 @@ beforeEach(function () {
     // The pull request as the host has it: open, at the commit reviewed.
     $this->pullRequest = ['id' => 570, 'state' => 'OPEN', 'source' => ['branch' => ['name' => 'feature/export'], 'commit' => ['hash' => str_repeat('a', 40)]]];
     Http::fake([
-        'api.bitbucket.org/2.0/repositories/*/pullrequests/570' => fn () => $this->pullRequest === null ? Http::response([], 503) : Http::response($this->pullRequest),
+        'api.bitbucket.org/2.0/repositories/*/pullrequests/570' => fn () => $this->pullRequest === null ? Http::response([], 503) : Http::response($this->pullRequest === [] ? null : $this->pullRequest),
         '*' => Http::response([]),
     ]);
 
@@ -222,6 +222,10 @@ it('keeps what the reviewer agreed to for a later try while the host cannot say 
     $this->pullRequest = null;
 
     applySettled($this->run)->assertReleased(60);
+    applySettled($this->run, ['F1'])->assertReleased(60);
+
+    // Nothing to read, as under GitHub's rate limit, is no answer either.
+    $this->pullRequest = [];
     applySettled($this->run, ['F1'])->assertReleased(60);
 
     expect($this->published)->toBeEmpty()

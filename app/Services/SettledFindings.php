@@ -261,6 +261,11 @@ class SettledFindings
             return null;
         }
 
+        // Nothing to read, as GitHub gives under its rate limit: no answer either.
+        if (! is_array($pullRequest) || $pullRequest === []) {
+            return null;
+        }
+
         $head = (string) ($pullRequest['source']['commit']['hash'] ?? '');
 
         return strtoupper((string) ($pullRequest['state'] ?? '')) === 'OPEN' && ReviewContext::isSameCommit($head, (string) $run->commit);
