@@ -10,6 +10,7 @@ use App\Models\OpenPullRequest;
 use App\Models\ReviewQuestion;
 use App\Models\ReviewRun;
 use App\Runners\RunConclusion;
+use Carbon\CarbonInterface;
 use Illuminate\Support\Collection;
 use Throwable;
 
@@ -36,7 +37,7 @@ class SettledFindings
      * The review's open findings that someone dismissed, nobody judged valid, and
      * the reviewer has not been asked about since: a check of them waiting or
      * running counts, so a verdict on another finding asks nothing twice. None on
-     * a pull request that is closed.
+     * a pull request that is closed, or moved on from the commit reviewed.
      *
      * @return list<string>
      */
@@ -62,16 +63,17 @@ class SettledFindings
                 continue;
             }
 
+            // Asked after its last verdict; one given the same second is asked again, to be sure.
             $latest = $given->max('updated_at');
-            $asked = $checks->contains(fn (ReviewQuestion $check): bool => in_array($id, $check->recheck ?? [], true) && $check->created_at >= $latest);
+            $asked = $checks->contains(fn (ReviewQuestion $check): bool => in_array($id, $check->recheck ?? [], true) && $check->created_at > $latest);
 
             if (! $asked) {
                 $pending[] = $id;
             }
         }
 
-        // A pull request closed meanwhile is asked nothing of.
-        return $pending !== [] && $this->isOpen($run) ? $pending : [];
+        // A pull request closed or pushed to meanwhile is asked nothing of: the next review checks it.
+        return $pending !== [] && $this->isCurrent($run) ? $pending : [];
     }
 
     /**
@@ -80,12 +82,16 @@ class SettledFindings
      * tasks, the description and the approval follow, and the commit's build
      * status once nothing holds the merge any more.
      *
+     * A finding whose verdicts changed after the reviewer was asked is left: what
+     * it agreed to is not what the team says now, and it is asked again.
+     *
      * @param  list<string>  $agreed  the findings the reviewer agreed to leave
-     * @return array{acknowledged: list<string>, false_positive: list<string>, published?: array<string, mixed>}
+     * @param  CarbonInterface  $asked  when it was asked
+     * @return array{acknowledged: list<string>, false_positive: list<string>, changed: list<string>, published?: array<string, mixed>}
      */
-    public function apply(ReviewRun $run, array $agreed): array
+    public function apply(ReviewRun $run, array $agreed, CarbonInterface $asked): array
     {
-        $settled = ['acknowledged' => [], 'false_positive' => []];
+        $settled = ['acknowledged' => [], 'false_positive' => [], 'changed' => []];
 
         if (! $this->settles($run)) {
             return $settled;
@@ -103,6 +109,12 @@ class SettledFindings
                 continue;
             }
 
+            if (($verdicts[$id] ?? collect())->contains(fn (FindingVerdict $verdict): bool => $verdict->updated_at >= $asked)) {
+                $settled['changed'][] = $id;
+
+                continue;
+            }
+
             // Wrong outweighs left on purpose: it is what the team counts the review by.
             $status = $kinds->contains(FindingVerdictKind::Wrong) ? 'false_positive' : 'acknowledged';
             $findings[$index]['status'] = $status;
@@ -111,9 +123,9 @@ class SettledFindings
             $settled[$status][] = $id;
         }
 
-        // Nothing that moved, or a pull request that is closed: nothing is changed.
-        if (($settled['acknowledged'] === [] && $settled['false_positive'] === []) || ! $this->isOpen($run)) {
-            return ['acknowledged' => [], 'false_positive' => []];
+        // Nothing that moved, or a pull request that is closed or pushed to: nothing is changed.
+        if (($settled['acknowledged'] === [] && $settled['false_positive'] === []) || ! $this->isCurrent($run)) {
+            return ['acknowledged' => [], 'false_positive' => [], 'changed' => $settled['changed']];
         }
 
         $failOn = $run->fail_on ?? ReviewPublisher::DEFAULT_FAIL_ON;
@@ -148,19 +160,26 @@ class SettledFindings
     }
 
     /**
-     * Whether another open pull request's newest review is of this same commit,
-     * however the host wrote it, and failed: the commit has one status, which a
-     * settled review here would turn green over it.
+     * Whether another open pull request still at this same commit, however the
+     * host wrote it, has a newest review, no trial, of it that failed: the commit
+     * has one status, which a settled review here would turn green over it.
      */
     protected function failsElsewhere(ReviewRun $run): bool
     {
         $others = OpenPullRequest::query()
             ->where('repository_id', $run->repository_id)
             ->where('pull_request_id', '!=', $run->pull_request_id)
-            ->pluck('pull_request_id');
+            ->get(['pull_request_id', 'commit'])
+            ->filter(fn (OpenPullRequest $other): bool => ReviewContext::isSameCommit((string) $other->commit, (string) $run->commit));
 
-        return $others->contains(function (int $pullRequestId) use ($run): bool {
-            $latest = $this->feedback->latestRun($run->repository, $pullRequestId);
+        return $others->contains(function (OpenPullRequest $other) use ($run): bool {
+            $latest = ReviewRun::query()
+                ->where('repository_id', $run->repository_id)
+                ->where('pull_request_id', $other->pull_request_id)
+                ->whereIn('status', PullRequestFeedback::REPORTED)
+                ->where('custom', false)
+                ->latest('started_at')
+                ->first();
 
             return $latest !== null && ReviewContext::isSameCommit((string) $latest->commit, (string) $run->commit)
                 && strtoupper((string) $latest->result) === 'FAILED';
@@ -191,23 +210,26 @@ class SettledFindings
     }
 
     /**
-     * Whether the pull request is still open, where the review is on it: a merged
-     * or declined one has no merge left to hold, and is not written to.
+     * Whether the pull request is still open at the commit reviewed, where the
+     * review is on it: a merged or declined one has no merge left to hold, and one
+     * pushed to has a review coming of code nobody checked here.
      */
-    protected function isOpen(ReviewRun $run): bool
+    protected function isCurrent(ReviewRun $run): bool
     {
         if (! $this->publishes($run)) {
             return true;
         }
 
         try {
-            $state = $run->repository->sourceControl()->getPullRequest((string) $run->pull_request_id)['state'] ?? null;
+            $pullRequest = $run->repository->sourceControl()->getPullRequest((string) $run->pull_request_id);
         } catch (Throwable $exception) {
             report($exception);
 
             return false;
         }
 
-        return strtoupper((string) $state) === 'OPEN';
+        $head = (string) ($pullRequest['source']['commit']['hash'] ?? '');
+
+        return strtoupper((string) ($pullRequest['state'] ?? '')) === 'OPEN' && ReviewContext::isSameCommit($head, (string) $run->commit);
     }
 }

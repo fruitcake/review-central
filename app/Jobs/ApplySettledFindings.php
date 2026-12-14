@@ -9,6 +9,7 @@ use App\Services\ReviewHandover;
 use App\Services\ReviewLock;
 use App\Services\ReviewQuestions;
 use App\Services\SettledFindings;
+use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Queue\ShouldBeUniqueUntilProcessing;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
@@ -42,8 +43,9 @@ class ApplySettledFindings implements ShouldBeUniqueUntilProcessing, ShouldQueue
 
     /**
      * @param  list<string>|null  $agreed  the findings the reviewer agreed to leave; none yet: ask it
+     * @param  string|null  $asked  when it was asked, so a verdict changed since is asked about again
      */
-    public function __construct(public int $runId, public ?array $agreed = null)
+    public function __construct(public int $runId, public ?array $agreed = null, public ?string $asked = null)
     {
         // The reviews' queue, whose workers wait long enough for a publish of many findings.
         $this->onConnection(config('review.container.connection') ?: null)
@@ -69,7 +71,7 @@ class ApplySettledFindings implements ShouldBeUniqueUntilProcessing, ShouldQueue
             return;
         }
 
-        if ($this->agreed === []) {
+        if ($this->agreed === [] || $this->asked === null) {
             return;
         }
 
@@ -84,11 +86,16 @@ class ApplySettledFindings implements ShouldBeUniqueUntilProcessing, ShouldQueue
 
         try {
             // Read again under the lock: a job before this one may have just settled it.
-            $settled->apply($run->refresh(), $this->agreed);
+            $applied = $settled->apply($run->refresh(), $this->agreed, CarbonImmutable::parse($this->asked));
         } finally {
             // A review turned away meanwhile starts now, as after any review, also one
             // of this same commit: nothing was reviewed here.
             ReviewHandover::release($run->repository, $run->branch, '', $holder);
+        }
+
+        // What the team changed while the reviewer checked is asked about again.
+        if ($applied['changed'] !== []) {
+            self::dispatch($run->getKey());
         }
     }
 }

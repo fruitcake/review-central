@@ -932,7 +932,8 @@ it('has the reviewer check the findings the team dismissed, settles those it agr
         ->not->toContain('ai-settled');
 
     // Only what it agreed to leave is settled, by the job that publishes.
-    Queue::assertPushed(ApplySettledFindings::class, fn (ApplySettledFindings $job): bool => $job->runId === $run->id && $job->agreed === ['F7']);
+    Queue::assertPushed(ApplySettledFindings::class, fn (ApplySettledFindings $job): bool => $job->runId === $run->id && $job->agreed === ['F7']
+        && $job->asked === $question->created_at->toIso8601String());
 
     // Under F2, as the review's own word; F5's thread already ends with it.
     $posted = Http::recorded(fn (Request $request): bool => $request->method() === 'POST')->map(fn (array $pair): array => $pair[0]->data())->values();
@@ -948,13 +949,15 @@ it('has the reviewer check the findings the team dismissed, settles those it agr
 
     // Pushed to since the review, and a finding left out: nothing is said on the pull request, and the page says what was not answered.
     $this->head = str_repeat('b', 40);
-    $again = app(ReviewQuestions::class)->recheck($run, ['F2', 'F5']);
-    fakeReviewer(['type' => 'result', 'result' => '', 'structured_output' => ['findings' => [['id' => 'F2', 'agrees' => false, 'reply' => 'cell() only quotes.']]]]);
+    $again = app(ReviewQuestions::class)->recheck($run, ['F2', 'F5', 'F7']);
+    fakeReviewer(['type' => 'result', 'result' => '', 'structured_output' => ['findings' => [['id' => 'F2', 'agrees' => false, 'reply' => 'cell() only quotes.'], ['id' => 'F7', 'agrees' => true, 'reply' => '']]]]);
 
     app(QuestionAnswer::class)->give($again);
 
+    // Nor settled: what it agreed to is about code the review did not read.
+    Queue::assertPushed(ApplySettledFindings::class, 1);
     expect(Http::recorded(fn (Request $request): bool => $request->method() === 'POST'))->toHaveCount(1)
-        ->and($again->refresh()->answer)->toBe("F2: not agreed; it stays open. cell() only quotes.\nF5: not answered; it stays open for the next review.\n\nNothing was said on the pull request: it was pushed to after the review, and the next review checks the code as it is.");
+        ->and($again->refresh()->answer)->toBe("F2: not agreed; it stays open. cell() only quotes.\nF5: not answered; it stays open for the next review.\nF7: agreed.\n\nNothing was said or settled on the pull request: it was pushed to after the review, and the next review checks the code as it is.");
 
     // A follow-up typed on the page follows up on a question someone asked, not on a recheck.
     $user->tenants()->attach($this->repository->tenant);

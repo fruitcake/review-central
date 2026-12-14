@@ -253,7 +253,7 @@ class QuestionAnswer
 
             if (($checked['agrees'] ?? null) === true) {
                 $agreed[] = $id;
-                $lines[] = "{$id}: agreed; it holds the merge no longer.";
+                $lines[] = $moved ? "{$id}: agreed." : "{$id}: agreed; it holds the merge no longer.";
 
                 continue;
             }
@@ -278,12 +278,13 @@ class QuestionAnswer
             }
         }
 
-        // Settled by the job that publishes, under the branch's lock.
-        if ($agreed !== [] && $question->review_run_id !== null) {
-            ApplySettledFindings::dispatch($question->review_run_id, $agreed);
+        // Settled by the job that publishes, under the branch's lock; never on a check
+        // of code the review did not read.
+        if ($agreed !== [] && ! $moved && $question->review_run_id !== null) {
+            ApplySettledFindings::dispatch($question->review_run_id, $agreed, $question->created_at->toIso8601String());
         }
 
-        return implode("\n", $lines).($moved ? "\n\nNothing was said on the pull request: it was pushed to after the review, and the next review checks the code as it is." : '');
+        return implode("\n", $lines).($moved ? "\n\nNothing was said or settled on the pull request: it was pushed to after the review, and the next review checks the code as it is." : '');
     }
 
     /**
