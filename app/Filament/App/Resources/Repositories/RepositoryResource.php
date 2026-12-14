@@ -164,10 +164,12 @@ class RepositoryResource extends Resource
                     ->visible(fn (?Repository $record, string $operation): bool => $operation === 'edit' && $record !== null && DependencyAudit::mode($record) !== null && DependencyAudit::deployments($record) !== null)
                     ->helperText(__('The environment that is live, of those the repository deploys to. The audit also checks the lock file of the commit it runs, when that is another than the main branch\'s. Left empty, it is the first environment of the type Production; choose it when another one is live.')),
                 DependencyAudit::repositoryField(fn (Get $get): ?Connection => self::connections()->whereKey($get('connection_id'))->first()),
-                Toggle::make('security_update_agent')
+                Select::make('security_update_agent')
                     ->label(__('When Composer finds no update, ask Claude'))
+                    ->boolean()
+                    ->placeholder(fn (): string => CurrentTenant::get()->security_update_agent ? __('As the team: yes') : __('As the team: no'))
                     ->visible(fn (?Repository $record, string $operation): bool => $operation === 'edit' && $record !== null && DependencyAudit::mode($record) !== null)
-                    ->helperText(__('Where no version without the advisory fits composer.json, Claude raises the constraints that hold it back and changes the code where the new versions need it, with this team\'s Anthropic connection and at most $:budget a time. It runs nothing of the project, and its update is opened as a draft pull request to check. It is asked once for the same advisories.', ['budget' => config('review.security_updates.agent_budget')])),
+                    ->helperText(__('Where no version without the advisory fits composer.json, Claude raises the constraints that hold it back and changes the code where the new versions need it, with this team\'s Anthropic connection and at most $:budget a time. It runs nothing of the project, and its update is opened as a draft pull request to check. It is asked once for the same advisories. The team\'s default is under Review defaults.', ['budget' => config('review.security_updates.agent_budget')])),
                 CheckboxList::make('review_stack')
                     ->label(__('Stack'))
                     ->options(fn (): array => array_combine($stacks = ReviewStack::known(CurrentTenant::get()), array_map('ucfirst', $stacks)))

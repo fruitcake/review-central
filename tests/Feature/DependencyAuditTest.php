@@ -863,6 +863,28 @@ it('asks Claude where Composer finds no update that fits, and opens what it made
         && str_contains($request['description'], 'Claude Code for $0.42'));
 });
 
+it('asks Claude by the team\'s default where a repository sets none of its own', function (bool $team, ?bool $repository, bool $asked) {
+    Connection::factory()->anthropic('sk-ant-claude-key-0001')->create(['tenant_id' => $this->repository->tenant_id]);
+    $this->repository->tenant->update(['security_update_agent' => $team]);
+    $this->repository->forceFill(['security_update_agent' => $repository])->save();
+    ($this->hosts)($this->vulnerable);
+    $steps = ($this->composer)(null, 2, "Your requirements could not be resolved to an installable set of packages.\n", claude: [
+        'patch' => claudePatch('composer.json', 'composer.lock'),
+        'lock' => $this->updated,
+        'output' => ['result' => 'resolved', 'summary' => 'Raised it.'],
+    ]);
+
+    app(SecurityUpdate::class)->run($this->repository);
+
+    expect(isset($steps['claude']))->toBe($asked)
+        ->and($this->repository->refresh()->security_update_status)->toBe($asked ? SecurityUpdate::OPEN : SecurityUpdate::IMPOSSIBLE);
+})->with([
+    'the team asks' => [true, null, true],
+    'the repository does not, over the team' => [true, false, false],
+    'the repository does, over the team' => [false, true, true],
+    'nobody asks' => [false, null, false],
+]);
+
 it('uses no patch of Claude\'s that the host would run with its secrets, that adds a link or that holds its key', function (string $patch, string $why) {
     Connection::factory()->anthropic('sk-ant-claude-key-0001')->create(['tenant_id' => $this->repository->tenant_id]);
     $this->repository->forceFill(['security_update_agent' => true])->save();
@@ -1546,6 +1568,31 @@ it('lets an admin set on the repository what is done about its advisories', func
         ->assertHasNoActionErrors();
 
     expect($this->repository->refresh()->security_updates)->toBe(DependencyAudit::FIX);
+});
+
+it('lets an admin have the repository ask Claude or not, or follow the team', function () {
+    ($this->mode)(DependencyAudit::CHECK);
+    $this->repository->tenant->update(['security_update_agent' => true]);
+    ($this->actingAsAdmin)();
+
+    livewire(ViewRepository::class, ['record' => $this->repository->id])
+        ->mountAction('edit')
+        ->assertFormFieldExists('security_update_agent', 'mountedActionSchema0', fn (Select $field): bool => $field->getPlaceholder() === 'As the team: yes');
+
+    foreach ([false, true, null] as $choice) {
+        livewire(ViewRepository::class, ['record' => $this->repository->id])
+            ->callAction('edit', ['security_update_agent' => $choice])
+            ->assertHasNoActionErrors();
+
+        expect($this->repository->refresh()->security_update_agent)->toBe($choice);
+    }
+
+    // What it holds is what the form shows again.
+    $this->repository->forceFill(['security_update_agent' => false])->save();
+
+    livewire(ViewRepository::class, ['record' => $this->repository->id])
+        ->mountAction('edit')
+        ->assertActionDataSet(['security_update_agent' => false]);
 });
 
 it('makes the pull request an admin asks for on the page, where the setting opens none, after auditing again', function () {
