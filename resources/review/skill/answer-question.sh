@@ -12,6 +12,10 @@
 # review-answer.json, Claude Code's own result: the answer as `result`, what it
 # cost as `total_cost_usd`. The worker posts the answer; this step has no
 # credential for the repository's host. Exits 1 when there is no answer.
+#
+# With REVIEW_RECHECK=true it is no question but the findings the team called
+# wrong, to check against the code: the answer is then the structured output of
+# recheck.schema.json, one verdict a finding.
 set -u
 
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -50,15 +54,24 @@ fi
 SESSION=""
 [ -s "$HOME/.review-session" ] && SESSION=$(head -n 1 "$HOME/.review-session" | tr -cd 'A-Za-z0-9-')
 
+RECHECK=false
+[ "${REVIEW_RECHECK:-false}" = "true" ] && RECHECK=true
+
 # The question goes in as text after the instructions, never through a shell.
 PROMPT=$(mktemp)
 {
+  if [ "$RECHECK" = "true" ]; then
+    cat "$HERE/recheck-prompt.md"
+    printf '\nThe findings:\n\n'
+    printf '%s\n' "$REVIEW_QUESTION"
+  else
   cat "$HERE/question-prompt.md"
   if [ "${REVIEW_QUESTION_WEB_SEARCH:-false}" = "true" ]; then
     printf '\n%s\n' "- You may search the web for public documentation, such as a package's release notes or changelog, where the repository cannot answer. Search with public names and versions only, never with code, names, paths or anything else from this repository, the pull request or a ticket, and say which source an answer rests on. Each search is checked first, and one with a word that is not public is refused."
   fi
   printf '\nThe question:\n\n'
   printf '%s\n' "$REVIEW_QUESTION"
+  fi
 } > "$PROMPT"
 
 # With the review's own permissions, less its plugins and subagents: the question
@@ -106,6 +119,7 @@ ask() {
       --verbose \
       --max-budget-usd "${REVIEW_QUESTION_BUDGET:-2}" \
       ${CLAUDE_REVIEW_MODEL:+--model "$CLAUDE_REVIEW_MODEL"} \
+      ${SCHEMA:+--json-schema "$SCHEMA"} \
       < "$PROMPT"
     echo $? > .answer-exit
   } | tee "$_stream" | jq -r --unbuffered '
@@ -122,6 +136,9 @@ ask() {
   rm -f "$_stream" .answer-exit
   return "$_rc"
 }
+
+SCHEMA=""
+[ "$RECHECK" = "true" ] && SCHEMA=$(cat "$HERE/recheck.schema.json")
 
 rm -f review-answer.json
 reviewer_env_report 'ANTHROPIC_API_KEY|ANTHROPIC_BASE_URL|CLAUDE_CODE_[A-Z0-9_]+|CLAUDE_CONFIG_DIR'
@@ -146,7 +163,12 @@ else
 fi
 rm -f "$PROMPT"
 
-if ! jq -e '(.result | type) == "string" and (.result | length) > 0 and (.is_error != true)' review-answer.json > /dev/null 2>&1; then
+if [ "$RECHECK" = "true" ]; then
+  ANSWERED='(.structured_output | type) == "object" and (.is_error != true)'
+else
+  ANSWERED='(.result | type) == "string" and (.result | length) > 0 and (.is_error != true)'
+fi
+if ! jq -e "$ANSWERED" review-answer.json > /dev/null 2>&1; then
   echo "Claude Code gave no answer."
   exit 1
 fi

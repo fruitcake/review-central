@@ -1,0 +1,153 @@
+<?php
+
+use App\Enums\FindingVerdictKind;
+use App\Filament\App\Resources\ReviewRuns\Pages\ViewReviewRun;
+use App\Jobs\AnswerReviewQuestion;
+use App\Jobs\ApplySettledFindings;
+use App\Models\Connection;
+use App\Models\FindingVerdict;
+use App\Models\Repository;
+use App\Models\ReviewQuestion;
+use App\Models\ReviewRun;
+use App\Models\User;
+use App\Services\ReviewLock;
+use App\Services\ReviewPublisher;
+use Filament\Facades\Filament;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
+
+use function Pest\Livewire\livewire;
+
+beforeEach(function () {
+    config(['review.docker.enabled' => true]);
+    Queue::fake();
+    Http::fake(['*' => Http::response([])]);
+
+    $this->repository = Repository::factory()->create(['slug' => 'shop']);
+    Connection::factory()->anthropic('sk-ant-one')->create(['tenant_id' => $this->repository->tenant_id]);
+    $this->member = User::factory()->create(['name' => 'Sam Sample']);
+    $this->member->tenants()->attach($this->repository->tenant);
+    $this->colleague = User::factory()->create();
+    $this->colleague->tenants()->attach($this->repository->tenant);
+
+    $this->run = makeRun($this->repository, [
+        ['id' => 'F1', 'severity' => 'HIGH', 'status' => 'new', 'title' => 'Unescaped CSV cell'],
+        ['id' => 'F2', 'severity' => 'MEDIUM', 'status' => 'open', 'title' => 'Wrong delimiter'],
+        ['id' => 'F3', 'severity' => 'HIGH', 'status' => 'new', 'title' => 'No limit on the export'],
+        ['id' => 'F4', 'severity' => 'HIGH', 'status' => 'fixed', 'title' => 'Export without a tenant'],
+    ]);
+
+    // What the review is published with, here: the publisher itself is tested on its own.
+    $this->published = collect();
+    $this->mock(ReviewPublisher::class)->shouldReceive('publish')->andReturnUsing(function (Repository $repository, ReviewRun $run, string $mode, bool $tasks, string $failOn): array {
+        $this->published->push(['findings' => array_column($run->findings, 'status', 'id'), 'result' => $run->result, 'mode' => $mode, 'fail_on' => $failOn]);
+
+        return ['published' => true];
+    });
+});
+
+/**
+ * @param  list<array<string, mixed>>  $findings
+ */
+function makeRun(Repository $repository, array $findings, array $more = []): ReviewRun
+{
+    return ReviewRun::query()->create([
+        'tenant_id' => $repository->tenant_id, 'repository_id' => $repository->id, 'workspace' => 'acme', 'slug' => 'shop',
+        'branch' => 'feature/export', 'commit' => str_repeat('a', 40), 'pull_request_id' => 570, 'status' => ReviewRun::STATUS_FINISHED,
+        'result' => 'FAILED', 'fail_on' => 'medium', 'started_at' => now(), 'finished_at' => now(), 'findings' => $findings, ...$more,
+    ]);
+}
+
+function verdict(ReviewRun $run, User $user, string $finding, FindingVerdictKind $verdict): void
+{
+    FindingVerdict::query()->create(['review_run_id' => $run->id, 'user_id' => $user->id, 'finding_id' => $finding, 'verdict' => $verdict]);
+}
+
+function applySettled(ReviewRun $run): ApplySettledFindings
+{
+    $job = (new ApplySettledFindings($run->id))->withFakeQueueInteractions();
+    app()->call([$job, 'handle']);
+
+    return $job;
+}
+
+it('stops a dismissed finding holding the merge at once, as the next review would, and has the reviewer check those called wrong', function () {
+    verdict($this->run, $this->member, 'F1', FindingVerdictKind::Wrong);
+    // Wrong outweighs left on purpose.
+    verdict($this->run, $this->colleague, 'F1', FindingVerdictKind::NotAProblem);
+    verdict($this->run, $this->member, 'F2', FindingVerdictKind::NotAProblem);
+    // One someone in the team judged valid stays.
+    verdict($this->run, $this->member, 'F3', FindingVerdictKind::NotAProblem);
+    verdict($this->run, $this->colleague, 'F3', FindingVerdictKind::Valid);
+    // A settled finding is not settled again.
+    verdict($this->run, $this->member, 'F4', FindingVerdictKind::Wrong);
+
+    applySettled($this->run);
+
+    expect($this->published->sole())->toBe([
+        'findings' => ['F1' => 'false_positive', 'F2' => 'acknowledged', 'F3' => 'new', 'F4' => 'fixed'],
+        'result' => 'FAILED',
+        'mode' => 'both',
+        'fail_on' => 'medium',
+    ])->and($this->run->refresh()->result)->toBe('FAILED');
+
+    expect(ReviewQuestion::query()->sole()->only(['review_run_id', 'recheck', 'comment_id']))->toBe(['review_run_id' => $this->run->id, 'recheck' => ['F1'], 'comment_id' => null]);
+    Queue::assertPushed(AnswerReviewQuestion::class, 1);
+
+    // With F3 dismissed by everyone who judged it, nothing holds the merge any more.
+    FindingVerdict::query()->where('finding_id', 'F3')->where('user_id', $this->colleague->id)->delete();
+
+    applySettled($this->run);
+
+    expect($this->published->last()['findings'])->toMatchArray(['F3' => 'acknowledged'])
+        ->and($this->run->refresh()->result)->toBe('PASSED')
+        // Nothing called wrong this time: no second recheck.
+        ->and(ReviewQuestion::query()->count())->toBe(1);
+});
+
+it('settles nothing on a review that is no longer the newest, a trial, or one nobody dismissed anything of', function (string $case) {
+    verdict($this->run, $this->member, 'F1', $case === 'valid' ? FindingVerdictKind::Valid : FindingVerdictKind::Wrong);
+
+    match ($case) {
+        'newer' => makeRun($this->repository, [], ['commit' => str_repeat('b', 40), 'started_at' => now()->addMinute()]),
+        'trial' => $this->run->forceFill(['custom' => true])->save(),
+        default => null,
+    };
+
+    applySettled($this->run);
+
+    expect($this->published)->toBeEmpty()
+        ->and($this->run->refresh()->findings[0]['status'])->toBe('new')
+        ->and(ReviewQuestion::query()->exists())->toBeFalse();
+})->with(['newer', 'trial', 'valid']);
+
+it('waits for a review of the branch that is running, which would publish over it', function () {
+    verdict($this->run, $this->member, 'F1', FindingVerdictKind::Wrong);
+    ReviewLock::acquire($this->repository, 'feature/export', '4711');
+
+    applySettled($this->run)->assertReleased(60);
+
+    expect($this->published)->toBeEmpty()
+        ->and(ReviewLock::heldBy($this->repository, 'feature/export'))->toBe('4711');
+
+    ReviewLock::release($this->repository, 'feature/export', '4711');
+    applySettled($this->run)->assertNotReleased();
+
+    expect($this->published)->toHaveCount(1)
+        ->and(ReviewLock::heldBy($this->repository, 'feature/export'))->toBeNull();
+});
+
+it('settles what is dismissed on the review\'s page a minute later, so verdicts in a row come to one publish', function () {
+    $this->actingAs($this->member);
+    Filament::setCurrentPanel(Filament::getPanel('app'));
+    Filament::setTenant($this->repository->tenant);
+    Filament::bootCurrentPanel();
+
+    livewire(ViewReviewRun::class, ['record' => $this->run->uuid])->call('judge', 'F3', 'valid');
+
+    Queue::assertNotPushed(ApplySettledFindings::class);
+
+    livewire(ViewReviewRun::class, ['record' => $this->run->uuid])->call('judge', 'F1', 'not_a_problem');
+
+    Queue::assertPushed(ApplySettledFindings::class, fn (ApplySettledFindings $job): bool => $job->runId === $this->run->id && $job->delay !== null);
+});

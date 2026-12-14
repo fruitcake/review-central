@@ -1,0 +1,21 @@
+{
+  "type": "object",
+  "description": "What the reviewer found when it checked the findings the team called wrong against the code. answer-question.sh passes it to `claude -p --json-schema` when REVIEW_RECHECK is set.",
+  "properties": {
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "string", "description": "The finding's id, as given."},
+          "borne_out": {"type": "boolean", "description": "True when the code bears out the team that the finding is wrong."},
+          "reply": {"type": "string", "description": "Only where borne_out is false: one or two sentences for the finding's thread, with the file:line the finding rests on. Empty otherwise."}
+        },
+        "required": ["id", "borne_out", "reply"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["findings"],
+  "additionalProperties": false
+}

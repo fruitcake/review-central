@@ -89,6 +89,9 @@ class ReviewPublisher
      */
     public const REPLY_MARKER = '[//]: # (ai-review-reply)';
 
+    /** What the review says under a finding a person called wrong, where it has nothing to add. */
+    public const FALSE_POSITIVE_LINE = 'Marked as a false positive.';
+
     /**
      * How each status reads in the findings table.
      *
@@ -702,7 +705,7 @@ class ReviewPublisher
                             'fixed' => 'Fixed in '.$this->describeCommit($repository, $commit).'.',
                             // A person's decision, which the review does not
                             // override; its comment on it replaces the plain line.
-                            'false_positive' => $reply !== '' ? $reply : 'Marked as a false positive.',
+                            'false_positive' => $reply !== '' ? $reply : self::FALSE_POSITIVE_LINE,
                             default => 'Acknowledged; leaving this as it is.',
                         }
                         ."\n\n".self::REPLY_MARKER,

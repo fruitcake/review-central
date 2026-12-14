@@ -7,6 +7,7 @@ use App\Enums\TicketStyle;
 use App\Filament\Admin\Pages\Settings;
 use App\Filament\TenantRole;
 use App\Jobs\AnswerReviewQuestion;
+use App\Jobs\ApplySettledFindings;
 use App\Jobs\CheckOpenFindings;
 use App\Jobs\RunContainerReview;
 use App\Mcp\Servers\AgentServer;
@@ -571,6 +572,23 @@ it('tells a GitHub repository from a Bitbucket one of the same name by the remot
     AgentServer::actingAs($this->member)
         ->tool(ReviewRulesTool::class, ['repository' => 'git@github.com:acme/shop.git', 'connection' => $app->connection_id])
         ->assertStructuredContentCount(0, 'rules');
+});
+
+it('puts a dismissal on the pull request without a new review, and nothing for a finding judged valid', function () {
+    $settle = fn (array $findings) => AgentServer::actingAs($this->member)
+        ->tool(SettleFindingsTool::class, ['repository' => 'acme/shop', 'pull_request_id' => 570, 'review_id' => $this->run->uuid, 'findings' => $findings]);
+
+    $settle([['finding_id' => 'F2', 'verdict' => 'valid']])
+        ->assertOk()
+        ->assertStructuredContentMissingPath('merge');
+
+    Queue::assertNotPushed(ApplySettledFindings::class);
+
+    $settle([['finding_id' => 'F2', 'verdict' => 'wrong', 'reason' => 'handled_elsewhere']])
+        ->assertOk()
+        ->assertSee('stop holding the merge on the pull request shortly, without a new review');
+
+    Queue::assertPushed(ApplySettledFindings::class, fn (ApplySettledFindings $job): bool => $job->runId === $this->run->id);
 });
 
 it('settles several findings at once: verdicts with why, and replies in their threads under the user\'s name', function () {

@@ -8,6 +8,7 @@ use App\Enums\FindingVerdictKind;
 use App\Enums\FindingVerdictReason;
 use App\Exceptions\ActionRefused;
 use App\Exceptions\RepositoryNotFound;
+use App\Jobs\ApplySettledFindings;
 use App\Models\Repository;
 use App\Models\ReviewRun;
 use App\Models\User;
@@ -19,6 +20,7 @@ use Throwable;
  * Settles a pull request's findings in one go, as a person would one by one: for
  * each, what they think of it (valid, not a problem, wrong) with why, and where it
  * needs one, a reply in its thread on the pull request, which the next review reads.
+ * What was dismissed is put on the pull request at once ({@see SettledFindings}).
  */
 class FindingSettlement
 {
@@ -33,7 +35,7 @@ class FindingSettlement
 
     public const AS_CONNECTION = 'the team\'s connection, with your name above it';
 
-    public function __construct(protected PullRequestFeedback $feedback, protected FindingFeedback $verdicts, protected PersonalConnections $personal, protected CommentReplies $replies) {}
+    public function __construct(protected PullRequestFeedback $feedback, protected FindingFeedback $verdicts, protected PersonalConnections $personal, protected CommentReplies $replies, protected SettledFindings $settledFindings) {}
 
     /**
      * Every verdict is checked before any is stored, and all are stored or none.
@@ -69,8 +71,17 @@ class FindingSettlement
         $replies = array_filter($settled, fn (array $item): bool => filled($item['reply']));
         ['errors' => $posted, 'as' => $as] = $replies === [] ? ['errors' => [], 'as' => []] : $this->reply($user, $repository, $pullRequest['id'], $run, $replies);
 
+        // After the replies, so the threads say why before the review settles them.
+        $dismissed = array_filter($settled, fn (array $item): bool => $item['verdict'] !== null && ! $item['verdict']->accepts());
+        $applies = $dismissed !== [] && $this->settledFindings->settles($run);
+
+        if ($applies) {
+            ApplySettledFindings::dispatch($run->getKey());
+        }
+
         return [
             'review' => $run->uuid,
+            ...($applies ? ['merge' => 'The findings dismissed here stop holding the merge on the pull request shortly, without a new review. The reviewer then checks those called wrong against the code, and says so in their threads where the code does not bear that out.'] : []),
             'findings' => array_map(fn (array $item): array => array_filter([
                 'finding_id' => $item['finding_id'],
                 'verdict' => $item['verdict']->value ?? 'none',

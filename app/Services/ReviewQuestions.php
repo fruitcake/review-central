@@ -318,6 +318,42 @@ class ReviewQuestions
     }
 
     /**
+     * Has the reviewer check the findings of a review the team called wrong
+     * against the code, as the next review would, and say so in a finding's
+     * thread where the code does not bear the person out. Their decision stands
+     * either way. Nothing where an answer cannot be had here.
+     *
+     * @param  list<string>  $findings  the ids
+     */
+    public function recheck(ReviewRun $run, array $findings): ?ReviewQuestion
+    {
+        $repository = $run->repository;
+
+        if ($findings === [] || $run->pull_request_id === null || $this->refusal($repository, $run->pull_request_id) !== null) {
+            return null;
+        }
+
+        $question = ReviewQuestion::query()->create([
+            'tenant_id' => $repository->tenant_id,
+            'repository_id' => $repository->getKey(),
+            'pull_request_id' => $run->pull_request_id,
+            'review_run_id' => $run->getKey(),
+            'branch' => $run->branch,
+            'comment_id' => null,
+            'author' => 'Review Central',
+            'question' => 'Does the code bear out the team where it called '.implode(', ', $findings).' wrong?',
+            'recheck' => $findings,
+            'status' => ReviewQuestion::STATUS_ASKED,
+        ]);
+
+        AnswerReviewQuestion::dispatch($question->getKey())
+            ->onConnection(config('review.container.connection') ?: null)
+            ->onQueue(config('review.container.queue'));
+
+        return $question;
+    }
+
+    /**
      * Whether a reply under the reviewer's answer that names nobody is for the
      * reviewer, as the small model reads the thread. No when it cannot be asked:
      * an answer nobody wanted is worse than one that takes a mention to get.

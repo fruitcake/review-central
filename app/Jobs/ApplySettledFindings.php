@@ -1,0 +1,74 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Jobs;
+
+use App\Models\ReviewRun;
+use App\Services\ReviewHandover;
+use App\Services\ReviewLock;
+use App\Services\ReviewQuestions;
+use App\Services\SettledFindings;
+use Illuminate\Contracts\Queue\ShouldBeUnique;
+use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Foundation\Queue\Queueable;
+
+/**
+ * Puts what the team settled on a review on its pull request: a dismissed finding
+ * stops holding the merge without waiting for the next review. Then the reviewer
+ * checks the findings someone called wrong against the code, as the next review
+ * would, and says so in the thread where the code does not bear that out.
+ *
+ * One at a time per review, and never while a review of the branch is running:
+ * that review read the findings before this, and would publish over it.
+ */
+class ApplySettledFindings implements ShouldBeUnique, ShouldQueue
+{
+    use Queueable;
+
+    /** A review of the branch that runs for long waits this out. */
+    public int $tries = 20;
+
+    /** A host that refuses the publish is not asked again and again: the next review publishes. */
+    public int $maxExceptions = 1;
+
+    public int $timeout = 300;
+
+    /** Several verdicts in a row on the review's page come to one job. */
+    public int $uniqueFor = 600;
+
+    public function __construct(public int $runId) {}
+
+    public function uniqueId(): string
+    {
+        return (string) $this->runId;
+    }
+
+    public function handle(SettledFindings $settled, ReviewQuestions $questions): void
+    {
+        $run = ReviewRun::query()->with('repository.tenant')->find($this->runId);
+
+        if ($run === null || ! $settled->settles($run)) {
+            return;
+        }
+
+        $holder = "settled-{$run->getKey()}";
+
+        if (! ReviewLock::acquire($run->repository, $run->branch, $holder)) {
+            $this->release(60);
+
+            return;
+        }
+
+        try {
+            $applied = $settled->apply($run);
+        } finally {
+            // A review turned away meanwhile starts now, as after any review.
+            ReviewHandover::release($run->repository, $run->branch, $run->commit, $holder);
+        }
+
+        if ($applied['false_positive'] !== []) {
+            $questions->recheck($run, $applied['false_positive']);
+        }
+    }
+}
