@@ -578,7 +578,7 @@ class SecurityUpdate
      */
     protected function claude(Repository $repository, SourceControl&OpensPullRequests $host, string $branch, string $main, string $directory, array $found, string $key, string $said): bool|string|null
     {
-        if (! $repository->security_update_agent) {
+        if (! $repository->asksClaudeForSecurityUpdates()) {
             return null;
         }
 
@@ -753,7 +753,7 @@ class SecurityUpdate
      */
     protected function claudeOwed(Repository $repository, array $found): bool
     {
-        return $repository->security_update_agent && $found !== []
+        return $repository->asksClaudeForSecurityUpdates() && $found !== []
             && $repository->security_update_status === self::IMPOSSIBLE
             && $repository->security_update_agent_for !== $this->claudeFor($found)
             // Not without a connection to ask with: every audit would run Composer again for nothing.
