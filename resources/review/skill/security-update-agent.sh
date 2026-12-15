@@ -32,16 +32,23 @@ rm -f "$PATCH" "$RESULT" "$OUT" "$LOG" "$TRANSCRIPT"
 # What is written to the log is printed as it is written, for the worker's log of
 # the update to follow, where GNU tail can follow this script; else all of it at the end.
 : > "$LOG"
-FOLLOWED=false
+FOLLOWED=
 if tail --version 2> /dev/null | grep -q GNU; then
   tail --pid=$$ -s 0.2 -n +1 -f "$LOG" 2> /dev/null &
-  FOLLOWED=true
+  FOLLOWED=$!
 fi
 
-# How it ended, for the worker.
+# How it ended, for the worker: the follower gets the time to print the last lines
+# of the log before it is stopped, as the sandbox ends with this script.
 finish() {
   echo "$2" > "$RESULT"
-  [ "$FOLLOWED" = true ] || cat "$LOG"
+  if [ -n "$FOLLOWED" ]; then
+    sleep 1
+    kill "$FOLLOWED" 2> /dev/null
+    wait "$FOLLOWED" 2> /dev/null
+  else
+    cat "$LOG"
+  fi
   exit "$1"
 }
 

@@ -915,6 +915,29 @@ it('keeps a log of the update that the repository\'s page shows, and follows whi
     livewire(ViewRepository::class, ['record' => $this->repository->id])
         ->assertSee(__('follows the update as it runs'))
         ->assertSeeHtml('wire:poll.5s');
+
+    // Its status cleared, as where the main branch was fixed before it ran: the log stays.
+    $this->repository->forceFill(['security_update_status' => null, 'audited_at' => now()])->save();
+
+    livewire(ViewRepository::class, ['record' => $this->repository->id])
+        ->assertSee('Using PHP 8.4.1')
+        ->assertDontSeeHtml('wire:poll.5s');
+});
+
+it('makes the update where its log cannot be kept', function () {
+    ($this->mode)(DependencyAudit::FIX);
+    ($this->hosts)($this->vulnerable);
+    ($this->composer)(null, 2, "Your requirements could not be resolved to an installable set of packages.\n");
+    // A file where the log's directory should be made.
+    $blocked = storage_path('framework/testing/review-log-blocked');
+    File::put($blocked, '');
+    config(['review.container.log.enabled' => true, 'review.container.log.directory' => $blocked]);
+
+    app(SecurityUpdate::class)->run($this->repository);
+
+    expect($this->repository->refresh()->security_update_status)->toBe(SecurityUpdate::IMPOSSIBLE);
+
+    File::delete($blocked);
 });
 
 it('keeps Composer\'s reason with Claude\'s where Claude made no update, and asks it once for the same advisories', function () {

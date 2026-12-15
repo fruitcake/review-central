@@ -202,7 +202,8 @@ class SecurityUpdate
             File::ensureDirectoryExists($directory, 0700);
 
             // Claude's key is kept out of the log, as everything it prints is.
-            $this->log = $this->runLog->securityUpdateWriter((int) $repository->getKey(), $this->claudeEnvironment($repository) ?? []);
+            // A log that cannot be kept is no reason to leave the advisories as they are.
+            $this->log = rescue(fn (): ?RunLogWriter => $this->runLog->securityUpdateWriter((int) $repository->getKey(), $this->claudeEnvironment($repository) ?? []));
             $this->log?->note("Security update of {$repository->fullName()}.");
 
             $host = $this->host($repository);

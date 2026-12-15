@@ -48,16 +48,23 @@ rm -f "$LOCK" "$LOG" "$RESULT"
 # What is written to the log is printed as it is written, for the worker's log of
 # the update to follow, where GNU tail can follow this script; else all of it at the end.
 : > "$LOG"
-FOLLOWED=false
+FOLLOWED=
 if tail --version 2> /dev/null | grep -q GNU; then
   tail --pid=$$ -s 0.2 -n +1 -f "$LOG" 2> /dev/null &
-  FOLLOWED=true
+  FOLLOWED=$!
 fi
 
-# How it ended, for the worker.
+# How it ended, for the worker: the follower gets the time to print the last lines
+# of the log before it is stopped, as the sandbox ends with this script.
 finish() {
   echo "$2" > "$RESULT"
-  [ "$FOLLOWED" = true ] || cat "$LOG"
+  if [ -n "$FOLLOWED" ]; then
+    sleep 1
+    kill "$FOLLOWED" 2> /dev/null
+    wait "$FOLLOWED" 2> /dev/null
+  else
+    cat "$LOG"
+  fi
   exit "$1"
 }
 
@@ -139,11 +146,16 @@ fi
 # a try says is kept apart, so how it ended is read from that try alone.
 TRY="$HOME/security-update.try"
 update() {
-  # shellcheck disable=SC2086
-  composer update $1 --minimal-changes --no-install --no-scripts --no-plugins --no-interaction --no-progress \
-    --ignore-platform-req='ext-*' --ignore-platform-req='lib-*' > "$TRY" 2>&1
-  STATUS=$?
-  cat "$TRY" >> "$LOG"
+  # What Composer says goes to the log as it says it; its exit code by way of a file,
+  # as a pipe has the last command's.
+  {
+    # shellcheck disable=SC2086
+    composer update $1 --minimal-changes --no-install --no-scripts --no-plugins --no-interaction --no-progress \
+      --ignore-platform-req='ext-*' --ignore-platform-req='lib-*' 2>&1
+    echo $? > "$TRY.status"
+  } | tee "$TRY" >> "$LOG"
+  STATUS=$(cat "$TRY.status" 2> /dev/null || echo 1)
+  rm -f "$TRY.status"
 }
 unresolvable() {
   [ "$STATUS" -ne 0 ] && grep -q 'Your requirements could not be resolved' "$TRY"

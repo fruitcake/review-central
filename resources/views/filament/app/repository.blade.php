@@ -175,8 +175,11 @@
                             @endif
                         </span>
                     </div>
-                    @if ($dependencies['update'] !== null)
+                    {{-- The log stays after the status is cleared, for why the last update ended as it did. --}}
+                    @php($updateLog = app(\App\Runners\Container\RunLog::class)->securityUpdateTail((int) $repository->getKey()))
+                    @if ($dependencies['update'] !== null || $updateLog !== null)
                         <div class="rc-pad rc-update">
+                            @if ($dependencies['update'] !== null)
                             <strong class="rc-tone-{{ $dependencies['update']['tone'] }}">
                                 {{ $dependencies['update']['label'] }}
                                 @if ($dependencies['update']['url'] !== null)
@@ -186,14 +189,17 @@
                             @if (filled($dependencies['update']['note']))
                                 <span class="rc-muted rc-update-note">{{ $dependencies['update']['note'] }}</span>
                             @endif
+                            @endif
                             {{-- What the last update did: open and followed while it runs, as a review's log. --}}
                             @php($updating = ($dependencies['update']['status'] ?? null) === \App\Runners\Security\SecurityUpdate::QUEUED)
                             @if ($updating)
-                                <div wire:poll.5s hidden></div>
+                                {{-- Added when an update is queued on the open page, which opens the log once; it stays as the viewer leaves it after. --}}
+                                <div wire:poll.5s hidden x-data x-init="$dispatch('rc-update-queued')"></div>
                             @endif
-                            @if (($updateLog = app(\App\Runners\Container\RunLog::class)->securityUpdateTail((int) $repository->getKey())) !== null)
+                            @if ($updateLog !== null)
                                 <details class="rc-question-log" wire:ignore.self @if ($updating) open @endif
                                     x-data="{ follow: true }"
+                                    x-on:rc-update-queued.window="$el.open = true"
                                     x-on:toggle="if ($el.open) { follow = true; requestAnimationFrame(() => { $refs.log.scrollTop = $refs.log.scrollHeight }) }"
                                 >
                                     <summary class="rc-muted">{{ __('Log') }}{{ $updating ? ' · '.__('follows the update as it runs') : '' }}{{ $updateLog['truncated'] ? ' · '.__('the end of it') : '' }}</summary>
