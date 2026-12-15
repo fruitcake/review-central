@@ -1595,6 +1595,25 @@ it('lets an admin have the repository ask Claude or not, or follow the team', fu
         ->assertActionDataSet(['security_update_agent' => false]);
 });
 
+it('lets an admin turn the updates on and say no to Claude in the same edit', function () {
+    $this->repository->forceFill(['security_updates' => DependencyAudit::OFF])->save();
+    $this->repository->tenant->update(['security_update_agent' => true]);
+    ($this->actingAsAdmin)();
+
+    livewire(ViewRepository::class, ['record' => $this->repository->id])
+        ->mountAction('edit')
+        ->assertFormFieldHidden('security_update_agent', 'mountedActionSchema0')
+        ->fillForm(['security_updates' => DependencyAudit::FIX], 'mountedActionSchema0')
+        ->assertFormFieldVisible('security_update_agent', 'mountedActionSchema0')
+        ->fillForm(['security_update_agent' => false], 'mountedActionSchema0')
+        ->callMountedAction()
+        ->assertHasNoActionErrors();
+
+    expect($this->repository->refresh())
+        ->security_updates->toBe(DependencyAudit::FIX)
+        ->security_update_agent->toBeFalse();
+});
+
 it('makes the pull request an admin asks for on the page, where the setting opens none, after auditing again', function () {
     Queue::fake([RunSecurityUpdate::class]);
     ($this->mode)(DependencyAudit::CHECK);

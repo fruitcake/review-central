@@ -168,7 +168,8 @@ class RepositoryResource extends Resource
                     ->label(__('When Composer finds no update, ask Claude'))
                     ->boolean()
                     ->placeholder(fn (): string => CurrentTenant::get()->security_update_agent ? __('As the team: yes') : __('As the team: no'))
-                    ->visible(fn (?Repository $record, string $operation): bool => $operation === 'edit' && $record !== null && DependencyAudit::mode($record) !== null)
+                    // As the form stands, so it is saved with the choice that turns the audit on.
+                    ->visible(fn (Get $get, string $operation): bool => $operation === 'edit' && DependencyAudit::formMode(self::connections()->whereKey($get('connection_id'))->first(), $get(DependencyAudit::SETTING)) !== null)
                     ->helperText(__('Where no version without the advisory fits composer.json, Claude raises the constraints that hold it back and changes the code where the new versions need it, with this team\'s Anthropic connection and at most $:budget a time. It runs nothing of the project, and its update is opened as a draft pull request to check. It is asked once for the same advisories. The team\'s default is under Review defaults.', ['budget' => config('review.security_updates.agent_budget')])),
                 CheckboxList::make('review_stack')
                     ->label(__('Stack'))
