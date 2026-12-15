@@ -215,8 +215,16 @@ class RunLog
     {
         $path = $this->file($repositoryId, $name);
 
-        // Not on this server: the worker's copy on the disk, where it keeps one.
-        if (! is_file($path)) {
+        // Read here where this server can, such as one the worker keeps to itself.
+        $local = is_file($path) ? rescue(function () use ($path): ?array {
+            $from = max(0, (int) filesize($path) - self::TAIL_BYTES);
+            $text = file_get_contents($path, false, null, $from);
+
+            return $text === false ? null : [$text, $from];
+        }, null, false) : null;
+
+        // Else the worker's copy on the disk, where it keeps one.
+        if ($local === null) {
             $text = rescue(fn (): ?string => $this->disk()?->get($this->key($repositoryId, $name)), null, false);
 
             if ($text === null) {
@@ -226,9 +234,7 @@ class RunLog
             $from = max(0, strlen($text) - self::TAIL_BYTES);
             $text = (string) substr($text, $from);
         } else {
-            $size = (int) filesize($path);
-            $from = max(0, $size - self::TAIL_BYTES);
-            $text = (string) file_get_contents($path, false, null, $from);
+            [$text, $from] = $local;
         }
 
         if ($from > 0) {

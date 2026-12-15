@@ -30,6 +30,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Storage;
 use Symfony\Component\Process\ExecutableFinder;
 
 use function Pest\Livewire\livewire;
@@ -944,6 +945,25 @@ it('keeps a log of the update that the repository\'s page shows, and follows whi
     livewire(ViewRepository::class, ['record' => $this->repository->id])
         ->assertSee('Using PHP 8.4.1')
         ->assertDontSeeHtml('wire:poll.5s');
+});
+
+it('shows the copy of the log on the disk where this server cannot read its own', function () {
+    Storage::fake('r2');
+    $directory = storage_path('framework/testing/review-logs-unreadable');
+    config(['review.container.log.enabled' => true, 'review.container.log.disk' => 'r2', 'review.container.log.directory' => $directory]);
+    $id = (int) $this->repository->id;
+    File::ensureDirectoryExists("{$directory}/{$id}");
+    // The worker's, which the web server may not read.
+    File::put("{$directory}/{$id}/security-update.log", 'here');
+    chmod("{$directory}/{$id}/security-update.log", 0);
+
+    expect(app(RunLog::class)->securityUpdateTail($id))->toBeNull();
+
+    Storage::disk('r2')->put("review/logs/{$id}/security-update.log", 'from the disk');
+
+    expect(app(RunLog::class)->securityUpdateTail($id)['text'] ?? null)->toBe('from the disk');
+
+    File::deleteDirectory($directory);
 });
 
 it('makes the update where its log cannot be kept', function () {
