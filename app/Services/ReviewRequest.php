@@ -212,28 +212,64 @@ class ReviewRequest
     /**
      * Whether the pull request is one this application opens for the security
      * updates or the security rules, and its diff changes nothing but composer.json
-     * and composer.lock. One whose diff cannot be read is reviewed.
+     * and composer.lock. Those it opens go from their own branch to the main
+     * branch; one whose diff or main branch cannot be read is reviewed.
      *
      * @param  array<string, mixed>  $pullRequest
      */
     protected static function isOwnDependencyChange(Repository $repository, array $pullRequest): bool
     {
         $branch = $pullRequest['source']['branch']['name'] ?? null;
+        $destination = $pullRequest['destination']['branch']['name'] ?? null;
 
         if (($pullRequest['from_fork'] ?? false) === true
-            || ! in_array($branch, [config('review.security_updates.branch'), config('review.security_rules.branch')], true)) {
+            || ! in_array($branch, [config('review.security_updates.branch'), config('review.security_rules.branch')], true)
+            || ! is_string($destination) || $destination === $branch) {
             return false;
         }
 
         try {
-            $diff = $repository->sourceControl()->getPullRequestDiff((string) $pullRequest['id']);
+            $host = $repository->sourceControl();
+
+            if (($host->getRepository()['mainbranch']['name'] ?? null) !== $destination) {
+                return false;
+            }
+
+            $diff = $host->getPullRequestDiff((string) $pullRequest['id']);
         } catch (Throwable $exception) {
             report($exception);
 
             return false;
         }
 
-        return array_diff(array_keys(PullRequestClassifier::files($diff)['files']), self::DEPENDENCY_FILES) === [];
+        return self::changesOnly($diff, self::DEPENDENCY_FILES);
+    }
+
+    /**
+     * Whether every file the diff touches, on both sides of a rename, is one of
+     * these: a header that is not read as a/path b/path, such as a quoted one,
+     * counts as another file.
+     *
+     * @param  list<string>  $paths
+     */
+    protected static function changesOnly(string $diff, array $paths): bool
+    {
+        $headers = 0;
+
+        foreach (preg_split('/\R/', $diff) ?: [] as $line) {
+            if (! str_starts_with($line, 'diff --git ')) {
+                continue;
+            }
+
+            $headers++;
+
+            if (preg_match('#^diff --git a/(\S+) b/(\S+)$#', $line, $match) !== 1
+                || ! in_array($match[1], $paths, true) || ! in_array($match[2], $paths, true)) {
+                return false;
+            }
+        }
+
+        return $headers > 0;
     }
 
     /**
