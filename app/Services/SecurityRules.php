@@ -220,8 +220,16 @@ class SecurityRules
                 }
             }
 
-            if (is_string($package['conflict']['php'] ?? null)) {
-                $conflicts[] = $package['conflict']['php'];
+            // self.version is the declaring package's own version, as Composer reads it;
+            // one without a version conflicts with nothing that can be told.
+            $conflict = $package['conflict']['php'] ?? null;
+
+            if (is_string($conflict) && str_contains($conflict, 'self.version')) {
+                $conflict = is_string($package['version'] ?? null) ? str_replace('self.version', $package['version'], $conflict) : null;
+            }
+
+            if (is_string($conflict)) {
+                $conflicts[] = $conflict;
             }
         }
 
@@ -603,14 +611,10 @@ class SecurityRules
             return null;
         }
 
-        // What it overrode stays, such as what Composer's home config set; the
-        // manifest's platform goes over it, as Composer merges the two.
-        $overrides = $data->{'platform-overrides'} ?? null;
-        $overrides = $overrides instanceof stdClass ? clone $overrides : new stdClass;
-
-        foreach (get_object_vars(json_decode($after)->config->platform ?? new stdClass) as $name => $value) {
-            $overrides->{$name} = $value;
-        }
+        // The manifest's platform alone, as Composer writes it: where the project
+        // sets one, Composer's home config has none of its own.
+        $overrides = json_decode($after)->config->platform ?? null;
+        $overrides = $overrides instanceof stdClass ? $overrides : new stdClass;
 
         $relocked = new stdClass;
 

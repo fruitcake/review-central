@@ -334,6 +334,8 @@ it('picks the lowest PHP version that composer.json and every locked package acc
     'development needs more' => ['{"require": {"php": "^8.2"}, "require-dev": {"php": ">=8.3"}}', [], '8.3'],
     'a locked package conflicts with the lowest' => ['{"require": {"php": "^8.2"}}', [['name' => 'acme/a', 'require' => ['php' => '^8.2'], 'conflict' => ['php' => '<8.3']]], '8.3'],
     'composer.json conflicts with the lowest' => ['{"require": {"php": "^8.2"}, "conflict": {"php": "8.2.*"}}', [], '8.3'],
+    'a conflict with its own version' => ['{"version": "8.4.0", "require": {"php": "^8.2"}, "conflict": {"php": "self.version"}}', [], '8.2'],
+    'a conflict with its own version, without one' => ['{"require": {"php": "^8.2"}, "conflict": {"php": "self.version"}}', [], '8.2'],
 ]);
 
 it('sets only the PHP version where that is all that is not met, and keeps the other platform packages', function () {
@@ -383,16 +385,16 @@ it('leaves a lock file it would write otherwise than Composer as it is where the
         ->and(SecurityRules::relock(json_encode(['content-hash' => str_repeat('0', 32)] + $data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)."\n", $before, $after))->toBeNull();
 });
 
-it('keeps the lock file\'s indentation and what it overrode besides PHP', function () {
+it('keeps the lock file\'s indentation, and overrides what composer.json sets, as Composer does', function () {
     $before = '{"require": {"php": "^8.2"}}';
     $after = '{"require": {"php": "^8.2"}, "config": {"platform": {"php": "8.4.1"}}}';
-    // Two spaces, with an override from Composer's home config that composer.json does not have.
+    // Two spaces, with an override from Composer's home config, which a project's own platform replaces.
     $lock = str_replace('    ', '  ', json_encode(['content-hash' => SecurityRules::contentHash($before), 'packages' => [], 'platform-overrides' => ['ext-redis' => '6.0'], 'plugin-api-version' => '2.9.0'], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES))."\n";
 
     $relocked = (string) SecurityRules::relock($lock, $before, $after);
 
     expect($relocked)->toStartWith("{\n  \"content-hash\": \"".SecurityRules::contentHash($after).'"')
-        ->and(json_decode($relocked, true)['platform-overrides'])->toBe(['ext-redis' => '6.0', 'php' => '8.4.1']);
+        ->and(json_decode($relocked, true)['platform-overrides'])->toBe(['php' => '8.4.1']);
 });
 
 it('repairs a policy where the platform is no object, and leaves the platform be', function () {
