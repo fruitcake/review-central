@@ -95,6 +95,31 @@ class DependencyAudit
     }
 
     /**
+     * What a repository form's choices come to before they are saved: the mode of
+     * the connection chosen in it, unless the repository says otherwise.
+     */
+    public static function formMode(?Connection $connection, mixed $setting): ?string
+    {
+        $mode = self::followedMode($connection);
+
+        return match (true) {
+            $mode === null, $setting === self::OFF => null,
+            in_array($setting, [self::CHECK, self::FIX], true) => $setting,
+            default => $mode,
+        };
+    }
+
+    /**
+     * What a connection has done for all of its repositories.
+     */
+    protected static function followedMode(?Connection $connection): ?string
+    {
+        $mode = $connection?->setting(self::SETTING);
+
+        return in_array($mode, [self::CHECK, self::FIX], true) ? $mode : null;
+    }
+
+    /**
      * The field a repository says it with for itself, where its connection has
      * the lock files audited: the connection the form has chosen, which is the
      * one it follows once saved, not the one it had when the form opened.
@@ -103,11 +128,7 @@ class DependencyAudit
      */
     public static function repositoryField(Closure $connection): Select
     {
-        $follows = function (Get $get) use ($connection): ?string {
-            $mode = $connection($get)?->setting(self::SETTING);
-
-            return in_array($mode, [self::CHECK, self::FIX], true) ? $mode : null;
-        };
+        $follows = fn (Get $get): ?string => self::followedMode($connection($get));
 
         return Select::make(self::SETTING)
             ->label(__('Security advisories on Composer packages'))
@@ -116,6 +137,8 @@ class DependencyAudit
                 ? __('As the connection: check, and open a pull request with the updates')
                 : __('As the connection: check, and list what is affected'))
             ->visible(fn (Get $get, string $operation): bool => $operation === 'edit' && $follows($get) !== null)
+            // What depends on it shows as soon as it is chosen, to be saved with it.
+            ->live()
             ->helperText(__('What this repository has done, where that is not what its connection has done for all of its repositories. Without the pull request, an admin can still ask for one on the repository\'s page.'));
     }
 

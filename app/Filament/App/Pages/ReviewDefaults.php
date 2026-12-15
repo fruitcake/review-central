@@ -63,6 +63,7 @@ class ReviewDefaults extends Page
             'review_forks' => $tenant->review_forks,
             'manual_review' => $tenant->manual_review->value,
             'security_rules' => SecurityRules::of($tenant),
+            'security_update_agent' => $tenant->security_update_agent,
         ]);
     }
 
@@ -119,6 +120,13 @@ class ReviewDefaults extends Page
                             ->helperText(__('Who works on a repository is counted as under My work: who opened one of its pull requests or was asked to review one.'))
                             ->required(),
                     ]),
+                Section::make(__('Security updates'))
+                    ->description(__('For every repository of this team that does not set its own, under its Edit. Where the security updates of its Composer packages are on, and no version without the advisory fits composer.json.'))
+                    ->schema([
+                        Toggle::make('security_update_agent')
+                            ->label(__('When Composer finds no update, ask Claude'))
+                            ->helperText(__('Claude raises the constraints that hold the update back and changes the code where the new versions need it, with this team\'s Anthropic connection and at most $:budget a time. Its update is opened as a draft pull request to check, and it is asked once for the same advisories.', ['budget' => config('review.security_updates.agent_budget')])),
+                    ]),
                 Section::make(__('Security rules'))
                     ->description(__('For every repository of this team: what its composer.json has to set of Composer\'s settings. Every night composer.json on each main branch is checked, and a repository\'s page lists what it does not set, with a button that opens a pull request setting it. Nothing is changed by itself.'))
                     ->schema([
@@ -174,6 +182,7 @@ class ReviewDefaults extends Page
             'review_command' => $state['review_command'],
             'review_command_accounts' => array_values(array_filter(array_map(trim(...), $state['review_command_accounts'] ?? []))) ?: null,
             'review_forks' => (bool) ($state['review_forks'] ?? false),
+            'security_update_agent' => (bool) ($state['security_update_agent'] ?? false),
             'manual_review' => $state['manual_review'],
         ]);
 

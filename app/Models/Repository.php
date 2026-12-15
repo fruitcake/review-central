@@ -47,7 +47,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
  * @property string|null $security_update_note
  * @property string|null $security_update_key The lock file and advisories the last attempt was made for.
  * @property CarbonInterface|null $security_update_at
- * @property bool $security_update_agent Where Composer finds no update that fits, Claude is asked to make one: see SecurityUpdate.
+ * @property bool|null $security_update_agent Where Composer finds no update that fits, Claude is asked to make one: see SecurityUpdate. Null follows the team's default.
  * @property string|null $security_update_agent_for The advisories Claude was last asked about, so it is asked once for them.
  * @property list<array{rule: string, state: string, period?: string}>|null $security_rule_violations What its main branch's composer.json does not set of the team's security rules: see SecurityRules.
  * @property CarbonInterface|null $security_rules_checked_at
@@ -207,6 +207,15 @@ class Repository extends Model
     public function runnerName(): string
     {
         return app(Runners::class)->nameFor($this->review_runner);
+    }
+
+    /**
+     * Whether Claude is asked for a security update Composer cannot make: the
+     * repository's own choice, or else its team's.
+     */
+    public function asksClaudeForSecurityUpdates(): bool
+    {
+        return $this->security_update_agent ?? $this->tenant->security_update_agent;
     }
 
     public function sourceControl(): SourceControl

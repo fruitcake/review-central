@@ -400,3 +400,14 @@ it('saves a budget per pull request for the team, which a repository can set its
 
     expect(app(PullRequestBudget::class)->budget($this->repository->fresh()))->toBe(10.0);
 });
+
+it('saves whether Claude is asked for a security update Composer cannot make, for the repositories that set none', function () {
+    livewire(ReviewDefaults::class)
+        ->assertFormSet(['security_update_agent' => false])
+        ->fillForm(['security_update_agent' => true])
+        ->call('save')
+        ->assertHasNoFormErrors();
+
+    expect($this->tenant->refresh()->security_update_agent)->toBeTrue()
+        ->and($this->repository->refresh()->asksClaudeForSecurityUpdates())->toBeTrue();
+});
