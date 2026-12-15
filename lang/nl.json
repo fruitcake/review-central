@@ -1343,7 +1343,7 @@
     "Advisory blocking stays on": "Advisoryblokkade blijft aan",
     "Composer keeps versions with a security advisory out of an update by default; a repository may not turn that off.": "Composer houdt versies met een security advisory standaard buiten een update; een repository mag dat niet uitzetten.",
     "Create a pull request that sets the security rules?": "Een pull request maken dat de securityregels instelt?",
-    "composer.json on the main branch is changed to set what this team's security rules ask for, under config.policy, and nothing else. The pull request is reviewed as any other.": "composer.json op de hoofdbranch wordt aangepast zodat het instelt wat de securityregels van dit team vragen, onder config.policy, en verder niets. Het pull request wordt gereviewd zoals elk ander.",
+    "composer.json on the main branch is changed to set what this team's security rules ask for, under config.policy and config.platform.php, and nothing else; composer.lock gets the new content-hash where it can. The pull request is reviewed as any other.": "composer.json op de hoofdbranch wordt aangepast zodat het instelt wat de securityregels van dit team vragen, onder config.policy en config.platform.php, en verder niets; composer.lock krijgt de nieuwe content-hash waar dat kan. Het pull request wordt gereviewd zoals elk ander.",
     "No pull request was opened": "Er is geen pull request geopend",
     "Pull request #:number is open": "Pull request #:number is geopend",
     "composer.json could not be read": "composer.json kon niet worden gelezen",

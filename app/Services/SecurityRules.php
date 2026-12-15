@@ -165,14 +165,29 @@ class SecurityRules
             $platform = $config['platform'] ?? null;
             $php = is_array($platform) ? ($platform['php'] ?? null) : null;
 
-            if ($php === null) {
+            if (! is_array($platform) || ! array_key_exists('php', $platform)) {
                 $violations[] = ['rule' => self::PLATFORM, 'state' => self::MISSING];
-            } elseif (! is_string($php) || trim($php) === '') {
+            } elseif (! is_string($php) || ! self::isVersion($php)) {
+                // A constraint such as ^8.4 is no version: Composer refuses it.
                 $violations[] = ['rule' => self::PLATFORM, 'state' => self::UNREADABLE];
             }
         }
 
         return $violations;
+    }
+
+    /**
+     * Whether Composer reads the value as one version, as config.platform must be.
+     */
+    protected static function isVersion(string $value): bool
+    {
+        try {
+            (new VersionParser)->normalize($value);
+
+            return true;
+        } catch (UnexpectedValueException) {
+            return false;
+        }
     }
 
     /**
@@ -184,17 +199,29 @@ class SecurityRules
     {
         $composer = json_decode($json, true);
         $locked = $lock === null ? null : json_decode($lock, true);
-        $constraints = [];
-
-        if (is_string($composer['require']['php'] ?? null)) {
-            $constraints[] = $composer['require']['php'];
-        }
+        // The project's own, with what it needs for development, and every locked package's.
+        $packages = [is_array($composer) ? $composer : []];
 
         foreach (['packages', 'packages-dev'] as $section) {
             foreach (is_array($locked[$section] ?? null) ? $locked[$section] : [] as $package) {
-                if (is_array($package) && is_string($package['require']['php'] ?? null)) {
-                    $constraints[] = $package['require']['php'];
+                if (is_array($package)) {
+                    $packages[] = $package;
                 }
+            }
+        }
+
+        $constraints = [];
+        $conflicts = [];
+
+        foreach ($packages as $index => $package) {
+            foreach ($index === 0 ? ['require', 'require-dev'] : ['require'] as $link) {
+                if (is_string($package[$link]['php'] ?? null)) {
+                    $constraints[] = $package[$link]['php'];
+                }
+            }
+
+            if (is_string($package['conflict']['php'] ?? null)) {
+                $conflicts[] = $package['conflict']['php'];
             }
         }
 
@@ -206,12 +233,14 @@ class SecurityRules
 
         try {
             $parsed = array_map(fn (string $constraint) => $parser->parseConstraints($constraint), array_values(array_unique($constraints)));
+            $conflicting = array_map(fn (string $constraint) => $parser->parseConstraints($constraint), array_values(array_unique($conflicts)));
 
             foreach (self::PHP_MINORS as $minor) {
                 for ($patch = 0; $patch < 100; $patch++) {
                     $version = new Constraint('==', $parser->normalize("{$minor}.{$patch}"));
 
-                    if (collect($parsed)->every(fn ($constraint): bool => $constraint->matches($version))) {
+                    if (collect($parsed)->every(fn ($constraint): bool => $constraint->matches($version))
+                        && ! collect($conflicting)->contains(fn ($constraint): bool => $constraint->matches($version))) {
                         return $patch === 0 ? $minor : "{$minor}.{$patch}";
                     }
                 }
@@ -377,7 +406,7 @@ class SecurityRules
             $composer->config = $config;
             $fixed = self::encode($composer, $json);
 
-            return self::onlyRules($json, $fixed) ? $fixed : null;
+            return self::onlyRules($json, $fixed, $violations->has(self::PLATFORM)) ? $fixed : null;
         }
 
         $policy = $config->policy ?? null;
@@ -436,23 +465,32 @@ class SecurityRules
         $composer->config = $config;
         $fixed = self::encode($composer, $json);
 
-        return self::onlyRules($json, $fixed) ? $fixed : null;
+        return self::onlyRules($json, $fixed, $violations->has(self::PLATFORM)) ? $fixed : null;
     }
 
     /**
      * Whether the two composer.json differ in nothing but what the rules set,
-     * read with every number as it is written.
+     * read with every number as it is written: the PHP version only where the
+     * repair sets it, and what is no object as it is.
      */
-    protected static function onlyRules(string $before, string $after): bool
+    protected static function onlyRules(string $before, string $after, bool $platform): bool
     {
-        $strip = function (string $json): mixed {
+        $strip = function (string $json) use ($platform): mixed {
             $decoded = json_decode($json, true, 512, JSON_BIGINT_AS_STRING);
 
             if (is_array($decoded) && is_array($decoded['config'] ?? null)) {
-                unset($decoded['config']['policy'], $decoded['config']['audit']['block-insecure'], $decoded['config']['platform']['php']);
+                unset($decoded['config']['policy']);
 
-                if (($decoded['config']['platform'] ?? null) === []) {
-                    unset($decoded['config']['platform']);
+                if (is_array($decoded['config']['audit'] ?? null)) {
+                    unset($decoded['config']['audit']['block-insecure']);
+                }
+
+                if ($platform && is_array($decoded['config']['platform'] ?? null)) {
+                    unset($decoded['config']['platform']['php']);
+
+                    if ($decoded['config']['platform'] === []) {
+                        unset($decoded['config']['platform']);
+                    }
                 }
 
                 // What only held those, such as the config the policies were added to.
@@ -472,7 +510,7 @@ class SecurityRules
     }
 
     /**
-     * Encodes composer.json as Composer writes it, at the indentation the file had.
+     * Encodes composer.json or composer.lock as Composer writes it, at the indentation the file had.
      */
     protected static function encode(stdClass $composer, string $original): string
     {
@@ -557,15 +595,23 @@ class SecurityRules
 
         $current = json_decode($lock, true)['content-hash'] ?? null;
         $data = json_decode($lock);
-        $flags = JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE;
 
+        // Rewritten only where it comes out as Composer wrote it, at its own indentation.
         if (! $data instanceof stdClass || ! is_string($current)
             || ! in_array($current, [self::contentHash($before), self::contentHash($before, false)], true)
-            || json_encode($data, $flags)."\n" !== $lock) {
+            || self::encode($data, $lock) !== $lock) {
             return null;
         }
 
-        $overrides = json_decode($after)->config->platform ?? null;
+        // What it overrode stays, such as what Composer's home config set; the
+        // manifest's platform goes over it, as Composer merges the two.
+        $overrides = $data->{'platform-overrides'} ?? null;
+        $overrides = $overrides instanceof stdClass ? clone $overrides : new stdClass;
+
+        foreach (get_object_vars(json_decode($after)->config->platform ?? new stdClass) as $name => $value) {
+            $overrides->{$name} = $value;
+        }
+
         $relocked = new stdClass;
 
         // Where Composer keeps it: after the platform requirements, before the plugin API version.
@@ -574,18 +620,18 @@ class SecurityRules
                 continue;
             }
 
-            if ($key === 'plugin-api-version' && $overrides instanceof stdClass && get_object_vars($overrides) !== []) {
+            if ($key === 'plugin-api-version' && get_object_vars($overrides) !== []) {
                 $relocked->{'platform-overrides'} = $overrides;
             }
 
             $relocked->{$key} = $key === 'content-hash' ? self::contentHash($after) : $value;
         }
 
-        if ($overrides instanceof stdClass && get_object_vars($overrides) !== [] && ! isset($relocked->{'platform-overrides'})) {
+        if (get_object_vars($overrides) !== [] && ! isset($relocked->{'platform-overrides'})) {
             $relocked->{'platform-overrides'} = $overrides;
         }
 
-        return json_encode($relocked, $flags)."\n";
+        return self::encode($relocked, $lock);
     }
 
     /**

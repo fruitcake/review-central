@@ -317,6 +317,8 @@ it('asks for the PHP version Composer resolves for where the team does', functio
     'another platform package only' => [['platform' => ['ext-redis' => '6.0']], [['rule' => 'platform', 'state' => 'missing']]],
     'set' => [['platform' => ['php' => '8.4.1']], []],
     'not a version' => [['platform' => ['php' => false]], [['rule' => 'platform', 'state' => 'unreadable']]],
+    'a constraint, which Composer refuses' => [['platform' => ['php' => '^8.4']], [['rule' => 'platform', 'state' => 'unreadable']]],
+    'null' => [['platform' => ['php' => null]], [['rule' => 'platform', 'state' => 'unreadable']]],
 ]);
 
 it('picks the lowest PHP version that composer.json and every locked package accept', function (string $composer, ?array $packages, ?string $expected) {
@@ -329,6 +331,9 @@ it('picks the lowest PHP version that composer.json and every locked package acc
     'no lock file' => ['{"require": {"php": "^8.2"}}', null, '8.2'],
     'nothing says' => ['{"require": {}}', null, null],
     'nothing fits them all' => ['{"require": {"php": "^7.4"}}', [['name' => 'acme/a', 'require' => ['php' => '>=8.1']]], null],
+    'development needs more' => ['{"require": {"php": "^8.2"}, "require-dev": {"php": ">=8.3"}}', [], '8.3'],
+    'a locked package conflicts with the lowest' => ['{"require": {"php": "^8.2"}}', [['name' => 'acme/a', 'require' => ['php' => '^8.2'], 'conflict' => ['php' => '<8.3']]], '8.3'],
+    'composer.json conflicts with the lowest' => ['{"require": {"php": "^8.2"}, "conflict": {"php": "8.2.*"}}', [], '8.3'],
 ]);
 
 it('sets only the PHP version where that is all that is not met, and keeps the other platform packages', function () {
@@ -372,10 +377,29 @@ it('leaves a lock file it would write otherwise than Composer as it is where the
     $data = ['content-hash' => SecurityRules::contentHash($before), 'packages' => []];
 
     expect(SecurityRules::relock(json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)."\n", $before, $after))->not->toBeNull()
-        // Two spaces, or slashes escaped: not as Composer writes it.
+        // On one line, or slashes escaped: not as Composer writes it.
         ->and(SecurityRules::relock(json_encode($data)."\n", $before, $after))->toBeNull()
         // Out of date already.
         ->and(SecurityRules::relock(json_encode(['content-hash' => str_repeat('0', 32)] + $data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)."\n", $before, $after))->toBeNull();
+});
+
+it('keeps the lock file\'s indentation and what it overrode besides PHP', function () {
+    $before = '{"require": {"php": "^8.2"}}';
+    $after = '{"require": {"php": "^8.2"}, "config": {"platform": {"php": "8.4.1"}}}';
+    // Two spaces, with an override from Composer's home config that composer.json does not have.
+    $lock = str_replace('    ', '  ', json_encode(['content-hash' => SecurityRules::contentHash($before), 'packages' => [], 'platform-overrides' => ['ext-redis' => '6.0'], 'plugin-api-version' => '2.9.0'], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES))."\n";
+
+    $relocked = (string) SecurityRules::relock($lock, $before, $after);
+
+    expect($relocked)->toStartWith("{\n  \"content-hash\": \"".SecurityRules::contentHash($after).'"')
+        ->and(json_decode($relocked, true)['platform-overrides'])->toBe(['ext-redis' => '6.0', 'php' => '8.4.1']);
+});
+
+it('repairs a policy where the platform is no object, and leaves the platform be', function () {
+    $rules = ['cooldown_days' => 2, 'malware' => false, 'advisories' => false, 'platform_php' => false];
+
+    expect(json_decode((string) SecurityRules::fix($rules, '{"config": {"platform": "8.4", "audit": "x"}}'), true))
+        ->toBe(['config' => ['platform' => '8.4', 'audit' => 'x', 'policy' => ['cooldown' => ['period' => '2 days']]]]);
 });
 
 it('opens no pull request where no PHP version fits composer.json and the lock file', function () {
