@@ -79,7 +79,7 @@ class SecurityUpdate
     /** The most of what Composer said that is kept as the reason. */
     protected const NOTE_LENGTH = 1500;
 
-    /** The most of Claude's summary that goes into the pull request. */
+    /** The most of Claude's summary that goes into the pull request, or onto the repository's page where it made none. */
     protected const SUMMARY_LENGTH = 10_000;
 
     /**
@@ -595,7 +595,7 @@ class SecurityUpdate
      */
     protected function claude(Repository $repository, SourceControl&OpensPullRequests $host, string $branch, string $main, string $directory, array $found, string $key, string $said): bool|string|null
     {
-        if (! $repository->security_update_agent) {
+        if (! $repository->asksClaudeForSecurityUpdates()) {
             return null;
         }
 
@@ -669,7 +669,7 @@ class SecurityUpdate
         $toCheck = array_values(array_filter((array) ($output['to_check'] ?? []), fn (mixed $item): bool => is_string($item) && trim($item) !== ''));
 
         if ($ended === 'gave_up') {
-            return "Claude made no update{$spent}: ".mb_substr($secrets->filter($summary === '' ? 'it ended without saying why.' : $summary), 0, self::NOTE_LENGTH);
+            return "Claude made no update{$spent}: ".mb_substr($secrets->filter($summary === '' ? 'it ended without saying why.' : $summary), 0, self::SUMMARY_LENGTH);
         }
 
         $patch = $ended === 'resolved' && $result->successful() ? $this->plain("{$work}/security-update.patch", 5_000_000) : null;
@@ -774,7 +774,7 @@ class SecurityUpdate
      */
     protected function claudeOwed(Repository $repository, array $found): bool
     {
-        return $repository->security_update_agent && $found !== []
+        return $repository->asksClaudeForSecurityUpdates() && $found !== []
             && $repository->security_update_status === self::IMPOSSIBLE
             && $repository->security_update_agent_for !== $this->claudeFor($found)
             // Not without a connection to ask with: every audit would run Composer again for nothing.
