@@ -1,5 +1,6 @@
 <?php
 
+use App\Connections\Fields\Secret;
 use App\Enums\ConnectionKind;
 use App\Enums\ManualReviewAccess;
 use App\Enums\ReviewCommandAccess;
@@ -20,6 +21,7 @@ use App\Services\PullRequestBudget;
 use App\Services\ReviewSettings;
 use Filament\Facades\Filament;
 use Filament\Forms\Components\Select;
+use Filament\Forms\Components\TextInput;
 use Illuminate\Support\Facades\DB;
 
 use function Pest\Livewire\livewire;
@@ -189,6 +191,27 @@ it('keeps the AI providers to their keys, and leaves the review defaults alone w
 
     $this->get('/app/acme/ai-providers')->assertOk()->assertSee('AI providers');
 });
+
+it('shows each provider\'s key as its service does, to tell which key it is, and never the key itself', function () {
+    $anthropic = Connection::factory()->anthropic()->create(['tenant_id' => $this->tenant->id, 'credentials' => ['api_key' => 'sk-ant-api03-1C3'.str_repeat('x', 40).'cwAA']]);
+    Connection::factory()->create(['tenant_id' => $this->tenant->id, 'kind' => ConnectionKind::Llm, 'driver' => 'openai', 'name' => 'OpenAI', 'credentials' => ['api_key' => 'sk-proj-'.str_repeat('y', 40).'WfMA']]);
+
+    livewire(ManageAiProviders::class)
+        ->assertSee('sk-ant-api03-1C3...cwAA')
+        ->assertSee('sk-...WfMA')
+        ->assertDontSee(str_repeat('x', 40))
+        ->mountTableAction('edit', $anthropic)
+        // The field stays empty: the placeholder alone says which key is kept.
+        ->assertFormFieldExists('credentials.api_key', 'mountedActionSchema0', fn (TextInput $field): bool => $field->getPlaceholder() === 'Unchanged: sk-ant-api03-1C3...cwAA' && blank($field->getState()));
+});
+
+it('shows of a key that has no known prefix only its last four characters, and nothing of a short one', function (string $key, string $masked) {
+    expect(Secret::masked($key))->toBe($masked);
+})->with([
+    'a Gemini key' => ['AIza'.str_repeat('z', 30).'Q9k2', '...Q9k2'],
+    'a GitHub token' => ['ghp_'.str_repeat('z', 30).'Ab12', 'ghp_...Ab12'],
+    'a short value' => ['sk-short', '••••'],
+]);
 
 it('sets who may start a review by commenting /review, and asks for the accounts when only some may', function () {
     livewire(ReviewDefaults::class)
