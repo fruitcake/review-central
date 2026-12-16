@@ -26,7 +26,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * @property bool $security_update_agent Where Composer finds no update that fits, Claude is asked to make one, for every repository that does not set its own
  * @property bool $review_forks Whether a pull request from a fork is reviewed on a push and on a comment
  * @property ManualReviewAccess $manual_review Who may review a pull request by hand and have it posted
- * @property array{cooldown_days?: int|null, malware?: bool, advisories?: bool}|null $security_rules What every repository of the team has to set in its own configuration: see SecurityRules
+ * @property array{cooldown_days?: int|null, malware?: bool, advisories?: bool, platform_php?: bool}|null $security_rules What every repository of the team has to set in its own configuration: see SecurityRules
  */
 class Tenant extends Model
 {

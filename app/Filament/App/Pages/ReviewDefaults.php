@@ -128,7 +128,7 @@ class ReviewDefaults extends Page
                             ->helperText(__('Claude raises the constraints that hold the update back and changes the code where the new versions need it, with this team\'s Anthropic connection and at most $:budget a time. Its update is opened as a draft pull request to check, and it is asked once for the same advisories.', ['budget' => config('review.security_updates.agent_budget')])),
                     ]),
                 Section::make(__('Security rules'))
-                    ->description(__('For every repository of this team: what its composer.json has to set of Composer\'s policies. Every night composer.json on each main branch is checked, and a repository\'s page lists what it does not set, with a button that opens a pull request setting it. Nothing is changed by itself.'))
+                    ->description(__('For every repository of this team: what its composer.json has to set of Composer\'s settings. Every night composer.json on each main branch is checked, and a repository\'s page lists what it does not set, with a button that opens a pull request setting it. Nothing is changed by itself.'))
                     ->schema([
                         TextInput::make('security_rules.cooldown_days')
                             ->label(__('Cooldown in days'))
@@ -142,6 +142,9 @@ class ReviewDefaults extends Page
                         Toggle::make('security_rules.advisories')
                             ->label(__('Advisory blocking stays on'))
                             ->helperText(__('Composer keeps versions with a security advisory out of an update by default; a repository may not turn that off.')),
+                        Toggle::make('security_rules.platform_php')
+                            ->label(__('The PHP version is set'))
+                            ->helperText(__('composer.json names the PHP version Composer resolves for (config.platform.php), so an update picks the same packages whichever PHP runs it, also here for the security updates and the review. The pull request sets the lowest version that composer.json and every package in composer.lock accept.')),
                     ]),
             ])
             ->statePath('data');
@@ -171,10 +174,11 @@ class ReviewDefaults extends Page
             'cooldown_days' => filled($state['security_rules']['cooldown_days'] ?? null) ? (int) $state['security_rules']['cooldown_days'] : null,
             'malware' => (bool) ($state['security_rules']['malware'] ?? false),
             'advisories' => (bool) ($state['security_rules']['advisories'] ?? false),
+            'platform_php' => (bool) ($state['security_rules']['platform_php'] ?? false),
         ];
 
         $tenant->update([
-            'security_rules' => $rules['cooldown_days'] === null && ! $rules['malware'] && ! $rules['advisories'] ? null : $rules,
+            'security_rules' => $rules['cooldown_days'] === null && ! $rules['malware'] && ! $rules['advisories'] && ! $rules['platform_php'] ? null : $rules,
             'review_command' => $state['review_command'],
             'review_command_accounts' => array_values(array_filter(array_map(trim(...), $state['review_command_accounts'] ?? []))) ?: null,
             'review_forks' => (bool) ($state['review_forks'] ?? false),

@@ -125,7 +125,7 @@ class ViewRepository extends ViewRecord
             ->visible(fn (): bool => TenantRole::isAdmin() && $this->record->security_rule_violations !== null && SecurityRules::current($this->record))
             ->requiresConfirmation()
             ->modalHeading(__('Create a pull request that sets the security rules?'))
-            ->modalDescription(__('composer.json on the main branch is changed to set what this team\'s security rules ask for, under config.policy, and nothing else. The pull request is reviewed as any other.'))
+            ->modalDescription(__('composer.json on the main branch is changed to set what this team\'s security rules ask for, under config.policy and config.platform.php, and nothing else; composer.lock gets the new content-hash where it can. The pull request is reviewed as any other.'))
             ->modalSubmitActionLabel(__('Create pull request'))
             ->action(function (SecurityRules $rules): void {
                 try {
