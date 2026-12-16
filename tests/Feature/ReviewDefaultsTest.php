@@ -207,7 +207,9 @@ it('keeps the team\'s reviews on a push when a page opened before the switch exi
     // As a tab opened before the deploy: its state has no such field.
     $page->set('data', collect($page->get('data'))->except('reviews_on_push')->all())
         ->call('save')
-        ->assertHasNoFormErrors();
+        ->assertHasNoFormErrors()
+        // And the page shows the switch as it is, so it can be changed from there.
+        ->assertSchemaStateSet(['reviews_on_push' => true]);
 
     expect($this->tenant->refresh()->reviews_on_push)->toBeTrue();
 });
