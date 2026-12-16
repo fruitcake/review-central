@@ -68,6 +68,18 @@ class ReviewDefaults extends Page
         ]);
     }
 
+    /**
+     * A page opened before the switch existed has no value for it, which the form
+     * would show, and save, as off: on its next request, before anything renders
+     * or saves, it gets the team's own.
+     */
+    public function hydrate(): void
+    {
+        if (! array_key_exists('reviews_on_push', $this->data ?? [])) {
+            $this->data['reviews_on_push'] = CurrentTenant::get()->reviewsOnPush();
+        }
+    }
+
     public function getTitle(): string|Htmlable
     {
         return __('Review defaults');
@@ -171,15 +183,8 @@ class ReviewDefaults extends Page
 
     public function save(): void
     {
-        $tenant = CurrentTenant::get();
-
-        // A page opened before the switch existed has no value for it, which the
-        // form would read, and show, as off: it gets the team's own first.
-        if (! array_key_exists('reviews_on_push', $this->data ?? [])) {
-            $this->data['reviews_on_push'] = $tenant->reviewsOnPush();
-        }
-
         $state = $this->form->getState();
+        $tenant = CurrentTenant::get();
 
         ReviewSettings::saveDefaults($tenant, $state);
 

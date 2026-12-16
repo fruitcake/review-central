@@ -202,16 +202,19 @@ it('turns reviews on a push off for the whole team, keeping each repository\'s o
         ->and($this->repository->reviewsByThemselves())->toBeFalse();
 });
 
-it('keeps the team\'s reviews on a push when a page opened before the switch existed is saved', function () {
+it('shows a page opened before the switch existed the team\'s reviews on a push, and saves what is chosen there', function () {
     $page = livewire(ReviewDefaults::class);
     // As a tab opened before the deploy: its state has no such field.
     $page->set('data', collect($page->get('data'))->except('reviews_on_push')->all())
+        // A live field first: the switch shows as the team has it, and can be changed.
+        ->set('data.review_command', ReviewCommandAccess::Nobody->value)
+        ->assertSchemaStateSet(['reviews_on_push' => true])
+        ->set('data.reviews_on_push', false)
         ->call('save')
         ->assertHasNoFormErrors()
-        // And the page shows the switch as it is, so it can be changed from there.
-        ->assertSchemaStateSet(['reviews_on_push' => true]);
+        ->assertSchemaStateSet(['reviews_on_push' => false]);
 
-    expect($this->tenant->refresh()->reviews_on_push)->toBeTrue();
+    expect($this->tenant->refresh()->reviews_on_push)->toBeFalse();
 });
 
 it('counts a team without the setting yet as reviewing on a push', function () {
