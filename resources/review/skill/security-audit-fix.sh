@@ -5,8 +5,10 @@
 #
 #   SECURITY_AUDIT_FIX_BUDGET=5 sh .review/skill/security-audit-fix.sh
 #
-# The worker hands it two files: security-audit.issue.md, the issue as the team
-# described it, and security-audit.report.json, what the audit found. Composer
+# The worker hands it three files: security-audit.issue.md, the issue as the team
+# described it, security-audit.report.json, what the audit found, and
+# security-audit.tracked, the paths git tracks in the clone, NUL-separated, also
+# those an ignore rule names now. Composer
 # runs only through security-update-composer.sh, without the project's scripts or
 # plugins, and nothing of the project runs.
 #
@@ -52,11 +54,18 @@ if [ -f composer.json ]; then
 fi
 export COMPOSER_HOME="$HOME/.composer"
 
-# The project as it came, to diff against at the end, composer.json and its lock
-# file also where an ignore rule names them. The worker's files are no part of it,
-# nor what the reviewer's environment moves out of the way below.
+# The project as it came, to diff against at the end: what git tracks in the
+# clone also where an ignore rule names it, so a change to it is in the patch,
+# and composer.json and its lock file. The worker's files are no part of it, nor
+# what the reviewer's environment moves out of the way below.
+track() {
+  if [ -s security-audit.tracked ] && [ ! -L security-audit.tracked ]; then
+    xargs -0 git add -f -- < security-audit.tracked || return 1
+  fi
+  { [ ! -f composer.json ] || git add -f -- composer.json; } && { [ ! -f composer.lock ] || git add -f -- composer.lock; }
+}
 if ! { git init -q . && mkdir -p .git/info && printf '%s\n' '/.review/' '/security-audit.*' >> .git/info/exclude \
-  && git add -A && { [ ! -f composer.json ] || git add -f -- composer.json; } && { [ ! -f composer.lock ] || git add -f -- composer.lock; } \
+  && git add -A && track \
   && git -c user.name=base -c user.email=base@localhost -c commit.gpgsign=false commit -qm base; } >> "$LOG" 2>&1; then
   echo "The checkout could not be recorded to compare with afterwards." >> "$LOG"
   finish 3 failed
@@ -87,9 +96,9 @@ PROMPT=$(mktemp)
 {
   cat "$HERE/security-audit-fix-prompt.md"
   printf '\n## The issue\n\n'
-  head -c 30000 security-audit.issue.md
+  cat security-audit.issue.md
   printf '\n\n## The audit'"'"'s report\n\n```json\n'
-  head -c 200000 security-audit.report.json
+  cat security-audit.report.json
   printf '\n```\n'
 } > "$PROMPT"
 
@@ -111,6 +120,7 @@ env $(reviewer_env 'ANTHROPIC_API_KEY|ANTHROPIC_BASE_URL|CLAUDE_CODE_[A-Z0-9_]+|
   --max-budget-usd "$BUDGET" \
   --json-schema "$(cat "$HERE/security-update-agent.schema.json")" \
   < "$PROMPT" > "$TRANSCRIPT" 2>> "$LOG"
+CLAUDE_EXIT=$?
 rm -f "$PROMPT"
 
 # Claude's result with what it cost; an empty result where it ended without one.
@@ -118,8 +128,15 @@ jq -cs '[.[] | select(.type == "result")] | last // {} | {output: (.structured_o
   "$TRANSCRIPT" > "$OUT" 2>> "$LOG" || echo '{}' > "$OUT"
 jq -r '"Claude ended: \(.ended // "without a result"), $\(.cost // "?")."' "$OUT" >> "$LOG" 2> /dev/null
 
-if [ "$(jq -r '.output.result // ""' "$OUT" 2> /dev/null)" != "resolved" ]; then
+# Gave up only where Claude said so in its result; ended any other way, the log says why.
+ANSWER=$(jq -r '.output.result // ""' "$OUT" 2> /dev/null)
+if [ "$ANSWER" = "gave_up" ]; then
   finish 0 gave_up
+fi
+if [ "$ANSWER" != "resolved" ]; then
+  echo "Claude Code ended without a result (exit $CLAUDE_EXIT)." >> "$LOG"
+  tail -c 4000 "$TRANSCRIPT" >> "$LOG" 2> /dev/null
+  finish 1 failed
 fi
 
 # Composer's word on the lock file, where it had one it found valid before.

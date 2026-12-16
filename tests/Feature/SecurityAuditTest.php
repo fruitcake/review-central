@@ -10,10 +10,12 @@ use App\Models\Repository;
 use App\Models\ReviewRun;
 use App\Models\SecurityAudit;
 use App\Models\User;
+use App\Runners\ContainerRunner;
 use App\Runners\Security\SecurityAuditFix;
 use App\Runners\Security\SecurityReview;
 use Filament\Actions\Testing\TestAction;
 use Filament\Facades\Filament;
+use Illuminate\Contracts\Bus\Dispatcher;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
@@ -29,12 +31,13 @@ beforeEach(function () {
     Connection::factory()->anthropic('sk-ant-audit-key-0001')->create(['tenant_id' => $this->repository->tenant_id]);
     $this->audit = SecurityAudit::factory()->create(['tenant_id' => $this->repository->tenant_id, 'title' => 'CVE-2026-0001 in acme/http', 'prompt' => 'Uploads read from any path. Look for store() without the file rule.']);
 
-    // The main branch the host names, where it names one.
+    // The main branch the host names, where it names one, and the open pull request of a fix's branch.
     $this->main = 'develop';
+    $this->open = [];
 
     Http::fake([
         'api.bitbucket.org/2.0/repositories/acme/shop' => fn () => $this->main === null ? Http::response([], 404) : Http::response(['mainbranch' => ['name' => $this->main]]),
-        'api.bitbucket.org/2.0/repositories/acme/shop/pullrequests?*' => Http::response(['values' => []]),
+        'api.bitbucket.org/2.0/repositories/acme/shop/pullrequests?*' => fn () => Http::response(['values' => $this->open]),
         'api.bitbucket.org/2.0/repositories/acme/shop/pullrequests' => Http::response(['id' => 31, 'links' => ['html' => ['href' => 'https://bitbucket.org/acme/shop/pull-requests/31']]]),
         'api.bitbucket.org/*' => Http::response([]),
     ]);
@@ -131,6 +134,46 @@ beforeEach(function () {
 
 afterEach(fn () => File::deleteDirectory(storage_path('framework/testing/review-work')));
 
+/**
+ * Fakes git and Docker for an audit's run: the reviewer leaves this report, and
+ * git reads this default branch from the remote's HEAD.
+ *
+ * @param  array<string, mixed>  $report
+ */
+function fakeAuditor(array $report, ?string $defaultBranch = null): ArrayObject
+{
+    $steps = new ArrayObject;
+
+    Process::fake(function ($process) use ($steps, $report, $defaultBranch) {
+        $command = (array) $process->command;
+
+        if ($command[0] === 'git') {
+            if ($command[1] === 'clone') {
+                $steps['cloned'] = implode(' ', $command);
+                File::ensureDirectoryExists(end($command));
+            }
+
+            if (in_array('ls-remote', $command, true)) {
+                return Process::result($defaultBranch === null ? '' : "ref: refs/heads/{$defaultBranch}\tHEAD\n".str_repeat('a', 40)."\tHEAD\n");
+            }
+
+            return Process::result(in_array('rev-parse', $command, true) ? str_repeat('a', 40)."\n" : '');
+        }
+
+        if ($command[1] !== 'run') {
+            return Process::result();
+        }
+
+        $directory = explode(':', $command[array_search('--volume', $command, true) + 1])[0];
+        $steps['issue'] = File::get("{$directory}/.review-instructions/security-audit.md");
+        File::put("{$directory}/ai-review.json", json_encode($report));
+
+        return Process::result();
+    });
+
+    return $steps;
+}
+
 function auditPatch(string ...$paths): string
 {
     return implode('', array_map(fn (string $path): string => "diff --git a/{$path} b/{$path}\nindex 1111111..2222222 100644\n--- a/{$path}\n+++ b/{$path}\n@@ -1 +1 @@\n-old\n+new\n", $paths));
@@ -184,39 +227,63 @@ it('runs the audit on the repositories picked, or on every one of the team, on e
     'every one' => [true, 2],
 ]);
 
-it('audits the main branch the host names for the audit\'s issue alone', function () {
-    $steps = new ArrayObject;
-    Process::fake(function ($process) use ($steps) {
-        $command = (array) $process->command;
-
-        if ($command[0] === 'git') {
-            if ($command[1] === 'clone') {
-                $steps['cloned'] = implode(' ', $command);
-                File::ensureDirectoryExists(end($command));
-            }
-
-            return Process::result(in_array('rev-parse', $command, true) ? str_repeat('a', 40)."\n" : '');
-        }
-
-        if ($command[1] !== 'run') {
-            return Process::result();
-        }
-
-        $directory = explode(':', $command[array_search('--volume', $command, true) + 1])[0];
-        $steps['issue'] = File::get("{$directory}/.review-instructions/security-audit.md");
-        File::put("{$directory}/ai-review.json", json_encode(['result' => 'PASSED', 'summary' => "Affected version: yes\nExploitable in this code: no", 'findings' => []]));
-
-        return Process::result();
-    });
+it('audits the main branch the host names for the audit\'s issue alone, and keeps what is left to check by hand', function () {
+    $steps = fakeAuditor(['result' => 'PASSED', 'summary' => "Affected version: yes\nExploitable in this code: no", 'findings' => [], 'manual_review' => ['Whether uploads are on in production.']]);
 
     app(SecurityReview::class)->run($this->repository, null, 41, audit: $this->audit);
 
     $run = ReviewRun::query()->sole();
 
-    expect($run->only(['branch', 'security_audit_id', 'status', 'result']))->toBe(['branch' => 'develop', 'security_audit_id' => $this->audit->id, 'status' => ReviewRun::STATUS_UNPUBLISHED, 'result' => 'PASSED'])
+    expect($run->only(['branch', 'security_audit_id', 'status', 'result', 'manual_review']))->toBe([
+        'branch' => 'develop', 'security_audit_id' => $this->audit->id, 'status' => ReviewRun::STATUS_UNPUBLISHED, 'result' => 'PASSED',
+        'manual_review' => ['Whether uploads are on in production.'],
+    ])
         ->and($run->context['pull_request']['title'])->toBe('Security audit: CVE-2026-0001 in acme/http')
         ->and($steps['cloned'])->toContain('develop')
         ->and($steps['issue'])->toBe("# CVE-2026-0001 in acme/http\n\nUploads read from any path. Look for store() without the file rule.\n");
+
+    // Nothing found, but something to check: not shown as a clean result.
+    ($this->actingAsRole)('admin');
+    livewire(RunsRelationManager::class, ['ownerRecord' => $this->audit, 'pageClass' => ViewSecurityAudit::class])
+        ->assertSee('To check by hand')
+        ->assertDontSee('Nothing found');
+});
+
+it('reads the main branch from git where the host does not name one', function () {
+    $this->main = null;
+    $steps = fakeAuditor(['result' => 'PASSED', 'summary' => 'Not affected.', 'findings' => []], defaultBranch: 'trunk');
+
+    app(SecurityReview::class)->run($this->repository, null, 41, audit: $this->audit);
+
+    expect(ReviewRun::query()->sole()->branch)->toBe('trunk')
+        ->and($steps['cloned'])->toContain('trunk');
+});
+
+it('audits and fixes with the issue as it read when the run was queued, whatever is edited after', function () {
+    Queue::fake();
+    app(ContainerRunner::class)->startSecurityReview($this->repository, null, $this->audit);
+    $this->audit->update(['title' => 'Edited', 'prompt' => 'Edited later.']);
+    $steps = fakeAuditor(['result' => 'PASSED', 'summary' => 'Not affected.', 'findings' => []]);
+
+    $run = ReviewRun::query()->sole();
+    app(SecurityReview::class)->run($this->repository, null, $run->build_number, audit: $this->audit);
+
+    expect($steps['issue'])->toContain('Uploads read from any path.')->not->toContain('Edited')
+        ->and(SecurityAuditFix::issue($run->refresh()))->toBe(['title' => 'CVE-2026-0001 in acme/http', 'prompt' => 'Uploads read from any path. Look for store() without the file rule.']);
+});
+
+it('runs a security review queued before audits existed as a review of everything', function () {
+    // As the queue reads back a job from before: without the property, and without its constructor.
+    $job = (new ReflectionClass(RunSecurityReview::class))->newInstanceWithoutConstructor();
+    $job->repositoryId = $this->repository->id;
+    $job->branch = 'main';
+    $job->build = 41;
+    $job->queuedAt = null;
+
+    $this->mock(SecurityReview::class)->shouldReceive('run')->once()
+        ->withArgs(fn (Repository $repository, ?string $branch, int $build, ?int $waited, ?SecurityAudit $audit): bool => $branch === 'main' && $audit === null);
+
+    $job->handle(app(SecurityReview::class));
 });
 
 it('ends an audit whose repository\'s host names no main branch as one that did not finish', function () {
@@ -264,7 +331,8 @@ it('has Claude fix what the audit found and opens it as a draft pull request, pu
         ->and($steps['environment'])->toMatchArray(['ANTHROPIC_API_KEY' => 'sk-ant-audit-key-0001', 'SECURITY_AUDIT_FIX_BUDGET' => '5'])
         ->and(implode(' ', $steps['cloned']))->toContain('develop')
         ->and($steps['applied'])->toContain('app/Http/Controllers/AvatarController.php')
-        ->and($steps['pushed'])->toBe("HEAD:refs/heads/review-central/security-audit-{$this->audit->id}");
+        // A branch of the run's own, so a fix for another branch is a pull request of its own.
+        ->and($steps['pushed'])->toBe("HEAD:refs/heads/review-central/security-audit-{$this->audit->id}-{$run->id}");
 
     Http::assertSent(fn (Request $request): bool => $request->method() === 'POST' && str_ends_with($request->url(), '/acme/shop/pullrequests')
         && $request['draft'] === true
@@ -273,7 +341,9 @@ it('has Claude fix what the audit found and opens it as a draft pull request, pu
         && str_contains($request['description'], 'Anyone can store a server file through the avatar upload')
         // No one is notified, and no HTML comes through.
         && str_contains($request['description'], "@\u{200B}someone") && str_contains($request['description'], '&lt;b&gt;')
-        && str_contains($request['description'], '- Upload an avatar.'));
+        && str_contains($request['description'], '- Upload an avatar.')
+        // The commit the audit read, and the one the fix was made on where the branch moved on.
+        && str_contains($request['description'], 'at '.str_repeat('a', 12).'; the fix is made on '.str_repeat('b', 12)));
 });
 
 it('pushes no fix of Claude\'s that the host would run with its secrets or that holds its key', function (string $patch, string $why) {
@@ -288,6 +358,8 @@ it('pushes no fix of Claude\'s that the host would run with its secrets or that 
 })->with([
     'a workflow' => [auditPatch('app/Http/Controllers/AvatarController.php', '.github/workflows/deploy.yml'), 'it changes .github/workflows/deploy.yml, which only a person changes.'],
     'its key' => [auditPatch('app/Http/Controllers/AvatarController.php')."+const KEY = 'sk-ant-audit-key-0001';\n", 'it holds a credential it was started with.'],
+    // Encoded, it could carry the key unseen.
+    'a binary file' => [auditPatch('app/Http/Controllers/AvatarController.php')."diff --git a/public/logo.png b/public/logo.png\nindex 1111111..2222222 100644\nGIT binary patch\nliteral 12\nTcmZ?wbhEHbRA2ycz2y!3\n", 'it changes a binary file, whose contents cannot be checked.'],
 ]);
 
 it('keeps why Claude made no fix, and pushes nothing', function () {
@@ -307,8 +379,44 @@ it('says a fix needs an Anthropic connection, and starts no sandbox without one'
 
     app(SecurityAuditFix::class)->run($run);
 
-    expect($run->refresh()->audit_fix)->toMatchArray(['status' => SecurityAuditFix::FAILED, 'note' => 'This team has no Anthropic connection, which a fix needs. Add one under AI providers.']);
+    expect($run->refresh()->audit_fix)->toMatchArray(['status' => SecurityAuditFix::FAILED, 'reason' => SecurityAuditFix::NO_ANTHROPIC]);
     Process::assertNothingRan();
+});
+
+it('leaves a fix whose pull request left draft as it is, and spends nothing on it', function () {
+    $run = ($this->finished)();
+    $this->open = [['id' => 27, 'draft' => false]];
+    $steps = ($this->claude)(['patch' => auditPatch('app/Http/Controllers/AvatarController.php'), 'output' => ['result' => 'resolved', 'summary' => 'Done.']]);
+
+    app(SecurityAuditFix::class)->run($run);
+
+    expect($run->refresh()->audit_fix)->toMatchArray(['status' => SecurityAuditFix::FAILED, 'reason' => SecurityAuditFix::LEFT_DRAFT, 'pull_request' => 27])
+        ->and(isset($steps['script']))->toBeFalse()
+        ->and(isset($steps['pushed']))->toBeFalse();
+});
+
+it('makes the fix again in the same pull request while it is a draft', function () {
+    $run = ($this->finished)();
+    $this->open = [['id' => 27, 'draft' => true]];
+    $steps = ($this->claude)(['patch' => auditPatch('app/Http/Controllers/AvatarController.php'), 'output' => ['result' => 'resolved', 'summary' => 'Done again.']]);
+
+    app(SecurityAuditFix::class)->run($run);
+
+    expect($run->refresh()->audit_fix)->toMatchArray(['status' => SecurityAuditFix::OPEN, 'pull_request' => 27])
+        ->and(isset($steps['pushed']))->toBeTrue();
+
+    Http::assertSent(fn (Request $request): bool => $request->method() === 'PUT' && str_ends_with($request->url(), '/pullrequests/27') && str_contains($request['description'], 'Done again.'));
+    Http::assertNotSent(fn (Request $request): bool => $request->method() === 'POST' && str_ends_with($request->url(), '/acme/shop/pullrequests'));
+});
+
+it('keeps what a fix had when the queue refuses it, so it can be asked again', function () {
+    $run = ($this->finished)(['audit_fix' => ['status' => SecurityAuditFix::OPEN, 'pull_request' => 27, 'url' => 'https://bitbucket.org/acme/shop/pull-requests/27']]);
+    $this->mock(Dispatcher::class)->shouldReceive('dispatch')->andThrow(new RuntimeException('The queue is down.'));
+
+    expect(fn () => app(SecurityAuditFix::class)->request($run))->toThrow(RuntimeException::class);
+
+    expect($run->refresh()->audit_fix)->toMatchArray(['status' => SecurityAuditFix::OPEN, 'pull_request' => 27])
+        ->and(SecurityAuditFix::askable($run))->toBeTrue();
 });
 
 it('hands over Claude\'s fix as a patch of the project\'s files alone, with what it said and cost', function (string $result, string $ended) {
@@ -322,7 +430,12 @@ it('hands over Claude\'s fix as a patch of the project\'s files alone, with what
     File::put("{$directory}/.claude/settings.json", '{"hooks":{}}');
     File::put("{$directory}/security-audit.issue.md", "# CVE-2026-0001\n\nUploads read from any path.\n");
     File::put("{$directory}/security-audit.report.json", '{"findings":[{"title":"Anyone can store a server file"}]}');
-    // A Claude that adds the rule and leaves node_modules/ behind.
+    // A file git tracks although an ignore rule names it now: the worker lists it as tracked.
+    File::ensureDirectoryExists("{$directory}/config");
+    File::put("{$directory}/config/uploads.php", "<?php return ['disk' => 'public'];\n");
+    File::put("{$directory}/.gitignore", "/config/uploads.php\n");
+    File::put("{$directory}/security-audit.tracked", "app/AvatarController.php\0config/uploads.php\0.gitignore");
+    // A Claude that adds the rule, moves uploads off the public disk and leaves node_modules/ behind.
     File::put("{$directory}/bin/claude", <<<SH
         #!/bin/sh
         [ "\$1" = "--version" ] && { echo "2.0.0 (Claude Code)"; exit 0; }
@@ -330,6 +443,7 @@ it('hands over Claude\'s fix as a patch of the project\'s files alone, with what
         cat > "{$directory}-prompt"
         if [ "{$result}" = resolved ]; then
           printf '<?php\\n\$request->validate(["avatar" => "file"]);\\n' > app/AvatarController.php
+          printf '<?php return ["disk" => "local"];\\n' > config/uploads.php
           mkdir -p node_modules/x && echo built > node_modules/x/index.js
         fi
         echo '{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.21,"structured_output":{"result":"{$result}","summary":"Added the file rule."}}'
@@ -350,6 +464,7 @@ it('hands over Claude\'s fix as a patch of the project\'s files alone, with what
     if ($ended === 'resolved') {
         expect(File::get("{$directory}/security-audit.patch"))
             ->toContain('diff --git a/app/AvatarController.php b/app/AvatarController.php')
+            ->toContain('diff --git a/config/uploads.php b/config/uploads.php')
             ->not->toContain('node_modules/')
             ->not->toContain('security-audit.')
             ->not->toContain('.claude/');
@@ -360,3 +475,27 @@ it('hands over Claude\'s fix as a patch of the project\'s files alone, with what
     'resolved' => ['resolved', 'resolved'],
     'gave up' => ['gave_up', 'gave_up'],
 ]);
+
+it('calls a Claude that ended without a result a fix that failed, not one it gave up, and keeps why', function () {
+    $directory = storage_path('framework/testing/review-work/audit-fix-crash');
+    File::deleteDirectory($directory);
+    File::ensureDirectoryExists("{$directory}/bin");
+    File::put("{$directory}/README.md", "The shop.\n");
+    File::put("{$directory}/security-audit.issue.md", "# CVE-2026-0001\n");
+    File::put("{$directory}/security-audit.report.json", '{"findings":[]}');
+    File::put("{$directory}/bin/claude", <<<'SH'
+        #!/bin/sh
+        [ "$1" = "--version" ] && { echo "2.0.0 (Claude Code)"; exit 0; }
+        cat > /dev/null
+        echo "Invalid API key" >&2
+        exit 1
+        SH);
+    chmod("{$directory}/bin/claude", 0755);
+
+    $run = Process::path($directory)->env(['PATH' => "{$directory}/bin:".getenv('PATH'), 'HOME' => "{$directory}/home"])
+        ->run('mkdir -p "$HOME" && sh '.escapeshellarg(resource_path('review/skill/security-audit-fix.sh')));
+
+    expect($run->exitCode())->toBe(1)
+        ->and(trim((string) File::get("{$directory}/security-audit.result")))->toBe('failed')
+        ->and(File::get("{$directory}/security-audit.log"))->toContain('Invalid API key')->toContain('Claude Code ended without a result (exit 1)');
+});

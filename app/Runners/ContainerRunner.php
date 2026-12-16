@@ -150,7 +150,11 @@ class ContainerRunner implements ReviewRunner
         $this->queued->announceOwn($repository, (string) $branch, $build, static::NAME, [
             'kind' => SecurityReview::KIND, 'agent' => 'claude-code', 'provider' => 'anthropic',
             'security_audit_id' => $audit?->getKey(),
-            'context' => ['pull_request' => ['title' => SecurityReview::title($branch, $audit)]],
+            'context' => array_filter([
+                'pull_request' => ['title' => SecurityReview::title($branch, $audit?->issue())],
+                // What the run is told, as the audit reads now: an edit while it waits is for later runs.
+                'security_audit' => $audit?->issue(),
+            ]),
         ]);
 
         RunSecurityReview::dispatch($repository->getKey(), $branch, $build, time(), $audit?->getKey())

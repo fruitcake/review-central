@@ -24,6 +24,13 @@ class RunSecurityReview implements ShouldQueue
 
     public int $timeout;
 
+    /**
+     * The custom security audit it runs for, where it does. Declared with its
+     * default, not in the constructor: a job queued before it existed is read
+     * back without it, and then runs as a security review of everything.
+     */
+    public ?int $securityAuditId = null;
+
     public function __construct(
         public int $repositoryId,
         // Null for the repository's main branch, as its host names it.
@@ -31,9 +38,10 @@ class RunSecurityReview implements ShouldQueue
         public int $build,
         // When the run was queued, to know how long it waited for a worker.
         public ?int $queuedAt = null,
-        // The custom security audit it runs for, where it does.
-        public ?int $securityAuditId = null,
+        ?int $securityAuditId = null,
     ) {
+        $this->securityAuditId = $securityAuditId;
+
         // Above the reviewer's own limit, with room for the clone.
         $this->timeout = (int) config('review.security.timeout') + 600;
     }

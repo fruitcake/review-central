@@ -6,6 +6,7 @@ namespace App\Services;
 
 use App\Models\Repository;
 use App\Models\ReviewRun;
+use Illuminate\Support\Str;
 use Throwable;
 
 /**
@@ -142,6 +143,16 @@ class ReviewFiling
             }
 
         } else {
+            // What the review left for a person to check is kept on a run nobody
+            // posts too, as a security review's: it is read on the run's page.
+            if (is_array($validated['manual_review'] ?? null)) {
+                $run->manual_review = array_values(array_filter(array_map(
+                    static fn (mixed $item): string => is_string($item) ? trim(Str::limit($item, 500)) : '',
+                    $validated['manual_review'],
+                ), static fn (string $item): bool => $item !== ''));
+                $run->save();
+            }
+
             $publish = ['published' => false, 'reason' => $keptHere ? 'the connection keeps its reviews here' : 'publishing was turned off'];
         }
 

@@ -71,6 +71,27 @@ class SecurityAudit extends Model
     }
 
     /**
+     * What a run is told, as the audit reads when the run is queued: kept with
+     * the run, so an edit afterwards changes neither its review nor its fix.
+     *
+     * @return array{title: string, prompt: string}
+     */
+    public function issue(): array
+    {
+        return ['title' => $this->title, 'prompt' => $this->prompt];
+    }
+
+    /**
+     * The issue as a run's files have it: its title as a heading, then the prompt.
+     *
+     * @param  array{title: string, prompt: string}  $issue
+     */
+    public static function issueText(array $issue): string
+    {
+        return "# {$issue['title']}\n\n".trim($issue['prompt'])."\n";
+    }
+
+    /**
      * Its runs, one security review of a repository each.
      *
      * @return HasMany<ReviewRun, $this>

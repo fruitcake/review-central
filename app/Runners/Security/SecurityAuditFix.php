@@ -43,11 +43,25 @@ class SecurityAuditFix
     /** It could not be made or opened. */
     public const FAILED = 'failed';
 
+    /**
+     * Why it was not made, where that is this application's to say rather than
+     * Claude's or the host's: kept as a code, and said in the reader's language.
+     */
+    public const REMOVED = 'removed';
+
+    public const NO_PULL_REQUESTS = 'no_pull_requests';
+
+    public const NO_ANTHROPIC = 'no_anthropic';
+
+    public const LEFT_DRAFT = 'left_draft';
+
+    public const DID_NOT_FINISH = 'did_not_finish';
+
     /** The most of what went wrong that is kept as the note. */
     protected const NOTE_LENGTH = 1500;
 
     /** The files the worker hands over and reads back: whatever the project has under these names goes first. */
-    protected const WORKER_FILES = ['.review', '.review/skill', 'security-audit.issue.md', 'security-audit.report.json', 'security-audit.result', 'security-audit.patch', 'security-audit.agent.json', 'security-audit.log', 'security-audit.transcript.jsonl'];
+    protected const WORKER_FILES = ['.review', '.review/skill', 'security-audit.issue.md', 'security-audit.report.json', 'security-audit.tracked', 'security-audit.result', 'security-audit.patch', 'security-audit.agent.json', 'security-audit.log', 'security-audit.transcript.jsonl'];
 
     public function __construct(
         protected Checkout $checkout,
@@ -71,16 +85,31 @@ class SecurityAuditFix
     }
 
     /**
-     * Queues the fix of a run's findings.
+     * Queues the fix of a run's findings. Where the queue refuses it, the run
+     * keeps what it had, its pull request too, so it can be asked again.
+     *
+     * @throws Throwable when the job could not be queued
      */
     public function request(ReviewRun $run): void
     {
-        $run->forceFill(['audit_fix' => ['status' => self::QUEUED, 'at' => now()->toIso8601String()]])->save();
+        $before = $run->audit_fix;
+        $run->forceFill(['audit_fix' => array_filter([
+            'status' => self::QUEUED,
+            'pull_request' => $before['pull_request'] ?? null,
+            'url' => $before['url'] ?? null,
+            'at' => now()->toIso8601String(),
+        ], fn (mixed $value): bool => $value !== null)])->save();
 
-        RunSecurityAuditFix::dispatch((int) $run->getKey())
-            ->onConnection(config('review.container.connection') ?: null)
-            // Beside the security updates, on the queue they share: one at a time.
-            ->onQueue(config('review.security_updates.queue'));
+        try {
+            RunSecurityAuditFix::dispatch((int) $run->getKey())
+                ->onConnection(config('review.container.connection') ?: null)
+                // Beside the security updates, on the queue they share: one at a time.
+                ->onQueue(config('review.security_updates.queue'));
+        } catch (Throwable $exception) {
+            $run->forceFill(['audit_fix' => $before])->save();
+
+            throw $exception;
+        }
     }
 
     /**
@@ -89,10 +118,10 @@ class SecurityAuditFix
     public function run(ReviewRun $run): void
     {
         $repository = $run->repository;
-        $audit = $run->securityAudit;
+        $issue = self::issue($run);
 
-        if ($repository->trashed() || $audit === null) {
-            $this->settle($run, self::FAILED, 'The repository or the audit was removed while the fix waited.');
+        if ($repository->trashed() || $issue === null) {
+            $this->settle($run, self::FAILED, null, reason: self::REMOVED);
 
             return;
         }
@@ -100,7 +129,7 @@ class SecurityAuditFix
         $host = $this->host($repository);
 
         if ($host === null) {
-            $this->settle($run, self::FAILED, 'This repository\'s connection opens no pull requests: it may only read, or its host has none.');
+            $this->settle($run, self::FAILED, null, reason: self::NO_PULL_REQUESTS);
 
             return;
         }
@@ -108,7 +137,7 @@ class SecurityAuditFix
         $environment = $this->patches->environment($repository);
 
         if ($environment === null) {
-            $this->settle($run, self::FAILED, 'This team has no Anthropic connection, which a fix needs. Add one under AI providers.');
+            $this->settle($run, self::FAILED, null, reason: self::NO_ANTHROPIC);
 
             return;
         }
@@ -122,7 +151,21 @@ class SecurityAuditFix
 
             $clone = "{$directory}/clone";
             $work = "{$directory}/claude";
+            $branch = self::branch($run);
+
+            // A pull request of the branch that left draft is a person's now: its
+            // commits are not pushed over, and no budget is spent on a fix for it.
+            $open = $host->findOpenPullRequestFromBranch($branch);
+
+            if ($open !== null && ($open['draft'] ?? false) !== true) {
+                $id = (int) $open['id'];
+                $this->settle($run, self::FAILED, null, null, $id, $host->pullRequestUrl($id), self::LEFT_DRAFT);
+
+                return;
+            }
+
             $commit = $this->checkout->clone($repository, $run->branch, null, $clone);
+            $tracked = $this->checkout->trackedFiles($repository, $clone);
             $this->checkout->export($clone, $work);
 
             foreach (self::WORKER_FILES as $path) {
@@ -132,7 +175,8 @@ class SecurityAuditFix
             }
 
             File::ensureDirectoryExists("{$work}/.review/skill");
-            File::put("{$work}/security-audit.issue.md", "# {$audit->title}\n\n".trim($audit->prompt)."\n");
+            File::put("{$work}/security-audit.issue.md", SecurityAudit::issueText($issue));
+            File::put("{$work}/security-audit.tracked", implode("\0", $tracked));
             File::put("{$work}/security-audit.report.json", (string) json_encode([
                 'commit' => $run->commit,
                 'summary' => $run->summary,
@@ -208,8 +252,17 @@ class SecurityAuditFix
                 return;
             }
 
-            $branch = self::branch($audit);
-            $title = mb_substr("Security fix: {$audit->title}", 0, 200);
+            $title = mb_substr("Security fix: {$issue['title']}", 0, 200);
+
+            // Looked up again: it may have left draft while Claude worked.
+            $open = $host->findOpenPullRequestFromBranch($branch);
+
+            if ($open !== null && ($open['draft'] ?? false) !== true) {
+                $id = (int) $open['id'];
+                $this->settle($run, self::FAILED, null, $cost, $id, $host->pullRequestUrl($id), self::LEFT_DRAFT);
+
+                return;
+            }
 
             try {
                 $this->checkout->pushStaged($repository, $clone, $branch, $title);
@@ -219,8 +272,7 @@ class SecurityAuditFix
                 return;
             }
 
-            $description = $secrets->filter($this->description($audit, $run, $commit, $summary, $toCheck, $cost));
-            $open = $host->findOpenPullRequestFromBranch($branch);
+            $description = $secrets->filter($this->description($issue, $run, $commit, $summary, $toCheck, $cost));
 
             if ($open !== null) {
                 // The branch was pushed over: the same pull request carries the new fix.
@@ -256,23 +308,43 @@ class SecurityAuditFix
     public function abandon(ReviewRun $run): void
     {
         if (($run->audit_fix['status'] ?? null) === self::QUEUED) {
-            $this->settle($run, self::FAILED, 'The fix did not finish.');
+            $this->settle($run, self::FAILED, null, null, $run->audit_fix['pull_request'] ?? null, $run->audit_fix['url'] ?? null, self::DID_NOT_FINISH);
         }
     }
 
     /**
-     * The branch of an audit's fixes: this application's own, one per audit in
-     * each repository, pushed over each time.
+     * The branch of a run's fix: this application's own, one per run, so a fix
+     * for another branch of the repository is a pull request of its own. Pushed
+     * over when the fix is asked for again, while its pull request is a draft.
      */
-    public static function branch(SecurityAudit $audit): string
+    public static function branch(ReviewRun $run): string
     {
-        return rtrim((string) config('review.security_audits.branch'), '/-').'-'.$audit->getKey();
+        return rtrim((string) config('review.security_audits.branch'), '/-')."-{$run->security_audit_id}-{$run->getKey()}";
     }
 
     /**
-     * @param  list<string>  $toCheck
+     * What the run was told: kept with it when it was queued, else the audit as
+     * it reads now, for a run from before that was kept; null with neither.
+     *
+     * @return array{title: string, prompt: string}|null
      */
-    protected function description(SecurityAudit $audit, ReviewRun $run, string $commit, string $summary, array $toCheck, ?float $cost): string
+    public static function issue(ReviewRun $run): ?array
+    {
+        $kept = $run->context['security_audit'] ?? null;
+
+        if (is_array($kept) && is_string($kept['title'] ?? null) && is_string($kept['prompt'] ?? null)) {
+            return ['title' => $kept['title'], 'prompt' => $kept['prompt']];
+        }
+
+        return $run->securityAudit?->issue();
+    }
+
+    /**
+     * @param  array{title: string, prompt: string}  $issue
+     * @param  list<string>  $toCheck
+     * @param  string  $commit  the commit the fix was made on, which may be past the one the audit read
+     */
+    protected function description(array $issue, ReviewRun $run, string $commit, string $summary, array $toCheck, ?float $cost): string
     {
         $findings = array_map(
             fn (array $finding): string => '- '.$this->patches->text(trim(($finding['severity'] ?? '').' '.($finding['title'] ?? ''))).(isset($finding['path']) ? ' (`'.str_replace('`', '', (string) $finding['path']).(isset($finding['line']) ? ':'.(int) $finding['line'] : '').'`)' : ''),
@@ -280,7 +352,9 @@ class SecurityAuditFix
         );
 
         return implode("\n", [
-            'The fix Claude made for what the security audit **'.$this->patches->text($audit->title).'** found in this repository, at '.substr($commit, 0, 12).'. **A draft: check it before merging.**',
+            'The fix Claude made for what the security audit **'.$this->patches->text($issue['title']).'** found in this repository, at '.substr($run->commit, 0, 12)
+                .($commit === $run->commit ? '' : '; the fix is made on '.substr($commit, 0, 12).', where the branch is now')
+                .'. **A draft: check it before merging.**',
             '',
             '### What the audit found',
             '',
@@ -297,10 +371,15 @@ class SecurityAuditFix
         ]);
     }
 
-    protected function settle(ReviewRun $run, string $status, ?string $note, ?float $cost = null, ?int $pullRequest = null, ?string $url = null): void
+    /**
+     * @param  string|null  $note  what Claude or the host said, as it said it
+     * @param  string|null  $reason  why, where it is this application's own to say: one of the codes above
+     */
+    protected function settle(ReviewRun $run, string $status, ?string $note, ?float $cost = null, ?int $pullRequest = null, ?string $url = null, ?string $reason = null): void
     {
         $run->forceFill(['audit_fix' => array_filter([
             'status' => $status,
+            'reason' => $reason,
             'pull_request' => $pullRequest,
             'url' => $url,
             'note' => $note,

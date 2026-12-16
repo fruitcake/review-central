@@ -51,7 +51,7 @@ use Illuminate\Support\Str;
  * @property bool $custom
  * @property string $kind What was reviewed: a pull request, or a branch for its security
  * @property int|null $security_audit_id The custom security audit it was run for, where it was
- * @property array{status: string, pull_request?: int|null, url?: string|null, note?: string|null, cost?: float|null, at?: string}|null $audit_fix The fix Claude was asked for after a custom security audit
+ * @property array{status: string, reason?: string, pull_request?: int|null, url?: string|null, note?: string|null, cost?: float|null, at?: string}|null $audit_fix The fix Claude was asked for after a custom security audit
  * @property array<string, array<string, int>>|null $usage
  * @property CarbonInterface $started_at
  * @property CarbonInterface|null $finished_at

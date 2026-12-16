@@ -50,9 +50,9 @@ class AgentPatch
 
     /**
      * Why a patch is not used, or null: one that touches what the host runs with
-     * the repository's secrets once the branch is pushed, a link, a path git has
-     * to quote, that holds a credential Claude was started with, or that leaves
-     * out the file it has to change.
+     * the repository's secrets once the branch is pushed, a link, a binary file,
+     * a path git has to quote, that holds a credential Claude was started with,
+     * or that leaves out the file it has to change.
      *
      * @param  array<string, string>  $environment
      */
@@ -66,6 +66,11 @@ class AgentPatch
 
         if (preg_match('/^((new file mode|new mode|old mode|deleted file mode) 120000|index [0-9a-f]+\.\.[0-9a-f]+ 120000)$/m', $patch) === 1) {
             return 'it adds or changes a symbolic link.';
+        }
+
+        // Encoded, its contents cannot be read for a credential above: refused unread.
+        if (preg_match('/^(GIT binary patch|Binary files .* differ)$/m', $patch) === 1) {
+            return 'it changes a binary file, whose contents cannot be checked.';
         }
 
         $paths = [];

@@ -1410,7 +1410,6 @@
     "The fix is started": "De fix is gestart",
     "It shows here once Claude is done, with its pull request.": "Hij verschijnt hier zodra Claude klaar is, met de pull request.",
     "Fix needed": "Fix nodig",
-    "Not affected": "Niet getroffen",
     "No fix needed now": "Nu geen fix nodig",
     "Being made…": "Wordt gemaakt…",
     "Draft pull request #:number": "Draft pull request #:number",
@@ -1422,5 +1421,14 @@
     "Such as the CVE and what it does": "Zoals de CVE en wat die doet",
     "What to look for": "Waar naar te kijken",
     "The issue in your own words: the CVE, the package and the versions with a fix (or that there is none yet), how it works, which code makes it exploitable and what protects against it, and a link to the advisory. The audit reads the repository for this issue alone, and says whether it is affected and whether a fix is needed now.": "Het probleem in je eigen woorden: de CVE, de package en de versies met een fix (of dat die er nog niet is), hoe het werkt, welke code het uitbuitbaar maakt en wat ertegen beschermt, en een link naar de advisory. De audit leest de repository op alleen dit probleem en zegt of hij getroffen is en of er nu een fix nodig is.",
-    "Written": "Geschreven"
+    "Written": "Geschreven",
+    "The fix could not be queued": "De fix kon niet in de wachtrij worden gezet",
+    "Nothing was started; try again in a moment.": "Er is niets gestart; probeer het zo nog eens.",
+    "To check by hand": "Met de hand nakijken",
+    "Nothing found": "Niets gevonden",
+    "The repository or the audit was removed while the fix waited.": "De repository of de audit is verwijderd terwijl de fix wachtte.",
+    "This repository's connection opens no pull requests: it may only read, or its host has none.": "De koppeling van deze repository opent geen pull requests: hij mag alleen lezen, of de host heeft ze niet.",
+    "This team has no Anthropic connection, which a fix needs. Add one under AI providers.": "Dit team heeft geen Anthropic-koppeling, die een fix nodig heeft. Voeg er een toe onder AI-providers.",
+    "Its pull request is no longer a draft, so it is left as it is. Close it to have the fix made again.": "De pull request is geen draft meer en blijft dus zoals hij is. Sluit hem om de fix opnieuw te laten maken.",
+    "The fix did not finish.": "De fix is niet afgemaakt."
 }

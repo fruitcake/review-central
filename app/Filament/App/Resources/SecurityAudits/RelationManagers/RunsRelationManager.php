@@ -19,6 +19,7 @@ use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\HtmlString;
+use Throwable;
 
 /**
  * The runs of a security audit, one per repository it was run on: what each
@@ -58,7 +59,7 @@ class RunsRelationManager extends RelationManager
                     ->label(__('Fix'))
                     ->html()
                     ->state(fn (ReviewRun $record): ?HtmlString => self::fix($record))
-                    ->tooltip(fn (ReviewRun $record): ?string => $record->audit_fix['note'] ?? null)
+                    ->tooltip(fn (ReviewRun $record): ?string => self::fixNote($record))
                     ->placeholder('—'),
                 TextColumn::make('started_at')
                     ->label(__('Started'))
@@ -87,7 +88,14 @@ class RunsRelationManager extends RelationManager
                             return;
                         }
 
-                        $fix->request($record);
+                        try {
+                            $fix->request($record);
+                        } catch (Throwable $exception) {
+                            report($exception);
+                            Notification::make()->title(__('The fix could not be queued'))->body(__('Nothing was started; try again in a moment.'))->danger()->send();
+
+                            return;
+                        }
 
                         Notification::make()->title(__('The fix is started'))->body(__('It shows here once Claude is done, with its pull request.'))->success()->send();
                     }),
@@ -95,19 +103,21 @@ class RunsRelationManager extends RelationManager
     }
 
     /**
-     * What a run of an audit comes to: a fix needed, or not.
+     * What a run of an audit comes to: a fix needed, something to check by hand,
+     * or nothing found. Whether the repository is affected at all is in the
+     * run's summary, which says so in as many words.
      *
      * @return array{label: string, tone: string}
      */
     protected static function outcome(ReviewRun $run): array
     {
-        if ($run->status !== ReviewRun::STATUS_UNPUBLISHED) {
-            return RunPresenter::outcome($run);
-        }
-
-        return strtoupper((string) $run->result) === 'FAILED'
-            ? ['label' => __('Fix needed'), 'tone' => 'changes']
-            : (($run->findings ?? []) === [] ? ['label' => __('Not affected'), 'tone' => 'approved'] : ['label' => __('No fix needed now'), 'tone' => 'manual']);
+        return match (true) {
+            $run->status !== ReviewRun::STATUS_UNPUBLISHED => RunPresenter::outcome($run),
+            strtoupper((string) $run->result) === 'FAILED' => ['label' => __('Fix needed'), 'tone' => 'changes'],
+            ($run->findings ?? []) !== [] => ['label' => __('No fix needed now'), 'tone' => 'manual'],
+            ($run->manual_review ?? []) !== [] => ['label' => __('To check by hand'), 'tone' => 'manual'],
+            default => ['label' => __('Nothing found'), 'tone' => 'approved'],
+        };
     }
 
     protected static function findings(ReviewRun $run): ?string
@@ -118,7 +128,43 @@ class RunsRelationManager extends RelationManager
             return null;
         }
 
-        return implode(' · ', array_map(fn (string $severity, int $count): string => "{$count} ".strtoupper($severity), array_keys($counts), $counts));
+        return implode(' · ', array_map(fn (string $severity, int $count): string => "{$count} ".match ($severity) {
+            'high' => __('HIGH'),
+            'medium' => __('MEDIUM'),
+            'low' => __('LOW'),
+            default => strtoupper($severity),
+        }, array_keys($counts), $counts));
+    }
+
+    /**
+     * Why a fix was not made, in the reader's language where it is this
+     * application's to say, else as Claude or the host said it.
+     */
+    protected static function fixNote(ReviewRun $run): ?string
+    {
+        $reason = $run->audit_fix['reason'] ?? null;
+
+        if ($reason === SecurityAuditFix::REMOVED) {
+            return __('The repository or the audit was removed while the fix waited.');
+        }
+
+        if ($reason === SecurityAuditFix::NO_PULL_REQUESTS) {
+            return __('This repository\'s connection opens no pull requests: it may only read, or its host has none.');
+        }
+
+        if ($reason === SecurityAuditFix::NO_ANTHROPIC) {
+            return __('This team has no Anthropic connection, which a fix needs. Add one under AI providers.');
+        }
+
+        if ($reason === SecurityAuditFix::LEFT_DRAFT) {
+            return __('Its pull request is no longer a draft, so it is left as it is. Close it to have the fix made again.');
+        }
+
+        if ($reason === SecurityAuditFix::DID_NOT_FINISH) {
+            return __('The fix did not finish.');
+        }
+
+        return $run->audit_fix['note'] ?? null;
     }
 
     protected static function fix(ReviewRun $run): ?HtmlString

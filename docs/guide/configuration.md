@@ -87,7 +87,7 @@ See [`cloudflare/README.md`](https://github.com/fruitcake/review-central/blob/ma
 | `REVIEW_SECURITY_UPDATES_AGENT_BUDGET` | `5` | The most Claude may spend, in dollars, on an update Composer could not make, where a repository asks for it. |
 | `REVIEW_SECURITY_UPDATES_AGENT_TIMEOUT` | `1800` | Seconds Claude may take on it. |
 | `REVIEW_SECURITY_UPDATES_AGENT_MODEL` | Claude Code's own | The model Claude makes it with. |
-| `REVIEW_SECURITY_AUDITS_BRANCH` | `review-central/security-audit` | The branch the fix of a custom security audit is pushed to, with the audit's number after it. It is overwritten each time. |
+| `REVIEW_SECURITY_AUDITS_BRANCH` | `review-central/security-audit` | The branch the fix of a custom security audit's run is pushed to, with the audit's and the run's number after it. It is overwritten while its pull request is a draft. |
 | `REVIEW_SECURITY_AUDITS_FIX_BUDGET` | `5` | The most Claude may spend, in dollars, on the fix of a custom security audit. |
 | `REVIEW_SECURITY_AUDITS_FIX_TIMEOUT` | `1800` | Seconds Claude may take on it. |
 | `REVIEW_SECURITY_AUDITS_FIX_MODEL` | Claude Code's own | The model Claude makes it with. |
