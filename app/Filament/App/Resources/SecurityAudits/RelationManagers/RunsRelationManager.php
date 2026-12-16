@@ -164,7 +164,18 @@ class RunsRelationManager extends RelationManager
             return __('The fix did not finish.');
         }
 
-        return $run->audit_fix['note'] ?? null;
+        // What the check or the host said follows, as it said it.
+        $note = $run->audit_fix['note'] ?? null;
+
+        if ($reason === SecurityAuditFix::PATCH_REFUSED) {
+            return trim(__('Claude\'s fix was not used, because of what it changes:').' '.$note);
+        }
+
+        if ($reason === SecurityAuditFix::PUSH_REFUSED) {
+            return trim(__('The fix could not be pushed. The connection\'s token needs write access to the repository\'s contents.').' '.$note);
+        }
+
+        return $note;
     }
 
     protected static function fix(ReviewRun $run): ?HtmlString

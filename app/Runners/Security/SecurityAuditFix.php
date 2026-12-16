@@ -57,6 +57,10 @@ class SecurityAuditFix
 
     public const DID_NOT_FINISH = 'did_not_finish';
 
+    public const PATCH_REFUSED = 'patch_refused';
+
+    public const PUSH_REFUSED = 'push_refused';
+
     /** The most of what went wrong that is kept as the note. */
     protected const NOTE_LENGTH = 1500;
 
@@ -120,7 +124,8 @@ class SecurityAuditFix
         $repository = $run->repository;
         $issue = self::issue($run);
 
-        if ($repository->trashed() || $issue === null) {
+        // An audit removed while the fix waited is not acted on, whatever the run kept of it.
+        if ($repository->trashed() || $issue === null || $run->securityAudit === null) {
             $this->settle($run, self::FAILED, null, reason: self::REMOVED);
 
             return;
@@ -176,7 +181,8 @@ class SecurityAuditFix
 
             File::ensureDirectoryExists("{$work}/.review/skill");
             File::put("{$work}/security-audit.issue.md", SecurityAudit::issueText($issue));
-            File::put("{$work}/security-audit.tracked", implode("\0", $tracked));
+            // The worker's own names are gone from the copy: listed, git could not stage them.
+            File::put("{$work}/security-audit.tracked", implode("\0", array_filter($tracked, fn (string $path): bool => ! in_array(explode('/', $path)[0], self::WORKER_FILES, true))));
             File::put("{$work}/security-audit.report.json", (string) json_encode([
                 'commit' => $run->commit,
                 'summary' => $run->summary,
@@ -222,7 +228,7 @@ class SecurityAuditFix
             $problem = $this->patches->patchProblem($patch, $environment);
 
             if ($problem !== null) {
-                $this->settle($run, self::FAILED, "Claude's fix was not used: {$problem}", $cost);
+                $this->settle($run, self::FAILED, $problem, $cost, reason: self::PATCH_REFUSED);
 
                 return;
             }
@@ -247,7 +253,7 @@ class SecurityAuditFix
             }
 
             if ($problem !== null) {
-                $this->settle($run, self::FAILED, "Claude's fix was not used: ".$secrets->filter($problem), $cost);
+                $this->settle($run, self::FAILED, $secrets->filter($problem), $cost, reason: self::PATCH_REFUSED);
 
                 return;
             }
@@ -267,7 +273,7 @@ class SecurityAuditFix
             try {
                 $this->checkout->pushStaged($repository, $clone, $branch, $title);
             } catch (CheckoutFailed $exception) {
-                $this->settle($run, self::FAILED, "The fix could not be pushed to {$branch}. The connection's token needs write access to the repository's contents. ".mb_substr($secrets->filter($exception->getMessage()), 0, 500), $cost);
+                $this->settle($run, self::FAILED, mb_substr($secrets->filter($exception->getMessage()), 0, 500), $cost, reason: self::PUSH_REFUSED);
 
                 return;
             }

@@ -3,6 +3,7 @@
 use App\Filament\App\Resources\SecurityAudits\Pages\ListSecurityAudits;
 use App\Filament\App\Resources\SecurityAudits\Pages\ViewSecurityAudit;
 use App\Filament\App\Resources\SecurityAudits\RelationManagers\RunsRelationManager;
+use App\Filament\RunPresenter;
 use App\Jobs\RunSecurityAuditFix;
 use App\Jobs\RunSecurityReview;
 use App\Models\Connection;
@@ -90,6 +91,11 @@ beforeEach(function () {
                 return Process::result(implode('', array_map(fn (array $change): string => ":{$change[0]} {$change[1]} 1111111 2222222 M\0{$change[2]}\0", $staged)));
             }
 
+            // The repository happens to track a file under one of the worker's own names.
+            if ($command[0] === 'git' && in_array('ls-files', $command, true)) {
+                return Process::result("README.md\0security-audit.result\0");
+            }
+
             if ($command[0] === 'git') {
                 if ($command[1] === 'clone') {
                     $steps['cloned'] = $command;
@@ -116,6 +122,7 @@ beforeEach(function () {
                 $steps['environment'] = $process->environment;
                 $steps['issue'] = File::get("{$work}/security-audit.issue.md");
                 $steps['report'] = json_decode((string) File::get("{$work}/security-audit.report.json"), true);
+                $steps['tracked'] = File::get("{$work}/security-audit.tracked");
                 File::put("{$work}/security-audit.result", $claude['result'] ?? 'resolved');
                 File::put("{$work}/security-audit.agent.json", json_encode(['output' => $claude['output'] ?? null, 'cost' => $claude['cost'] ?? null]));
                 File::put("{$work}/security-audit.log", 'Claude ended.');
@@ -239,6 +246,8 @@ it('audits the main branch the host names for the audit\'s issue alone, and keep
         'manual_review' => ['Whether uploads are on in production.'],
     ])
         ->and($run->context['pull_request']['title'])->toBe('Security audit: CVE-2026-0001 in acme/http')
+        // Not a clean result under Security either.
+        ->and(RunPresenter::outcome($run)['label'])->toBe('Manual review')
         ->and($steps['cloned'])->toContain('develop')
         ->and($steps['issue'])->toBe("# CVE-2026-0001 in acme/http\n\nUploads read from any path. Look for store() without the file rule.\n");
 
@@ -331,6 +340,8 @@ it('has Claude fix what the audit found and opens it as a draft pull request, pu
         ->and($steps['environment'])->toMatchArray(['ANTHROPIC_API_KEY' => 'sk-ant-audit-key-0001', 'SECURITY_AUDIT_FIX_BUDGET' => '5'])
         ->and(implode(' ', $steps['cloned']))->toContain('develop')
         ->and($steps['applied'])->toContain('app/Http/Controllers/AvatarController.php')
+        // What git tracks, without the worker's own names, which are gone from the copy.
+        ->and($steps['tracked'])->toStartWith('README.md')->not->toContain('security-audit')
         // A branch of the run's own, so a fix for another branch is a pull request of its own.
         ->and($steps['pushed'])->toBe("HEAD:refs/heads/review-central/security-audit-{$this->audit->id}-{$run->id}");
 
@@ -352,7 +363,7 @@ it('pushes no fix of Claude\'s that the host would run with its secrets or that 
 
     app(SecurityAuditFix::class)->run($run);
 
-    expect($run->refresh()->audit_fix)->toMatchArray(['status' => SecurityAuditFix::FAILED, 'note' => "Claude's fix was not used: {$why}"])
+    expect($run->refresh()->audit_fix)->toMatchArray(['status' => SecurityAuditFix::FAILED, 'reason' => SecurityAuditFix::PATCH_REFUSED, 'note' => $why])
         ->and(isset($steps['applied']))->toBeFalse()
         ->and(isset($steps['pushed']))->toBeFalse();
 })->with([
@@ -370,6 +381,17 @@ it('keeps why Claude made no fix, and pushes nothing', function () {
 
     expect($run->refresh()->audit_fix)->toMatchArray(['status' => SecurityAuditFix::GAVE_UP, 'note' => 'The finding does not hold: the rule is in a form request.', 'cost' => 1.2])
         ->and(isset($steps['pushed']))->toBeFalse();
+});
+
+it('makes no fix of a run whose audit was removed while it waited', function () {
+    $run = ($this->finished)(['context' => ['security_audit' => $this->audit->issue()]]);
+    $this->audit->delete();
+    Process::fake();
+
+    app(SecurityAuditFix::class)->run($run->refresh());
+
+    expect($run->audit_fix)->toMatchArray(['status' => SecurityAuditFix::FAILED, 'reason' => SecurityAuditFix::REMOVED]);
+    Process::assertNothingRan();
 });
 
 it('says a fix needs an Anthropic connection, and starts no sandbox without one', function () {

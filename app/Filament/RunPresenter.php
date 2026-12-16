@@ -25,9 +25,12 @@ class RunPresenter
             $run->status === ReviewRun::STATUS_PENDING => ['label' => __('Waiting its turn'), 'tone' => 'running'],
             $run->status === ReviewRun::STATUS_RESTARTED => ['label' => __('Started again'), 'tone' => 'neutral'],
             // A branch's security review has nowhere to be posted: its report is its outcome.
-            $run->status === ReviewRun::STATUS_UNPUBLISHED && $run->kind === SecurityReview::KIND => strtoupper((string) $run->result) === 'FAILED'
-                ? ['label' => __('Findings to act on'), 'tone' => 'changes']
-                : ['label' => __('Nothing to act on'), 'tone' => 'approved'],
+            $run->status === ReviewRun::STATUS_UNPUBLISHED && $run->kind === SecurityReview::KIND => match (true) {
+                strtoupper((string) $run->result) === 'FAILED' => ['label' => __('Findings to act on'), 'tone' => 'changes'],
+                // Passed, with something the code could not settle, such as a setting in production.
+                $run->needsManualReview() => ['label' => __('Manual review'), 'tone' => 'manual'],
+                default => ['label' => __('Nothing to act on'), 'tone' => 'approved'],
+            },
             $run->status === ReviewRun::STATUS_UNPUBLISHED => ['label' => __('Trial, not posted'), 'tone' => 'neutral'],
             $run->status === ReviewRun::STATUS_TIMEOUT => ['label' => __('Timed out'), 'tone' => 'failed'],
             $run->status === ReviewRun::STATUS_STOPPED => ['label' => __('Stopped'), 'tone' => 'neutral'],
