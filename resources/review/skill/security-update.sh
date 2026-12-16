@@ -45,10 +45,30 @@ CONFLICTS=security-update.conflicts.json
 # Whatever the project has under these names goes first: a link would be written through.
 rm -f "$LOCK" "$LOG" "$RESULT"
 
-# How it ended, for the worker; and what was said goes to its log too, once, at the end.
+# What is written to the log is printed as it is written, for the worker's log of
+# the update to follow, where GNU tail can follow this script; else all of it at the end.
+: > "$LOG"
+# The follower follows a stand-in that ends when this script does: tail then
+# prints the rest of the log, to its end, before it stops itself.
+FOLLOWED=
+if tail --version 2> /dev/null | grep -q GNU; then
+  sleep 86400 &
+  HOLD=$!
+  trap 'kill "$HOLD" 2> /dev/null' EXIT
+  tail --pid="$HOLD" -s 0.2 -n +1 -f "$LOG" 2> /dev/null &
+  FOLLOWED=$!
+fi
+
+# How it ended, for the worker, once the follower printed all of the log: the
+# sandbox ends with this script.
 finish() {
   echo "$2" > "$RESULT"
-  cat "$LOG"
+  if [ -n "$FOLLOWED" ]; then
+    kill "$HOLD" 2> /dev/null
+    wait "$FOLLOWED" 2> /dev/null
+  else
+    cat "$LOG"
+  fi
   exit "$1"
 }
 
@@ -130,11 +150,16 @@ fi
 # a try says is kept apart, so how it ended is read from that try alone.
 TRY="$HOME/security-update.try"
 update() {
-  # shellcheck disable=SC2086
-  composer update $1 --minimal-changes --no-install --no-scripts --no-plugins --no-interaction --no-progress \
-    --ignore-platform-req='ext-*' --ignore-platform-req='lib-*' > "$TRY" 2>&1
-  STATUS=$?
-  cat "$TRY" >> "$LOG"
+  # What Composer says goes to the log as it says it; its exit code by way of a file,
+  # as a pipe has the last command's.
+  {
+    # shellcheck disable=SC2086
+    composer update $1 --minimal-changes --no-install --no-scripts --no-plugins --no-interaction --no-progress \
+      --ignore-platform-req='ext-*' --ignore-platform-req='lib-*' 2>&1
+    echo $? > "$TRY.status"
+  } | tee "$TRY" >> "$LOG"
+  STATUS=$(cat "$TRY.status" 2> /dev/null || echo 1)
+  rm -f "$TRY.status"
 }
 unresolvable() {
   [ "$STATUS" -ne 0 ] && grep -q 'Your requirements could not be resolved' "$TRY"

@@ -8,6 +8,7 @@ use App\Models\Connection;
 use App\Models\Repository;
 use App\Models\User;
 use App\Runners\Container\Checkout;
+use App\Runners\Container\RunLog;
 use App\Runners\Container\Sandbox;
 use App\Runners\Container\Sandboxes;
 use App\Runners\Runners;
@@ -29,6 +30,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Storage;
 use Symfony\Component\Process\ExecutableFinder;
 
 use function Pest\Livewire\livewire;
@@ -161,7 +163,8 @@ beforeEach(function () {
                     File::put("{$work}/security-update.lock", $lock);
                 }
 
-                return Process::result(exitCode: $exit);
+                // The script prints its log as it writes it.
+                return Process::result(output: $said, exitCode: $exit);
             }
 
             return Process::result();
@@ -502,7 +505,7 @@ it('hands Composer no package or constraint that does not read as one', function
     ($this->hosts)($this->vulnerable);
     $steps = ($this->composer)($this->updated);
 
-    $update = new class(app(DependencyAudit::class), app(Checkout::class), app(Sandbox::class), app(Sandboxes::class), app(Runners::class), app(ReviewCredentials::class)) extends SecurityUpdate
+    $update = new class(app(DependencyAudit::class), app(Checkout::class), app(Sandbox::class), app(Sandboxes::class), app(Runners::class), app(ReviewCredentials::class), app(RunLog::class)) extends SecurityUpdate
     {
         public function hand(Repository $repository, string $directory, array $found): void
         {
@@ -907,6 +910,77 @@ it('uses no patch of Claude\'s that the host would run with its secrets, that ad
     'its key' => [claudePatch('composer.lock', 'src/Client.php')."+const KEY = 'sk-ant-claude-key-0001';\n", 'it holds a credential it was started with.'],
     'no lock file' => [claudePatch('composer.json'), 'it does not change composer.lock.'],
 ]);
+
+it('keeps a log of the update that the repository\'s page shows, and follows while it runs', function () {
+    ($this->mode)(DependencyAudit::FIX);
+    ($this->hosts)($this->vulnerable);
+    ($this->composer)(null, 2, "Using PHP 8.4.1\nYour requirements could not be resolved to an installable set of packages.\n  Problem 1: acme/http ^1.0 holds it back\n");
+    ($this->actingAsAdmin)();
+
+    app(SecurityUpdate::class)->run($this->repository);
+
+    $log = app(RunLog::class)->securityUpdateTail((int) $this->repository->id)['text'] ?? '';
+
+    // Its steps, what the sandbox printed, and how it ended.
+    expect($log)->toContain('Security update of acme/shop.')
+        ->toContain('advisory(ies) on the main branch: acme/http')
+        ->toContain('Using PHP 8.4.1')
+        ->toContain('── ended: impossible ──');
+
+    livewire(ViewRepository::class, ['record' => $this->repository->id])
+        ->assertSee(__('Log of the last security update'))
+        ->assertSee('Using PHP 8.4.1')
+        ->assertDontSee(__('follows the update as it runs'));
+
+    // Running again: followed, open, and asked again every few seconds.
+    $this->repository->forceFill(['security_update_status' => SecurityUpdate::QUEUED])->save();
+
+    livewire(ViewRepository::class, ['record' => $this->repository->id])
+        ->assertSee(__('follows the update as it runs'))
+        ->assertSeeHtml('wire:poll.5s');
+
+    // Its status cleared, as where the main branch was fixed before it ran: the log stays.
+    $this->repository->forceFill(['security_update_status' => null, 'audited_at' => now()])->save();
+
+    livewire(ViewRepository::class, ['record' => $this->repository->id])
+        ->assertSee('Using PHP 8.4.1')
+        ->assertDontSeeHtml('wire:poll.5s');
+});
+
+it('shows the copy of the log on the disk where this server cannot read its own', function () {
+    Storage::fake('r2');
+    $directory = storage_path('framework/testing/review-logs-unreadable');
+    config(['review.container.log.enabled' => true, 'review.container.log.disk' => 'r2', 'review.container.log.directory' => $directory]);
+    $id = (int) $this->repository->id;
+    File::ensureDirectoryExists("{$directory}/{$id}");
+    // The worker's, which the web server may not read.
+    File::put("{$directory}/{$id}/security-update.log", 'here');
+    chmod("{$directory}/{$id}/security-update.log", 0);
+
+    expect(app(RunLog::class)->securityUpdateTail($id))->toBeNull();
+
+    Storage::disk('r2')->put("review/logs/{$id}/security-update.log", 'from the disk');
+
+    expect(app(RunLog::class)->securityUpdateTail($id)['text'] ?? null)->toBe('from the disk');
+
+    File::deleteDirectory($directory);
+});
+
+it('makes the update where its log cannot be kept', function () {
+    ($this->mode)(DependencyAudit::FIX);
+    ($this->hosts)($this->vulnerable);
+    ($this->composer)(null, 2, "Your requirements could not be resolved to an installable set of packages.\n");
+    // A file where the log's directory should be made.
+    $blocked = storage_path('framework/testing/review-log-blocked');
+    File::put($blocked, '');
+    config(['review.container.log.enabled' => true, 'review.container.log.directory' => $blocked]);
+
+    app(SecurityUpdate::class)->run($this->repository);
+
+    expect($this->repository->refresh()->security_update_status)->toBe(SecurityUpdate::IMPOSSIBLE);
+
+    File::delete($blocked);
+});
 
 it('keeps Composer\'s reason with Claude\'s where Claude made no update, and asks it once for the same advisories', function () {
     Connection::factory()->anthropic('sk-ant-claude-key-0001')->create(['tenant_id' => $this->repository->tenant_id]);
