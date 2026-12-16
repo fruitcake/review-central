@@ -227,6 +227,35 @@ class Checkout
     }
 
     /**
+     * The paths git tracks in a clone, also those an ignore rule names now: a
+     * copy without its git directory cannot tell them apart from what it ignores.
+     *
+     * @return list<string>
+     *
+     * @throws CheckoutFailed
+     */
+    public function trackedFiles(Repository $repository, string $directory): array
+    {
+        $listed = $this->git($repository, $directory, ['ls-files', '-z'], 'ls-files');
+
+        return array_values(array_filter(explode("\0", $listed), fn (string $path): bool => $path !== ''));
+    }
+
+    /**
+     * The branch the repository's host has as its default, as git reads it from
+     * the remote's HEAD: for a host whose API does not say. Null where it names none.
+     *
+     * @throws CheckoutFailed
+     */
+    public function defaultBranch(Repository $repository): ?string
+    {
+        $access = $repository->sourceControl()->cloneAccess();
+        $listed = $this->git($repository, null, ['ls-remote', '--symref', '--', $access['url'], 'HEAD'], 'ls-remote');
+
+        return preg_match('#^ref: refs/heads/(\S+)\tHEAD$#m', $listed, $match) === 1 ? $match[1] : null;
+    }
+
+    /**
      * Commits one changed file of a clone and puts the commit on a branch of the
      * repository's host, over whatever that branch had: the branch is this
      * application's own, built again from the main branch each time.

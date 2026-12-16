@@ -6,8 +6,10 @@
 #   REVIEW_COMMIT=<sha> sh .review/skill/run-security.sh
 #
 # One prompt file is the whole of what the reviewer is told, with the stack guide
-# the worker wrote beside it where there is one. Nothing is posted anywhere: the
-# worker files the report, and it is read on the review's page.
+# the worker wrote beside it where there is one; for a custom security audit,
+# security-audit-prompt.md and the issue the worker wrote in security-audit.md.
+# Nothing is posted anywhere: the worker files the report, and it is read on the
+# review's page.
 #
 # Exits non-zero when there is no report.
 set -u
@@ -58,8 +60,14 @@ fi
 
 PROMPT=$(mktemp)
 {
-  # The platform's own prompt where the worker wrote one, else the one that ships.
-  if [ -s .review-instructions/security-prompt.md ] && [ ! -L .review-instructions/security-prompt.md ]; then
+  # A custom security audit looks for its one issue, as the team's admins wrote
+  # it; any other review for everything, with the platform's own prompt where the
+  # worker wrote one, else the one that ships.
+  if [ -s .review-instructions/security-audit.md ] && [ ! -L .review-instructions/security-audit.md ]; then
+    cat "$HERE/security-audit-prompt.md"
+    printf '\n## The issue\n\n'
+    cat .review-instructions/security-audit.md
+  elif [ -s .review-instructions/security-prompt.md ] && [ ! -L .review-instructions/security-prompt.md ]; then
     cat .review-instructions/security-prompt.md
   else
     cat "$HERE/security-prompt.md"

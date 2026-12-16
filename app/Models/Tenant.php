@@ -169,6 +169,16 @@ class Tenant extends Model
     }
 
     /**
+     * The security audits its admins wrote themselves.
+     *
+     * @return HasMany<SecurityAudit, $this>
+     */
+    public function securityAudits(): HasMany
+    {
+        return $this->hasMany(SecurityAudit::class);
+    }
+
+    /**
      * @return HasMany<ReviewSetting, $this>
      */
     public function reviewSettings(): HasMany

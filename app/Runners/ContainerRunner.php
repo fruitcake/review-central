@@ -8,6 +8,7 @@ use App\Jobs\RunContainerReview;
 use App\Jobs\RunSecurityReview;
 use App\Models\Repository;
 use App\Models\ReviewRun;
+use App\Models\SecurityAudit;
 use App\Runners\Container\Trial;
 use App\Runners\Security\SecurityReview;
 use App\Services\ReviewSettings;
@@ -137,19 +138,26 @@ class ContainerRunner implements ReviewRunner
 
     /**
      * Starts a security review of a branch as it stands: the same worker and
-     * sandbox as a pull request's review, and no pull request.
+     * sandbox as a pull request's review, and no pull request. With a custom
+     * security audit it looks for that issue alone, on the branch given or else
+     * the repository's main branch, which the job reads from the host.
      */
-    public function startSecurityReview(Repository $repository, string $branch): int
+    public function startSecurityReview(Repository $repository, ?string $branch, ?SecurityAudit $audit = null): int
     {
         $build = $this->nextBuild($repository);
 
         $this->markRunning($repository, $build);
-        $this->queued->announceOwn($repository, $branch, $build, static::NAME, [
+        $this->queued->announceOwn($repository, (string) $branch, $build, static::NAME, [
             'kind' => SecurityReview::KIND, 'agent' => 'claude-code', 'provider' => 'anthropic',
-            'context' => ['pull_request' => ['title' => "Security review of {$branch}"]],
+            'security_audit_id' => $audit?->getKey(),
+            'context' => array_filter([
+                'pull_request' => ['title' => SecurityReview::title($branch, $audit?->issue())],
+                // What the run is told, as the audit reads now: an edit while it waits is for later runs.
+                'security_audit' => $audit?->issue(),
+            ]),
         ]);
 
-        RunSecurityReview::dispatch($repository->getKey(), $branch, $build, time())
+        RunSecurityReview::dispatch($repository->getKey(), $branch, $build, time(), $audit?->getKey())
             ->onConnection(config('review.container.connection') ?: null)
             ->onQueue(config('review.container.queue'));
 

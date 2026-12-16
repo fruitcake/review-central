@@ -59,6 +59,8 @@ class CloudflareSandbox extends Sandbox
         'security-update.lock', 'security-update.log', 'security-update.result',
         // And where Claude made it: its patch and what it said.
         'security-update.patch', 'security-update.agent.json',
+        // What Claude's fix after a custom security audit leaves: its patch, what it said, and how it ended.
+        'security-audit.patch', 'security-audit.agent.json', 'security-audit.log', 'security-audit.result',
     ];
 
     public function name(): string

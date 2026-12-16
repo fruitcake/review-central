@@ -12,10 +12,10 @@ use App\Runners\Container\RunLog;
 use App\Runners\Container\Sandbox;
 use App\Runners\Container\Sandboxes;
 use App\Runners\Runners;
+use App\Runners\Security\AgentPatch;
 use App\Runners\Security\SecurityUpdate;
 use App\Services\DependencyAudit;
 use App\Services\PlatformSettings;
-use App\Services\ReviewCredentials;
 use App\SourceControl\BitbucketDriver;
 use Filament\Actions\Testing\TestAction;
 use Filament\Facades\Filament;
@@ -505,7 +505,7 @@ it('hands Composer no package or constraint that does not read as one', function
     ($this->hosts)($this->vulnerable);
     $steps = ($this->composer)($this->updated);
 
-    $update = new class(app(DependencyAudit::class), app(Checkout::class), app(Sandbox::class), app(Sandboxes::class), app(Runners::class), app(ReviewCredentials::class), app(RunLog::class)) extends SecurityUpdate
+    $update = new class(app(DependencyAudit::class), app(Checkout::class), app(Sandbox::class), app(Sandboxes::class), app(Runners::class), app(AgentPatch::class), app(RunLog::class)) extends SecurityUpdate
     {
         public function hand(Repository $repository, string $directory, array $found): void
         {

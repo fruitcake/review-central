@@ -6,6 +6,7 @@ namespace App\Runners\Security;
 
 use App\Models\Repository;
 use App\Models\ReviewRun;
+use App\Models\SecurityAudit;
 use App\Runners\Container\Checkout;
 use App\Runners\Container\CloudflareSandbox;
 use App\Runners\Container\RunLog;
@@ -42,7 +43,11 @@ class SecurityReview
         protected ContainerRunner $runner,
     ) {}
 
-    public function run(Repository $repository, string $branch, int $build, ?int $waited = null): void
+    /**
+     * @param  string|null  $branch  null for the repository's main branch, as its host names it
+     * @param  SecurityAudit|null  $audit  the custom security audit to look for alone, in place of a review of everything
+     */
+    public function run(Repository $repository, ?string $branch, int $build, ?int $waited = null, ?SecurityAudit $audit = null): void
     {
         $directory = rtrim((string) config('review.container.work_directory'), '/')."/{$repository->getKey()}-{$build}";
         $environment = $this->credentials->environment($repository->tenant);
@@ -53,7 +58,13 @@ class SecurityReview
             File::ensureDirectoryExists(dirname($directory), 0700);
             File::deleteDirectory($directory);
 
-            $log?->note("Security review of {$repository->fullName()}, branch {$branch}: the whole branch, not a pull request. Nothing is posted.");
+            // What a custom audit's run is told: as the audit read when it was
+            // queued, so an edit while it waited is for later runs.
+            $issue = $audit === null ? null : $this->issue($repository, $build, $audit);
+
+            $log?->note($issue === null
+                ? "Security review of {$repository->fullName()}, branch ".($branch ?? 'main').': the whole branch, not a pull request. Nothing is posted.'
+                : "Security audit \"{$issue['title']}\" of {$repository->fullName()}, branch ".($branch ?? 'main').': this one issue, on the whole branch. Nothing is posted.');
 
             // Where this installation runs its reviewers: Docker here, or a Cloudflare sandbox.
             $sandbox = $this->sandboxes->for(null, $repository, $this->sandbox);
@@ -65,11 +76,12 @@ class SecurityReview
             $run = ReviewRun::query()->updateOrCreate(['repository_id' => $repository->getKey(), 'build_number' => $build], [
                 'tenant_id' => $repository->tenant_id,
                 'workspace' => $repository->workspace, 'slug' => $repository->slug,
-                'branch' => $branch, 'commit' => '',
+                'branch' => (string) $branch, 'commit' => '',
                 'status' => ReviewRun::STATUS_RUNNING, 'runner' => $sandbox->name(),
                 'kind' => self::KIND, 'custom' => true, 'agent' => 'claude-code', 'provider' => 'anthropic',
+                'security_audit_id' => $audit?->getKey(),
                 'queue_seconds' => $waited, 'started_at' => now(),
-                'context' => ['pull_request' => ['title' => "Security review of {$branch}"]],
+                'context' => array_filter(['pull_request' => ['title' => self::title($branch, $issue)], 'security_audit' => $issue]),
             ]);
 
             // Claude Code is the reviewer, and it reviews with the tenant's own key.
@@ -80,10 +92,23 @@ class SecurityReview
                 return;
             }
 
+            if ($branch === null) {
+                $branch = $this->mainBranch($repository);
+
+                if ($branch === null) {
+                    $log?->note('The repository\'s main branch could not be read from its host.');
+                    $run->finish(ReviewRun::STATUS_FAILED);
+
+                    return;
+                }
+
+                $run->update(['branch' => $branch]);
+            }
+
             $commit = $this->checkout->clone($repository, $branch, null, $directory);
             $run->update(['commit' => $commit]);
 
-            $this->prepare($repository, $directory);
+            $this->prepare($repository, $directory, $issue);
             $log?->note('── review ──');
 
             $result = $sandbox->run(
@@ -141,6 +166,51 @@ class SecurityReview
     }
 
     /**
+     * What a security review is called in lists: the audit's own title where it
+     * runs for one.
+     */
+    /**
+     * @param  array{title: string, prompt: string}|null  $issue  the custom audit's issue, where it runs for one
+     */
+    public static function title(?string $branch, ?array $issue = null): string
+    {
+        if ($issue !== null) {
+            return "Security audit: {$issue['title']}";
+        }
+
+        return 'Security review of '.($branch ?? 'the main branch');
+    }
+
+    /**
+     * The repository's main branch, as its host names it, else as git reads the
+     * remote's default, as for a plain git connection; null where neither says.
+     */
+    protected function mainBranch(Repository $repository): ?string
+    {
+        $main = rescue(fn (): mixed => $repository->sourceControl()->getRepository()['mainbranch']['name'] ?? null, null, false);
+        $main = is_string($main) && $main !== '' ? $main : rescue(fn (): ?string => $this->checkout->defaultBranch($repository), null, false);
+
+        return is_string($main) && $main !== '' ? $main : null;
+    }
+
+    /**
+     * The issue a custom audit's run is told: the one kept with the run when it
+     * was queued, else the audit as it reads now.
+     *
+     * @return array{title: string, prompt: string}
+     */
+    protected function issue(Repository $repository, int $build, SecurityAudit $audit): array
+    {
+        $kept = ReviewRun::query()->where('repository_id', $repository->getKey())->where('build_number', $build)->value('context');
+        $kept = is_string($kept) ? json_decode($kept, true) : $kept;
+        $issue = is_array($kept) ? ($kept['security_audit'] ?? null) : null;
+
+        return is_array($issue) && is_string($issue['title'] ?? null) && is_string($issue['prompt'] ?? null)
+            ? ['title' => $issue['title'], 'prompt' => $issue['prompt']]
+            : $audit->issue();
+    }
+
+    /**
      * Closes the run of a job that died, so it does not stay "reviewing" for ever.
      */
     public function abandon(Repository $repository, int $build): void
@@ -174,7 +244,10 @@ class SecurityReview
      * The worker's own scripts and the stack's guide, whatever the branch has in
      * their place: nothing the reviewer is told comes from the code it reviews.
      */
-    protected function prepare(Repository $repository, string $directory): void
+    /**
+     * @param  array{title: string, prompt: string}|null  $issue
+     */
+    protected function prepare(Repository $repository, string $directory, ?array $issue = null): void
     {
         foreach (["{$directory}/.review", "{$directory}/.review/skill", "{$directory}/.review-instructions", "{$directory}/ai-review.json", "{$directory}/ai-usage.json"] as $path) {
             if (is_link($path)) {
@@ -193,6 +266,12 @@ class SecurityReview
 
         if ($prompt !== null) {
             File::put("{$directory}/.review-instructions/security-prompt.md", $prompt);
+        }
+
+        // The issue a custom audit looks for, in its admins' words: run-security.sh
+        // then reviews for it alone, with security-audit-prompt.md.
+        if ($issue !== null) {
+            File::put("{$directory}/.review-instructions/security-audit.md", SecurityAudit::issueText($issue));
         }
 
         $stacks = ReviewStack::resolve($repository)
