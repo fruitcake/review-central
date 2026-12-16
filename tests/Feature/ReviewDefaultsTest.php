@@ -214,6 +214,9 @@ it('shows of a key that has no known prefix only its last four characters, and n
     // A gateway's key behind Anthropic's prefix, long enough, but with nothing between what would be shown.
     'a short key behind a long prefix' => ['sk-ant-gateway-abcdefg', '••••'],
     'a short key behind a short prefix' => ['sk-'.str_repeat('z', 10).'Ab12', '••••'],
+    // Sixteen bytes in the middle, but four characters.
+    'a password of few characters but many bytes' => ['dev-'.str_repeat('🔑', 4).'1234', '••••'],
+    'a password of enough characters with more than ASCII' => ['dev-'.str_repeat('é', 12).'1234', 'dev-...1234'],
 ]);
 
 it('sets who may start a review by commenting /review, and asks for the accounts when only some may', function () {

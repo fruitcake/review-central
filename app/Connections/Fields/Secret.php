@@ -48,18 +48,19 @@ class Secret
             return null;
         }
 
-        $last = substr($value, -4);
+        $last = mb_substr($value, -4);
 
         // Anthropic: its kind of key, and the first three characters of the key itself.
         // OpenAI ("sk-"), GitHub ("ghp_"), Slack ("xoxb-") and the like: the prefix alone.
         $first = match (true) {
-            preg_match('/^sk-ant-[a-z]+\d*-/', $value, $kind) === 1 => substr($value, 0, strlen($kind[0]) + 3),
+            preg_match('/^sk-ant-[a-z]+\d*-/', $value, $kind) === 1 => mb_substr($value, 0, mb_strlen($kind[0]) + 3),
             preg_match('/^[A-Za-z]{2,4}[-_]/', $value, $kind) === 1 => $kind[0],
             default => '',
         };
 
-        // What is shown leaves enough of the key unseen, else nothing of it is shown.
-        if (strlen($value) - strlen($first) - strlen($last) < self::HIDDEN) {
+        // What is shown leaves enough of the key unseen, else nothing of it is shown;
+        // counted in characters, as a password may hold more than ASCII.
+        if (mb_strlen($value) - mb_strlen($first) - mb_strlen($last) < self::HIDDEN) {
             return '••••';
         }
 
