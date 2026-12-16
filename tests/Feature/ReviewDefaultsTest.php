@@ -190,6 +190,18 @@ it('keeps the AI providers to their keys, and leaves the review defaults alone w
     $this->get('/app/acme/ai-providers')->assertOk()->assertSee('AI providers');
 });
 
+it('turns reviews on a push off for the whole team, keeping each repository\'s own switch', function () {
+    livewire(ReviewDefaults::class)
+        ->assertSchemaStateSet(['reviews_on_push' => true])
+        ->fillForm(['reviews_on_push' => false])
+        ->call('save')
+        ->assertHasNoFormErrors();
+
+    expect($this->tenant->refresh()->reviews_on_push)->toBeFalse()
+        ->and($this->repository->refresh()->reviews_enabled)->toBeTrue()
+        ->and($this->repository->reviewsByThemselves())->toBeFalse();
+});
+
 it('sets who may start a review by commenting /review, and asks for the accounts when only some may', function () {
     livewire(ReviewDefaults::class)
         ->assertSchemaStateSet(['review_command' => 'anyone'])

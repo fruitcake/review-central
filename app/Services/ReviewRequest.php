@@ -155,7 +155,7 @@ class ReviewRequest
             $this->refuse($repository, $event, match ($repository->tenant->review_command) {
                 ReviewCommandAccess::Nobody => 'A review is not started by comment here.',
                 default => 'Only the accounts this team has listed in Review Central can start a review by comment.',
-            }.' A review still starts on every push to the pull request.');
+            }.($repository->reviewsByThemselves() ? ' A review still starts on every push to the pull request.' : ' Someone in the team can start it from Review Central.'));
 
             return;
         }
@@ -677,9 +677,9 @@ class ReviewRequest
 
     protected function runsTheReview(Repository $repository): bool
     {
-        // Added to try a review on, or turned off: only a person starts one, in the
-        // panel or by comment.
-        return $repository->reviews_enabled;
+        // Added to try a review on, or turned off here or for the whole team: only
+        // a person starts one, in the panel or by comment.
+        return $repository->reviewsByThemselves();
     }
 
     /**

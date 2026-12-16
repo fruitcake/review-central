@@ -162,7 +162,7 @@ class PullRequestOverview
                     'tenant' => $repository->tenant->slug,
                     'host' => $repository->integration->name,
                     'connection' => $repository->connection_id,
-                    'reviews_enabled' => $repository->reviews_enabled,
+                    'reviews_enabled' => $repository->reviewsByThemselves(),
                     'open_pull_requests' => $repository->open_pull_requests_count,
                     'last_review' => $last === null ? null : array_filter([
                         'id' => $last->uuid,

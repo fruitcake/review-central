@@ -881,6 +881,27 @@ it('starts nothing from the webhook for a repository that only trials run on', f
     Queue::assertNothingPushed();
 });
 
+it('starts no review on a push where the team turned that off, and still one on /review', function () {
+    Queue::fake();
+    Http::fake(['api.bitbucket.org/*' => Http::response(['id' => 901])]);
+    $this->repository->tenant->update(['reviews_on_push' => false]);
+
+    deliver('pullrequest:updated', pullRequestPayload())->assertOk();
+
+    Queue::assertNothingPushed();
+    expect($this->repository->refresh()->reviews_enabled)->toBeTrue();
+
+    deliver('pullrequest:comment_created', pullRequestPayload() + ['comment' => ['id' => 81, 'content' => ['raw' => '/review'], 'user' => ['nickname' => 'dana-demo', 'account_id' => '557058:dana']]])->assertOk();
+
+    Queue::assertPushed(RunContainerReview::class, 1);
+
+    // On again: each repository's own switch counts, as before.
+    $this->repository->tenant->update(['reviews_on_push' => true]);
+    deliver('pullrequest:updated', pullRequestPayload(['source' => ['branch' => ['name' => 'feature/export'], 'commit' => ['hash' => str_repeat('b', 12)]], 'updated_on' => '2026-11-18T11:00:00+00:00']))->assertOk();
+
+    Queue::assertPushed(RunContainerReview::class, 2);
+});
+
 it('gives a job that may carry on the time of every review it may do', function () {
     config(['review.container.timeout' => 1800]);
     Queue::fake();

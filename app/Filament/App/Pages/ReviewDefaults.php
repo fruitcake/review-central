@@ -61,6 +61,7 @@ class ReviewDefaults extends Page
             'review_command' => $tenant->review_command->value,
             'review_command_accounts' => $tenant->review_command_accounts ?? [],
             'review_forks' => $tenant->review_forks,
+            'reviews_on_push' => $tenant->reviews_on_push,
             'manual_review' => $tenant->manual_review->value,
             'security_rules' => SecurityRules::of($tenant),
             'security_update_agent' => $tenant->security_update_agent,
@@ -96,8 +97,14 @@ class ReviewDefaults extends Page
                             ->placeholder(__('Add an account'))
                             ->required(fn (Get $get): bool => $get('review_command') === ReviewCommandAccess::Listed->value),
                     ]),
+                Section::make(__('Reviews on a push'))
+                    ->description(__('For every repository of this team. Off, no push starts a review: someone starts each one, from Pull requests or by commenting /review where that is allowed below, and questions to the reviewer are still answered. Each repository\'s own Reviewed switch is kept, and counts again once this is on.'))
+                    ->schema([
+                        Toggle::make('reviews_on_push')
+                            ->label(__('Start a review by itself on a push, on every repository whose reviews are on')),
+                    ]),
                 Section::make(__('Starting a review by comment'))
-                    ->description(__('For every repository of this team. Commenting /review on a pull request starts a review of it. On a repository outside contributors can comment on, that is anyone spending this team\'s budget. On a repository that reviews only the trusted accounts\' pull requests, only they can. A review still starts on every push, and from this panel, whatever this says.'))
+                    ->description(__('For every repository of this team. Commenting /review on a pull request starts a review of it. On a repository outside contributors can comment on, that is anyone spending this team\'s budget. On a repository that reviews only the trusted accounts\' pull requests, only they can. A review still starts from this panel whatever this says, and on a push where reviews start by themselves.'))
                     ->schema([
                         Select::make('review_command')
                             ->label(__('Who may comment /review'))
@@ -182,6 +189,7 @@ class ReviewDefaults extends Page
             'review_command' => $state['review_command'],
             'review_command_accounts' => array_values(array_filter(array_map(trim(...), $state['review_command_accounts'] ?? []))) ?: null,
             'review_forks' => (bool) ($state['review_forks'] ?? false),
+            'reviews_on_push' => (bool) ($state['reviews_on_push'] ?? false),
             'security_update_agent' => (bool) ($state['security_update_agent'] ?? false),
             'manual_review' => $state['manual_review'],
         ]);

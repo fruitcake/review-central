@@ -182,6 +182,16 @@ class Repository extends Model
         return $this->hasOne(ReviewRun::class)->latestOfMany('started_at');
     }
 
+    /**
+     * Whether a push starts a review here by itself: the repository's own switch,
+     * unless the team turned that off for every repository. A person still starts
+     * one from the panel or with /review either way.
+     */
+    public function reviewsByThemselves(): bool
+    {
+        return $this->reviews_enabled && $this->tenant->reviews_on_push;
+    }
+
     public function fullName(): string
     {
         return "{$this->workspace}/{$this->slug}";
