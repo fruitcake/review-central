@@ -211,6 +211,9 @@ it('shows of a key that has no known prefix only its last four characters, and n
     'a Gemini key' => ['AIza'.str_repeat('z', 30).'Q9k2', '...Q9k2'],
     'a GitHub token' => ['ghp_'.str_repeat('z', 30).'Ab12', 'ghp_...Ab12'],
     'a short value' => ['sk-short', '••••'],
+    // A gateway's key behind Anthropic's prefix, long enough, but with nothing between what would be shown.
+    'a short key behind a long prefix' => ['sk-ant-gateway-abcdefg', '••••'],
+    'a short key behind a short prefix' => ['sk-'.str_repeat('z', 10).'Ab12', '••••'],
 ]);
 
 it('sets who may start a review by commenting /review, and asks for the accounts when only some may', function () {

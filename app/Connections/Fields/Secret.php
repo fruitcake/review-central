@@ -13,6 +13,9 @@ use Filament\Forms\Components\TextInput;
  */
 class Secret
 {
+    /** The fewest characters of a key that its masked form leaves out. */
+    public const HIDDEN = 12;
+
     public static function make(string $name): TextInput
     {
         return TextInput::make($name)
@@ -45,23 +48,21 @@ class Secret
             return null;
         }
 
-        // Too short to show any of it.
-        if (strlen($value) < 16) {
-            return '••••';
-        }
-
         $last = substr($value, -4);
 
         // Anthropic: its kind of key, and the first three characters of the key itself.
-        if (preg_match('/^sk-ant-[a-z]+\d*-/', $value, $kind) === 1) {
-            return $kind[0].substr($value, strlen($kind[0]), 3).'...'.$last;
-        }
-
         // OpenAI ("sk-"), GitHub ("ghp_"), Slack ("xoxb-") and the like: the prefix alone.
-        if (preg_match('/^[A-Za-z]{2,4}[-_]/', $value, $kind) === 1) {
-            return $kind[0].'...'.$last;
+        $first = match (true) {
+            preg_match('/^sk-ant-[a-z]+\d*-/', $value, $kind) === 1 => substr($value, 0, strlen($kind[0]) + 3),
+            preg_match('/^[A-Za-z]{2,4}[-_]/', $value, $kind) === 1 => $kind[0],
+            default => '',
+        };
+
+        // What is shown leaves enough of the key unseen, else nothing of it is shown.
+        if (strlen($value) - strlen($first) - strlen($last) < self::HIDDEN) {
+            return '••••';
         }
 
-        return '...'.$last;
+        return $first.'...'.$last;
     }
 }
