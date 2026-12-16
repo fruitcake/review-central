@@ -33,6 +33,17 @@ beforeEach(function () {
     $this->repository = Repository::factory()->create(['slug' => 'shop', 'review_runner' => 'docker']);
     $this->repository->integration->update(['webhook_key' => 'hook-overview', 'webhook_secret' => 'secret']);
     $this->repository->tenant->update(['review_command_accounts' => ['trusted-dev']]);
+
+    /** The host with this diff of pull request 7 and main as the main branch, answering everything else empty. */
+    $this->host = function (string $diff, int $status = 200): void {
+        Http::swap(new HttpFactory);
+        Http::preventStrayRequests();
+        Http::fake([
+            '*/pullrequests/7/diff' => Http::response($diff, $status),
+            '*/repositories/acme/shop' => Http::response(['mainbranch' => ['name' => 'main']]),
+            '*' => Http::response(),
+        ]);
+    };
 });
 
 /**
@@ -134,22 +145,36 @@ it('keeps a merged or declined pull request under its tab, open again only for n
     expect(OpenPullRequest::query()->withoutGlobalScope(OpenPullRequest::OPEN)->pluck('pull_request_id')->all())->toBe([8]);
 });
 
-it('lists the pull request with the security updates without reviewing it, and reviews it when a person asks', function () {
-    $source = ['branch' => ['name' => config('review.security_updates.branch')], 'commit' => ['hash' => str_repeat('c', 12)]];
+it('lists the pull requests with the security updates and rules without reviewing them while they change only composer files, and reviews them when a person asks', function (string $branch) {
+    $source = ['branch' => ['name' => config($branch)], 'commit' => ['hash' => str_repeat('c', 12)]];
+    $diff = "diff --git a/composer.json b/composer.json\n+  \"policy\": {}\ndiff --git a/composer.lock b/composer.lock\n-old\n+new\n";
+    ($this->host)($diff);
 
-    deliverPullRequest(['source' => $source])->assertOk();
+    deliverPullRequest(['source' => $source, 'destination' => ['branch' => ['name' => 'main']]])->assertOk();
 
     Queue::assertNothingPushed();
-    expect(OpenPullRequest::query()->sole())->branch->toBe(config('review.security_updates.branch'))->awaiting_approval->toBeFalse();
+    expect(OpenPullRequest::query()->sole())->branch->toBe(config($branch))->awaiting_approval->toBeFalse();
 
-    // A fork's branch of the same name is not this application's work.
-    expect(ReviewRequest::isSecurityUpdate(['source' => $source]))->toBeTrue()
-        ->and(ReviewRequest::isSecurityUpdate(['source' => $source, 'from_fork' => true]))->toBeFalse();
-
-    app(ReviewRequest::class)->start($this->repository, config('review.security_updates.branch'), true);
+    app(ReviewRequest::class)->start($this->repository, config($branch), true);
 
     Queue::assertPushed(RunContainerReview::class);
-});
+})->with(['security updates' => 'review.security_updates.branch', 'security rules' => 'review.security_rules.branch']);
+
+it('reviews the pull request with the security updates by itself once it changes more than composer files, its diff cannot be read, or it is not one this application opens', function (int $status, string $diff, string $destination) {
+    $source = ['branch' => ['name' => config('review.security_updates.branch')], 'commit' => ['hash' => str_repeat('c', 12)]];
+    ($this->host)($diff, $status);
+
+    deliverPullRequest(['source' => $source, 'destination' => ['branch' => ['name' => $destination]]], 'trusted-dev')->assertOk();
+
+    Queue::assertPushed(RunContainerReview::class);
+})->with([
+    'another file' => [200, "diff --git a/composer.lock b/composer.lock\n+new\ndiff --git a/app/Foo.php b/app/Foo.php\n+<?php\n", 'main'],
+    'a composer.json elsewhere' => [200, "diff --git a/packages/x/composer.json b/packages/x/composer.json\n+{}\n", 'main'],
+    'a file whose header git quotes' => [200, "diff --git a/composer.json b/composer.json\n+{}\ndiff --git \"a/app/caf\\303\\251.php\" \"b/app/caf\\303\\251.php\"\n+<?php\n", 'main'],
+    'a lock file moved into the root' => [200, "diff --git a/tools/composer.lock b/composer.lock\nsimilarity index 100%\nrename from tools/composer.lock\nrename to composer.lock\n", 'main'],
+    'no diff' => [403, '', 'main'],
+    'to a branch other than the main branch' => [200, "diff --git a/composer.lock b/composer.lock\n+new\n", 'release/1.x'],
+]);
 
 it('reviews only the trusted accounts\' pull requests by themselves where only theirs are, and lets the others wait', function () {
     $this->repository->update(['reviews_from' => ReviewsFrom::Trusted]);
