@@ -189,7 +189,7 @@ class Repository extends Model
      */
     public function reviewsByThemselves(): bool
     {
-        return $this->reviews_enabled && $this->tenant->reviews_on_push;
+        return $this->reviews_enabled && $this->tenant->reviewsOnPush();
     }
 
     public function fullName(): string

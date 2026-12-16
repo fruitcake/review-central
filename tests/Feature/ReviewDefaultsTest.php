@@ -202,6 +202,24 @@ it('turns reviews on a push off for the whole team, keeping each repository\'s o
         ->and($this->repository->reviewsByThemselves())->toBeFalse();
 });
 
+it('keeps the team\'s reviews on a push when a page opened before the switch existed is saved', function () {
+    $page = livewire(ReviewDefaults::class);
+    // As a tab opened before the deploy: its state has no such field.
+    $page->set('data', collect($page->get('data'))->except('reviews_on_push')->all())
+        ->call('save')
+        ->assertHasNoFormErrors();
+
+    expect($this->tenant->refresh()->reviews_on_push)->toBeTrue();
+});
+
+it('counts a team without the setting yet as reviewing on a push', function () {
+    // As the code runs for a moment before its migration: the column is not there.
+    $this->tenant->setRawAttributes(collect($this->tenant->getAttributes())->except('reviews_on_push')->all());
+    $this->repository->refresh()->setRelation('tenant', $this->tenant);
+
+    expect($this->repository->reviewsByThemselves())->toBeTrue();
+});
+
 it('sets who may start a review by commenting /review, and asks for the accounts when only some may', function () {
     livewire(ReviewDefaults::class)
         ->assertSchemaStateSet(['review_command' => 'anyone'])

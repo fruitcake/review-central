@@ -48,6 +48,15 @@ class Tenant extends Model
     ];
 
     /**
+     * Whether a push starts a review on the team's repositories whose reviews are
+     * on. Only an explicit off counts: before the column exists, it is on.
+     */
+    public function reviewsOnPush(): bool
+    {
+        return $this->reviews_on_push !== false;
+    }
+
+    /**
      * @return array<string, string>
      */
     protected function casts(): array

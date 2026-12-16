@@ -15,7 +15,7 @@ use Laravel\Mcp\Server\Attributes\Description;
 #[Description(<<<'TXT'
     Starts the AI review of a pull request again, as it is now, without a push and without a comment on the pull request. It is the pull request's own next review: it reads the replies left under its findings since the last one, and posts its result as a push would.
 
-    A push already starts a review. This is for when nothing was pushed but the user replied under findings, and the review should read those replies now. It is refused when the newest review covers the head and nobody commented since: a thread that was only resolved is read at the next push. Only call it after the user said yes to it in this conversation: a review costs money and posts on the pull request.
+    A push already starts a review where the repository's reviews start by themselves (`reviews_enabled` in `repositories`). This is for when nothing was pushed but the user replied under findings, and the review should read those replies now, and where reviews do not start by themselves, for every review, the first one too. It is refused when the newest review covers the head and nobody commented since: a thread that was only resolved is read at the next push. Only call it after the user said yes to it in this conversation: a review costs money and posts on the pull request.
 
     It takes a few minutes. Read the result with `pull-request-feedback` once its `review` is the new one.
     TXT)]

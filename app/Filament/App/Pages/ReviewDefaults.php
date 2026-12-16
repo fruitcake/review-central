@@ -171,6 +171,9 @@ class ReviewDefaults extends Page
 
     public function save(): void
     {
+        // A page opened before the switch existed sends no value for it, which the
+        // form would read as off: the team's own value stays then.
+        $sentReviewsOnPush = array_key_exists('reviews_on_push', $this->data ?? []);
         $state = $this->form->getState();
         $tenant = CurrentTenant::get();
 
@@ -189,7 +192,7 @@ class ReviewDefaults extends Page
             'review_command' => $state['review_command'],
             'review_command_accounts' => array_values(array_filter(array_map(trim(...), $state['review_command_accounts'] ?? []))) ?: null,
             'review_forks' => (bool) ($state['review_forks'] ?? false),
-            'reviews_on_push' => (bool) ($state['reviews_on_push'] ?? false),
+            'reviews_on_push' => $sentReviewsOnPush ? (bool) ($state['reviews_on_push'] ?? false) : $tenant->reviewsOnPush(),
             'security_update_agent' => (bool) ($state['security_update_agent'] ?? false),
             'manual_review' => $state['manual_review'],
         ]);

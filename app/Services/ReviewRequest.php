@@ -588,11 +588,11 @@ class ReviewRequest
         $siblings = OpenPullRequest::query()->where('repository_id', $repository->getKey())->where('branch', $record->branch)->whereKeyNot($record->getKey())->pluck('pull_request_id');
 
         if ($siblings->isNotEmpty()) {
-            throw new ActionRefused("{$record->branch} has more than one open pull request (#{$record->pull_request_id} and #{$siblings->implode(', #')}), and a review started here could land on another than #{$record->pull_request_id}. Push to start the review instead.");
+            throw new ActionRefused("{$record->branch} has more than one open pull request (#{$record->pull_request_id} and #{$siblings->implode(', #')}), and a review started here could land on another than #{$record->pull_request_id}.".($repository->reviewsByThemselves() ? ' Push to start the review instead.' : ''));
         }
 
         if ($feedback->hasNothingNew($repository, $record)) {
-            throw new ActionRefused("The newest review already covers the head of #{$record->pull_request_id}, and nobody commented since, so a review now would be skipped. Reply under the findings first (a resolved thread alone is read at the next push), or push.");
+            throw new ActionRefused("The newest review already covers the head of #{$record->pull_request_id}, and nobody commented since, so a review now would be skipped. Reply under the findings first".($repository->reviewsByThemselves() ? ' (a resolved thread alone is read at the next push), or push.' : '.'));
         }
 
         try {
