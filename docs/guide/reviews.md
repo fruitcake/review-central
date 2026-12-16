@@ -198,6 +198,8 @@ Where a repository is only checked, an admin can still ask for the pull request 
 
 **Check for advisories now**, in a repository's menu in the list and on its page, does the same at once, reading what the followed repositories published again rather than what was kept,, and tries again what came to nothing before. `php artisan review:audit-dependencies` queues the check for every repository of the connections that have it on; the scheduler runs it every night.
 
+The card on the repository's page has a **Log** of the last update: the PHP and Composer it ran with, what Composer said on each try and, where Claude was asked, what it did and cost. It is open and followed while the update runs, and kept as long as reviews' logs are.
+
 The audits and the updates wait on a queue of their own, `security`, which one process works: they go one after another, and no review waits behind them. Horizon runs that process by itself. Without Horizon, add the queue to the worker that runs the reviews: `php artisan queue:work --queue=reviews,security,default`.
 
 ### What production runs
@@ -207,6 +209,8 @@ A fix on the main branch helps nobody until it is deployed. Where the host says 
 This reads Bitbucket's deployments, which Bitbucket Pipelines records for a step with a `deployment`. The live environment is the first one of the type Production that the repository uses. When another one is live, such as the second of two production environments or one of another type, choose it under the repository's **Edit → Production environment**. The commit that counts is the last deployment there that finished successfully. The token needs the `pipeline` scope to read this; without it, and for a repository that deploys another way or on another host, the main branch alone is audited.
 
 The pull request with the updates is always made from the main branch, whatever production runs.
+
+The pull requests with the updates and with the [security rules](#security-rules) are not reviewed by themselves while they change nothing but `composer.json` and `composer.lock`: they are listed under **Pull requests**, where **Review** reviews one, as a `/review` comment does. Once someone pushes another file to the branch, every push is reviewed as on any pull request.
 
 ### Advisories Packagist does not have yet
 
@@ -278,7 +282,7 @@ A repository's page then has a **Security rules** card that lists what is not me
 - Composer counts the platform, and 2.11 the policies, in the content-hash of `composer.lock`, so a lock file that git tracks and that was up to date gets the new hash in the same commit. A new PHP version also goes under `platform-overrides` in the lock file, which `composer install` reads, as `composer update --lock` writes it. No package changes. A lock file that was out of date already, or that Composer would write differently, is left as it is, and the pull request says to run `composer update --lock` on its branch.
 - Where writing `composer.json` again would change anything else, such as a number too large for PHP to keep exactly, no pull request is opened.
 
-Nothing is opened by itself, and the pull request is reviewed as any other. Pushing needs the same token rights as the pull request with the updates. The `security-audit` tool lists what a repository does not set under `security_rules`.
+Nothing is opened by itself. Pushing needs the same token rights as the pull request with the updates. The `security-audit` tool lists what a repository does not set under `security_rules`.
 
 ## Reviews and cost
 

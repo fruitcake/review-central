@@ -9,6 +9,8 @@ use App\Jobs\RunSecurityUpdate;
 use App\Models\Repository;
 use App\Models\RepositoryVulnerability;
 use App\Runners\Container\Checkout;
+use App\Runners\Container\RunLog;
+use App\Runners\Container\RunLogWriter;
 use App\Runners\Container\Sandbox;
 use App\Runners\Container\Sandboxes;
 use App\Runners\Runners;
@@ -83,7 +85,11 @@ class SecurityUpdate
         protected Sandboxes $sandboxes,
         protected Runners $runners,
         protected AgentPatch $patches,
+        protected RunLog $runLog,
     ) {}
+
+    /** Where the update that runs now writes what it does, for the repository's page to follow. */
+    protected ?RunLogWriter $log = null;
 
     /**
      * Decides, after an audit, what becomes of the pull request: opened or built
@@ -185,6 +191,11 @@ class SecurityUpdate
             File::deleteDirectory($directory);
             File::ensureDirectoryExists($directory, 0700);
 
+            // Claude's key is kept out of the log, as everything it prints is.
+            // A log that cannot be kept is no reason to leave the advisories as they are.
+            $this->log = rescue(fn (): ?RunLogWriter => $this->runLog->securityUpdateWriter((int) $repository->getKey(), $this->patches->environment($repository) ?? []));
+            $this->log?->note("Security update of {$repository->fullName()}.");
+
             $host = $this->host($repository);
             $main = $host?->getRepository()['mainbranch']['name'] ?? null;
 
@@ -203,7 +214,8 @@ class SecurityUpdate
                 return;
             }
 
-            $this->checkout->clone($repository, $main, null, "{$directory}/clone");
+            $commit = $this->checkout->clone($repository, $main, null, "{$directory}/clone");
+            $this->log?->note("Cloned {$main} at {$commit}.");
 
             // The lock file as the clone has it: the main branch may have moved on
             // since the audit that asked for this.
@@ -216,6 +228,8 @@ class SecurityUpdate
                 return;
             }
 
+            $this->log?->note(count($found).' advisory(ies) on the main branch: '.implode(', ', array_unique(array_map($this->name(...), $found))).'.');
+            $this->log?->note('── Composer ──');
             $key = $this->audit->key($before, $found);
             $said = '';
             $unresolvable = false;
@@ -291,6 +305,8 @@ class SecurityUpdate
             $this->settle($repository, self::FAILED, class_basename($exception).': '.mb_substr($exception->getMessage(), 0, 500), $repository->security_update_key, $repository->security_update_pull_request);
         } finally {
             File::deleteDirectory($directory);
+            $this->log?->flush();
+            $this->log = null;
         }
     }
 
@@ -480,6 +496,7 @@ class SecurityUpdate
             ['CI' => 'true', 'SECURITY_UPDATE_PACKAGES' => implode(' ', array_keys($conflicts))],
             trusted: false,
             timeout: (int) config('review.security_updates.timeout'),
+            output: $this->log === null ? null : $this->log->write(...),
         );
 
         $said = $this->plain("{$work}/security-update.log", 500_000) ?? trim($result->output().$result->errorOutput());
@@ -616,6 +633,9 @@ class SecurityUpdate
         File::put("{$work}/security-update.advisories.json", (string) json_encode(array_map(fn (array $advisory): array => array_intersect_key($advisory, array_flip(['package', 'version', 'affected_versions', 'title', 'cve', 'link'])), $found), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
         File::put("{$work}/security-update.said", $said);
 
+        $this->log?->note('── Claude ──');
+        $this->log?->note('Composer found no update that fits composer.json; Claude is asked to make one, with at most $'.config('review.security_updates.agent_budget').'.');
+
         $result = $this->sandboxes->for(null, $repository, $this->sandbox)->run(
             "review-{$repository->getKey()}-security-update-claude",
             'sh .review/skill/security-update-agent.sh',
@@ -627,6 +647,7 @@ class SecurityUpdate
             ], fn (string $value): bool => preg_match('/^[A-Za-z0-9._:\/@\[\]-]+$/', $value) === 1),
             trusted: false,
             timeout: (int) config('review.security_updates.agent_timeout'),
+            output: $this->log === null ? null : $this->log->write(...),
         );
 
         $ended = trim((string) $this->plain("{$work}/security-update.result", 100));
@@ -791,6 +812,8 @@ class SecurityUpdate
 
     protected function settle(Repository $repository, ?string $status, ?string $note, ?string $key, ?int $pullRequest = null): void
     {
+        $this->log?->note('── ended: '.($status ?? 'nothing to do').' ──'.($pullRequest === null ? '' : " Pull request #{$pullRequest}.").($note === null ? '' : "\n{$note}"));
+
         $repository->forceFill([
             'security_update_status' => $status,
             'security_update_note' => $note,

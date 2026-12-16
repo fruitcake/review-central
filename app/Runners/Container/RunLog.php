@@ -24,6 +24,9 @@ class RunLog
     /** The end of the log that a page shows: enough to follow, small enough to send every few seconds. */
     public const TAIL_BYTES = 200_000;
 
+    /** The name of a repository's security update's log: one, the last. */
+    protected const SECURITY_UPDATE = 'security-update';
+
     public function enabled(): bool
     {
         return (bool) config('review.container.log.enabled');
@@ -121,6 +124,36 @@ class RunLog
     }
 
     /**
+     * Something to write a repository's security update to, its last one only,
+     * or null when logs are not kept. No page is told it grew: the repository's
+     * page asks again while the update runs.
+     *
+     * @param  array<string, string>  $environment  the steps' environment, whose secrets are kept out of the log
+     */
+    public function securityUpdateWriter(int $repositoryId, array $environment = []): ?RunLogWriter
+    {
+        if (! $this->enabled()) {
+            return null;
+        }
+
+        $path = $this->file($repositoryId, self::SECURITY_UPDATE);
+        File::ensureDirectoryExists(dirname($path));
+        File::delete($path);
+
+        return new RunLogWriter($path, $environment, null, $this->disk() === null ? null : fn () => $this->copyFile($repositoryId, self::SECURITY_UPDATE));
+    }
+
+    /**
+     * The end of the log of a repository's last security update, or null when there is none.
+     *
+     * @return array{text: string, truncated: bool}|null
+     */
+    public function securityUpdateTail(int $repositoryId): ?array
+    {
+        return $this->tailOf($repositoryId, self::SECURITY_UPDATE);
+    }
+
+    /**
      * The disk the logs are also kept on, for a page served from another server
      * than the worker that writes them.
      */
@@ -182,8 +215,16 @@ class RunLog
     {
         $path = $this->file($repositoryId, $name);
 
-        // Not on this server: the worker's copy on the disk, where it keeps one.
-        if (! is_file($path)) {
+        // Read here where this server can, such as one the worker keeps to itself.
+        $local = is_file($path) ? rescue(function () use ($path): ?array {
+            $from = max(0, (int) filesize($path) - self::TAIL_BYTES);
+            $text = file_get_contents($path, false, null, $from);
+
+            return $text === false ? null : [$text, $from];
+        }, null, false) : null;
+
+        // Else the worker's copy on the disk, where it keeps one.
+        if ($local === null) {
             $text = rescue(fn (): ?string => $this->disk()?->get($this->key($repositoryId, $name)), null, false);
 
             if ($text === null) {
@@ -193,9 +234,7 @@ class RunLog
             $from = max(0, strlen($text) - self::TAIL_BYTES);
             $text = (string) substr($text, $from);
         } else {
-            $size = (int) filesize($path);
-            $from = max(0, $size - self::TAIL_BYTES);
-            $text = (string) file_get_contents($path, false, null, $from);
+            [$text, $from] = $local;
         }
 
         if ($from > 0) {

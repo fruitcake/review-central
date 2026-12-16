@@ -29,9 +29,30 @@ TRANSCRIPT=security-update.transcript.jsonl
 # Whatever the project has under these names goes first: a link would be written through.
 rm -f "$PATCH" "$RESULT" "$OUT" "$LOG" "$TRANSCRIPT"
 
+# What is written to the log is printed as it is written, for the worker's log of
+# the update to follow, where GNU tail can follow this script; else all of it at the end.
+: > "$LOG"
+# The follower follows a stand-in that ends when this script does: tail then
+# prints the rest of the log, to its end, before it stops itself.
+FOLLOWED=
+if tail --version 2> /dev/null | grep -q GNU; then
+  sleep 86400 &
+  HOLD=$!
+  trap 'kill "$HOLD" 2> /dev/null' EXIT
+  tail --pid="$HOLD" -s 0.2 -n +1 -f "$LOG" 2> /dev/null &
+  FOLLOWED=$!
+fi
+
+# How it ended, for the worker, once the follower printed all of the log: the
+# sandbox ends with this script.
 finish() {
   echo "$2" > "$RESULT"
-  cat "$LOG"
+  if [ -n "$FOLLOWED" ]; then
+    kill "$HOLD" 2> /dev/null
+    wait "$FOLLOWED" 2> /dev/null
+  else
+    cat "$LOG"
+  fi
   exit "$1"
 }
 
@@ -105,7 +126,15 @@ env $(reviewer_env 'ANTHROPIC_API_KEY|ANTHROPIC_BASE_URL|CLAUDE_CODE_[A-Z0-9_]+|
   --verbose \
   --max-budget-usd "$BUDGET" \
   --json-schema "$(cat "$HERE/security-update-agent.schema.json")" \
-  < "$PROMPT" > "$TRANSCRIPT" 2>> "$LOG"
+  < "$PROMPT" 2>> "$LOG" | tee "$TRANSCRIPT" | jq -r --unbuffered '
+    # What Claude does, as it does it: its text, and each tool call on a line of its own.
+    if .type == "system" and .subtype == "init" then "Claude Code \(.claude_code_version // "?") started on \(.model)."
+    elif .type == "assistant" and .parent_tool_use_id == null then
+      .message.content[]?
+      | if .type == "text" then "\n" + .text + "\n"
+        elif .type == "tool_use" then "    -> \(.name) " + (.input.command // .input.file_path // .input.pattern // .input.description // "" | tostring | gsub("\\s+"; " ") | .[0:160])
+        else empty end
+    else empty end' 2> /dev/null
 rm -f "$PROMPT"
 
 # Claude's result with what it cost; an empty result where it ended without one.
