@@ -200,6 +200,8 @@ This reads Bitbucket's deployments, which Bitbucket Pipelines records for a step
 
 The pull request with the updates is always made from the main branch, whatever production runs.
 
+The pull requests with the updates and with the [security rules](#security-rules) are not reviewed by themselves while they change nothing but `composer.json` and `composer.lock`: they are listed under **Pull requests**, where **Review** reviews one, as a `/review` comment does. Once someone pushes another file to the branch, every push is reviewed as on any pull request.
+
 ### Advisories Packagist does not have yet
 
 Packagist learns of an advisory once GitHub has reviewed it into its advisory database. That can take days after a package's maintainers published it on their own repository, with the release that fixes it. An administrator can have the audit read those too: **Admin → Settings → Security advisories**, with the GitHub repositories to follow, one per line, such as `filamentphp/filament`. One repository covers every package it holds. It holds for every tenant, since the advisories are public.
@@ -270,7 +272,7 @@ A repository's page then has a **Security rules** card that lists what is not me
 - Composer counts the platform, and 2.11 the policies, in the content-hash of `composer.lock`, so a lock file that git tracks and that was up to date gets the new hash in the same commit. A new PHP version also goes under `platform-overrides` in the lock file, which `composer install` reads, as `composer update --lock` writes it. No package changes. A lock file that was out of date already, or that Composer would write differently, is left as it is, and the pull request says to run `composer update --lock` on its branch.
 - Where writing `composer.json` again would change anything else, such as a number too large for PHP to keep exactly, no pull request is opened.
 
-Nothing is opened by itself, and the pull request is reviewed as any other. Pushing needs the same token rights as the pull request with the updates. The `security-audit` tool lists what a repository does not set under `security_rules`.
+Nothing is opened by itself. Pushing needs the same token rights as the pull request with the updates. The `security-audit` tool lists what a repository does not set under `security_rules`.
 
 ## Reviews and cost
 
