@@ -50,6 +50,8 @@ use Illuminate\Support\Str;
  * @property string|null $instructions_version
  * @property bool $custom
  * @property string $kind What was reviewed: a pull request, or a branch for its security
+ * @property int|null $security_audit_id The custom security audit it was run for, where it was
+ * @property array{status: string, pull_request?: int|null, url?: string|null, note?: string|null, cost?: float|null, at?: string}|null $audit_fix The fix Claude was asked for after a custom security audit
  * @property array<string, array<string, int>>|null $usage
  * @property CarbonInterface $started_at
  * @property CarbonInterface|null $finished_at
@@ -73,6 +75,7 @@ use Illuminate\Support\Str;
  * @property string|null $input_hash
  * @property string|null $rating_token
  * @property-read Repository $repository
+ * @property-read SecurityAudit|null $securityAudit
  * @property-read RunnerMachine|null $runnerMachine
  * @property-read ReviewInstructionVersion|null $instructionsVersion
  * @property-read Collection<int, ReviewRating> $ratings
@@ -234,6 +237,7 @@ class ReviewRun extends Model
             'custom' => 'boolean',
             'metrics' => 'array',
             'modules' => 'array',
+            'audit_fix' => 'array',
         ];
     }
 
@@ -244,6 +248,14 @@ class ReviewRun extends Model
     public function needsManualReview(): bool
     {
         return strtoupper((string) $this->result) !== 'FAILED' && ($this->manual_review ?? []) !== [];
+    }
+
+    /**
+     * @return BelongsTo<SecurityAudit, $this>
+     */
+    public function securityAudit(): BelongsTo
+    {
+        return $this->belongsTo(SecurityAudit::class);
     }
 
     /**

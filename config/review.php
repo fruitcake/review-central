@@ -184,6 +184,19 @@ return [
     ],
 
     /*
+    | The fix Claude makes after a custom security audit, where a person asks
+    | for one: on a branch of this name with the audit's number after it, at
+    | most this many dollars and seconds, on this model where it is not Claude
+    | Code's own. It runs on the security updates' queue.
+    */
+    'security_audits' => [
+        'branch' => env('REVIEW_SECURITY_AUDITS_BRANCH', 'review-central/security-audit'),
+        'fix_budget' => env('REVIEW_SECURITY_AUDITS_FIX_BUDGET', 5),
+        'fix_timeout' => (int) env('REVIEW_SECURITY_AUDITS_FIX_TIMEOUT', 1800),
+        'fix_model' => env('REVIEW_SECURITY_AUDITS_FIX_MODEL'),
+    ],
+
+    /*
     | The team's security rules: the branch of the pull request that sets them
     | in a repository's own configuration (see SecurityRules).
     */
