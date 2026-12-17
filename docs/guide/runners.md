@@ -178,9 +178,12 @@ review-runner uninstall                               # and takes it out again
 | `--max-usage` | off | Takes no work while your Claude subscription is at or over this percentage of its limit: the highest of its five-hour and weekly windows. When the usage cannot be read, no work is taken. |
 | `--reviewers` | those logged in | The reviewers the machine runs: `claude-code`, `codex-cli`, or both. Left out, the ones `sbx` keeps a login for. A review runs the one its settings pick where the machine has it, else the one it has. |
 | `--interval` | `10` | Seconds between two questions for work, for `watch`. |
+| `--mirrors` | `on` | Keeps a copy of each repository in `~/.review-central/mirrors`, and clones a review from it: only what is new is fetched from the host. `off` clones from the host every time. |
 | `--sandbox` | `sbx` | `none` runs the reviewer on the machine itself, without `sbx`: for a machine that is a container of its own, as below. `--memory` and `--cpus` do not apply then. |
 
 Each is also a line in `~/.review-central/runner.env`, as `REVIEW_RUNNER_PARALLEL` and so on. `REVIEW_RUNNER_CLONE=https` clones over HTTPS instead of SSH, `REVIEW_RUNNER_PHP_VERSIONS` names the PHP versions the template gets (`8.3 8.4`), and `REVIEW_RUNNER_ALLOW` the hosts a review's sandbox reaches.
+
+A repository the machine reviews often is not cloned from the host every time. The runner keeps a bare copy of it, fetches into it only the branch or the pull request's ref and the destination, and clones the review's checkout from that copy. The checkout is a clone of its own, with no link or path to the copy, and its `origin` is the host's address; with `sbx`, only the checkout goes into the sandbox. Two reviews of the same repository take turns at the copy, for the seconds the fetch and clone take. A copy that cannot be brought up to date is removed and the review clones from the host; one nobody used for thirty days is removed too.
 
 ### In a container, without sbx
 

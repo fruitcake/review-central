@@ -25,6 +25,8 @@
 #                       claude-code, codex-cli (REVIEW_RUNNER_REVIEWERS; left out,
 #                       the ones sbx keeps a login for)
 #   --interval SECONDS  how often watch asks for work (REVIEW_RUNNER_INTERVAL, 10)
+#   --mirrors on|off    keep a copy of each repository and clone a review from it,
+#                       fetching only what is new (REVIEW_RUNNER_MIRRORS, on)
 #   --sandbox KIND      sbx, or none to run the reviewer on this machine itself
 #                       (REVIEW_RUNNER_SANDBOX, sbx). For none, the machine is the
 #                       sandbox: a container of its own, such as docker/runner.
@@ -88,6 +90,9 @@ load_config() {
   REVIEWERS="${REVIEW_RUNNER_REVIEWERS:-}"
   INTERVAL="${REVIEW_RUNNER_INTERVAL:-10}"
   CLONE_WITH="${REVIEW_RUNNER_CLONE:-ssh}"
+  # A copy of each repository kept on the machine, which a review clones from:
+  # on, or off to clone from the host every time.
+  MIRRORS="${REVIEW_RUNNER_MIRRORS:-on}"
   SANDBOX="${REVIEW_RUNNER_SANDBOX:-sbx}"
   # The hosts a review's sandbox reaches: the AI providers, and where Composer and
   # npm get packages. Everything else is refused by sbx.
@@ -106,11 +111,13 @@ parse_options() {
       --reviewers) REVIEWERS="${2:-}"; shift 2 ;;
       --interval) INTERVAL="${2:-}"; shift 2 ;;
       --sandbox) SANDBOX="${2:-}"; shift 2 ;;
+      --mirrors) MIRRORS="${2:-}"; shift 2 ;;
       *) die "unknown option: $1" ;;
     esac
   done
 
   case "$SANDBOX" in sbx|none) ;; *) die "--sandbox takes sbx or none" ;; esac
+  case "$MIRRORS" in on|off) ;; *) die "--mirrors takes on or off" ;; esac
 
   case "$PARALLEL" in ''|*[!0-9]*|0) die "--parallel takes a number from 1" ;; esac
   case "$CPUS" in ''|*[!0-9]*|0) die "--cpus takes a number from 1" ;; esac
@@ -425,6 +432,127 @@ give_up() {
   api POST "/runs/$id/fail" "$directory/body.json"
 }
 
+# ── the copies of the repositories ──────────────────────────────────────────
+
+# Where the copy of a repository is kept: by its address, a path of plain names.
+# Nothing where the address makes no such path.
+mirror_path() {
+  local key="${1#https://}"
+  case "$key" in ''|*..*|/*|*//*|*[!A-Za-z0-9._/-]*) return 1 ;; esac
+  printf '%s/mirrors/%s.git' "$STATE" "${key%.git}"
+}
+
+# One review at a time brings a copy up to date and clones from it: another of
+# the same repository waits, up to ten minutes. A lock whose review is gone, or
+# that is older than an hour, is taken over.
+lock_mirror() {
+  local lock="$1.lock" waited=0 other
+  mkdir -p "$(dirname "$1")" || return 1
+  until mkdir "$lock" 2> /dev/null; do
+    other=$(cat "$lock/pid" 2> /dev/null)
+    if { [ -n "$other" ] && ! kill -0 "$other" 2> /dev/null; } || [ "$(age_of "$lock/pid")" -gt 3600 ]; then
+      rm -rf "$lock"
+      continue
+    fi
+    waited=$(( waited + 1 ))
+    [ "$waited" -le 600 ] || return 1
+    sleep 1 &
+    wait $! 2> /dev/null
+  done
+  # This subshell's own pid: bash 3.2 has no BASHPID, and sh's parent is it.
+  echo "${BASHPID:-$(sh -c 'echo $PPID')}" > "$lock/pid"
+}
+
+unlock_mirror() {
+  rm -rf "$1.lock"
+}
+
+# Fetches what the review needs into the copy, and only that: the branch, or the
+# pull request's ref, and the destination. What it has already is not fetched again.
+update_mirror() {
+  local mirror="$1" url="$2" branch="$3" destination="$4" ref
+  if [ ! -f "$mirror/HEAD" ]; then
+    rm -rf "$mirror"
+    git init --quiet --bare "$mirror" || return 1
+  fi
+  # The address as this machine clones it, which a setting can change.
+  git -C "$mirror" config remote.origin.url "$url" || return 1
+  case "$branch" in
+    pull/*/head) ref="+refs/$branch:refs/$branch" ;;
+    *) ref="+refs/heads/$branch:refs/heads/$branch" ;;
+  esac
+  git -C "$mirror" fetch --quiet --no-tags origin "$ref" \
+    ${destination:+"+refs/heads/$destination:refs/heads/$destination"} || return 1
+  # Its HEAD the destination, usually the default branch: a clone of the copy
+  # then has an origin/HEAD, as one of the host has.
+  [ -z "$destination" ] || git -C "$mirror" symbolic-ref HEAD "refs/heads/$destination"
+  # Its age is when it was last used: one nobody used for a month goes.
+  touch "$mirror"
+}
+
+# Copies nobody used for thirty days, looked for once a day. One that a review
+# holds stays.
+prune_mirrors() {
+  [ -d "$STATE/mirrors" ] || return 0
+  [ "$(age_of "$STATE/mirrors/.pruned")" -lt 86400 ] && return 0
+  touch "$STATE/mirrors/.pruned"
+  find "$STATE/mirrors" -type d -name '*.git' -prune -mtime +30 -print 2> /dev/null | while IFS= read -r mirror; do
+    [ -d "$mirror.lock" ] || { rm -rf "$mirror"; say "Removed the copy $mirror: not used for thirty days."; }
+  done
+}
+
+# The checkout of one review, at its commit, with the destination beside it as
+# origin/<destination>, as the scripts read it. From the copy of the repository
+# where there is one, which is then the only thing fetched from the host; from
+# the host itself where the copy cannot be used. The checkout is a clone of its
+# own either way, over git's own transport: no object, link or path of the copy
+# is in it, and its origin is the host's address again afterwards.
+check_out() {
+  local address="$1" repo="$2" branch="$3" commit="$4" destination="$5" url source mirror="" host status
+  echo "── clone ──"
+
+  # With this machine's own access: over SSH unless told otherwise, as most
+  # people's git is set up.
+  url="$address"
+  if [ "$CLONE_WITH" = ssh ]; then
+    host="${address#https://}"; host="${host%%/*}"
+    url="git@$host:${address#https://$host/}"
+  fi
+
+  source="$url"
+  if [ "$MIRRORS" = on ] && mirror=$(mirror_path "$address"); then
+    if ! lock_mirror "$mirror"; then
+      echo "The copy of the repository is busy for too long; cloning from the host."
+      mirror=""
+    elif update_mirror "$mirror" "$url" "$branch" "$destination"; then
+      source="file://$mirror"
+      echo "From the copy of the repository on this machine, brought up to date."
+    else
+      echo "The copy of the repository could not be brought up to date; it goes, and this clones from the host."
+      rm -rf "$mirror"
+      unlock_mirror "$mirror"
+      mirror=""
+    fi
+  fi
+
+  case "$branch" in
+    pull/*/head)
+      git clone --quiet --no-tags --no-recurse-submodules -- "$source" "$repo" \
+        && git -C "$repo" fetch --quiet --no-tags origin "+refs/$branch:refs/remotes/origin/$branch" ;;
+    *)
+      git clone --quiet --no-tags --single-branch --no-recurse-submodules --branch "$branch" -- "$source" "$repo" ;;
+  esac \
+    && git -C "$repo" checkout --quiet --detach "$commit" \
+    && { [ -z "$destination" ] || git -C "$repo" fetch --quiet --no-tags origin "+refs/heads/$destination:refs/remotes/origin/$destination"; }
+  status=$?
+
+  if [ -n "$mirror" ]; then
+    unlock_mirror "$mirror"
+    git -C "$repo" remote set-url origin "$url" 2> /dev/null
+  fi
+  return "$status"
+}
+
 # Ends a clone that is still at work, and the git it started.
 end_clone() {
   [ -n "${1:-}" ] || return 0
@@ -552,26 +680,8 @@ review_one() {
   case "$url" in https://*) ;; *) give_up "$id" "$directory" "No address to clone from."; rm -rf "$directory"; return 1 ;; esac
   ensure_skill "$(jq -r '.skill' "$job")" || { give_up "$id" "$directory" "The review's scripts could not be fetched."; rm -rf "$directory"; return 1; }
 
-  # With this machine's own access: over SSH unless told otherwise, as most
-  # people's git is set up.
-  if [ "$CLONE_WITH" = ssh ]; then
-    host="${url#https://}"; host="${host%%/*}"
-    url="git@$host:${url#https://$host/}"
-  fi
-
   # In the background, waited for, so that a stop is heard while it clones.
-  (
-    echo "── clone ──"
-    case "$branch" in
-      pull/*/head)
-        git clone --quiet --no-tags --no-recurse-submodules -- "$url" "$repo" \
-          && git -C "$repo" fetch --quiet --no-tags origin "+refs/$branch:refs/remotes/origin/$branch" ;;
-      *)
-        git clone --quiet --no-tags --single-branch --no-recurse-submodules --branch "$branch" -- "$url" "$repo" ;;
-    esac \
-      && git -C "$repo" checkout --quiet --detach "$commit" \
-      && { [ -z "$destination" ] || git -C "$repo" fetch --quiet --no-tags origin "+refs/heads/$destination:refs/remotes/origin/$destination"; }
-  ) >> "$directory/review.log" 2>&1 &
+  ( check_out "$url" "$repo" "$branch" "$commit" "$destination" ) >> "$directory/review.log" 2>&1 &
   clone=$!
   wait "$clone"; status=$?
   clone=""
@@ -720,6 +830,7 @@ running_count() {
 # Takes one review and starts it beside the others. 0 when one was started.
 take_one() {
   local job body="$STATE/tmp/claim-body.$$"
+  prune_mirrors
   job=$(mktemp "$STATE/tmp/job.XXXXXX")
   printf '%s' "$REVIEWERS" | jq -Rc '{reviewers: split(",")}' > "$body"
   api POST /claim "$body" "$job"
@@ -914,7 +1025,7 @@ cmd_install() {
   [ -n "$REVIEWERS_NAMED" ] && options="$options --reviewers $REVIEWERS_NAMED"
   [ -n "$MAX_USAGE" ] && options="$options --max-usage $MAX_USAGE"
   # Always: a runner.env that says otherwise must not change what was installed.
-  options="$options --sandbox $SANDBOX"
+  options="$options --sandbox $SANDBOX --mirrors $MIRRORS"
 
   mkdir -p "$STATE/logs"
   # Cron knows nothing of the shell this was installed from: a home of its own
@@ -950,6 +1061,6 @@ case "$command" in
   watch) parse_options "$@"; cmd_watch ;;
   install) parse_options "$@"; cmd_install ;;
   uninstall) cmd_uninstall ;;
-  ''|-h|--help|help) sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//' ;;
+  ''|-h|--help|help) sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) die "unknown command: $command (connect, setup, status, run, watch, install, uninstall)" ;;
 esac
