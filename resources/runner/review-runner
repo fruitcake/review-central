@@ -442,31 +442,6 @@ mirror_path() {
   printf '%s/mirrors/%s.git' "$STATE" "${key%.git}"
 }
 
-# One review at a time brings a copy up to date and clones from it: another of
-# the same repository waits, up to ten minutes. A lock whose review is gone, or
-# that is older than an hour, is taken over.
-lock_mirror() {
-  local lock="$1.lock" waited=0 other
-  mkdir -p "$(dirname "$1")" || return 1
-  until mkdir "$lock" 2> /dev/null; do
-    other=$(cat "$lock/pid" 2> /dev/null)
-    if { [ -n "$other" ] && ! kill -0 "$other" 2> /dev/null; } || [ "$(age_of "$lock/pid")" -gt 3600 ]; then
-      rm -rf "$lock"
-      continue
-    fi
-    waited=$(( waited + 1 ))
-    [ "$waited" -le 600 ] || return 1
-    sleep 1 &
-    wait $! 2> /dev/null
-  done
-  # This subshell's own pid: bash 3.2 has no BASHPID, and sh's parent is it.
-  echo "${BASHPID:-$(sh -c 'echo $PPID')}" > "$lock/pid"
-}
-
-unlock_mirror() {
-  rm -rf "$1.lock"
-}
-
 # Fetches what the review needs into the copy, and only that: the branch, or the
 # pull request's ref, and the destination. What it has already is not fetched again.
 update_mirror() {
@@ -483,32 +458,65 @@ update_mirror() {
   esac
   git -C "$mirror" fetch --quiet --no-tags origin "$ref" \
     ${destination:+"+refs/heads/$destination:refs/heads/$destination"} || return 1
-  # Its HEAD the destination, usually the default branch: a clone of the copy
-  # then has an origin/HEAD, as one of the host has.
-  [ -z "$destination" ] || git -C "$mirror" symbolic-ref HEAD "refs/heads/$destination"
   # Its age is when it was last used: one nobody used for a month goes.
   touch "$mirror"
 }
 
-# Copies nobody used for thirty days, looked for once a day. One that a review
-# holds stays.
+# Copies nobody used for thirty days, looked for once a day. Each under its own
+# lock, looked at again once it is held: one a review is using is left alone.
 prune_mirrors() {
-  [ -d "$STATE/mirrors" ] || return 0
+  [ "$MIRRORS" = on ] && command -v flock > /dev/null 2>&1 && [ -d "$STATE/mirrors" ] || return 0
   [ "$(age_of "$STATE/mirrors/.pruned")" -lt 86400 ] && return 0
   touch "$STATE/mirrors/.pruned"
   find "$STATE/mirrors" -type d -name '*.git' -prune -mtime +30 -print 2> /dev/null | while IFS= read -r mirror; do
-    [ -d "$mirror.lock" ] || { rm -rf "$mirror"; say "Removed the copy $mirror: not used for thirty days."; }
+    (
+      exec 9> "$mirror.lock" && flock -n 9 || exit 0
+      [ -n "$(find "$mirror" -maxdepth 0 -mtime +30 2> /dev/null)" ] || exit 0
+      rm -rf "$mirror" && say "Removed the copy $mirror: not used for thirty days."
+    )
   done
+}
+
+# The review's checkout from the copy, while the copy's lock is held by the
+# caller: a repository of its own whose origin is the host from the start, with
+# only the refs the review needs fetched into it from the copy, and nothing of
+# the copy written down in it (no FETCH_HEAD, no reflog). Git LFS and anything
+# else that asks origin asks the host.
+check_out_from_mirror() {
+  local mirror="$1" url="$2" repo="$3" branch="$4" commit="$5" destination="$6" ref
+  case "$branch" in
+    pull/*/head) ref="+refs/$branch:refs/remotes/origin/$branch" ;;
+    *) ref="+refs/heads/$branch:refs/remotes/origin/$branch" ;;
+  esac
+  git init --quiet "$repo" \
+    && git -C "$repo" remote add origin "$url" \
+    && git -C "$repo" -c core.logAllRefUpdates=false fetch --quiet --no-tags --no-write-fetch-head "file://$mirror" "$ref" \
+      ${destination:+"+refs/heads/$destination:refs/remotes/origin/$destination"} \
+    && { [ -z "$destination" ] || git -C "$repo" symbolic-ref refs/remotes/origin/HEAD "refs/remotes/origin/$destination"; } \
+    && git -C "$repo" checkout --quiet --detach "$commit"
+}
+
+# The checkout straight from the host, as it always was.
+check_out_from_host() {
+  local url="$1" repo="$2" branch="$3" commit="$4" destination="$5"
+  case "$branch" in
+    pull/*/head)
+      git clone --quiet --no-tags --no-recurse-submodules -- "$url" "$repo" \
+        && git -C "$repo" fetch --quiet --no-tags origin "+refs/$branch:refs/remotes/origin/$branch" ;;
+    *)
+      git clone --quiet --no-tags --single-branch --no-recurse-submodules --branch "$branch" -- "$url" "$repo" ;;
+  esac \
+    && git -C "$repo" checkout --quiet --detach "$commit" \
+    && { [ -z "$destination" ] || git -C "$repo" fetch --quiet --no-tags origin "+refs/heads/$destination:refs/remotes/origin/$destination"; }
 }
 
 # The checkout of one review, at its commit, with the destination beside it as
 # origin/<destination>, as the scripts read it. From the copy of the repository
-# where there is one, which is then the only thing fetched from the host; from
-# the host itself where the copy cannot be used. The checkout is a clone of its
-# own either way, over git's own transport: no object, link or path of the copy
-# is in it, and its origin is the host's address again afterwards.
+# where it can be used, which is then the only thing fetched from the host; from
+# the host itself where it cannot, or where anything about the copy went wrong.
+# Runs in a subshell of its own: the lock goes with it.
 check_out() {
-  local address="$1" repo="$2" branch="$3" commit="$4" destination="$5" url source mirror="" host status
+  local address="$1" repo="$2" branch="$3" commit="$4" destination="$5" url mirror host
   echo "── clone ──"
 
   # With this machine's own access: over SSH unless told otherwise, as most
@@ -519,38 +527,28 @@ check_out() {
     url="git@$host:${address#https://$host/}"
   fi
 
-  source="$url"
-  if [ "$MIRRORS" = on ] && mirror=$(mirror_path "$address"); then
-    if ! lock_mirror "$mirror"; then
+  # A copy needs flock, which releases its lock with whoever held it: there is
+  # none on macOS, which clones from the host every time.
+  if [ "$MIRRORS" = on ] && command -v flock > /dev/null 2>&1 && mirror=$(mirror_path "$address") \
+     && mkdir -p "$(dirname "$mirror")" 2> /dev/null && exec 9> "$mirror.lock"; then
+    # Two reviews of one repository take turns, for the seconds this takes.
+    if ! flock -w 600 9; then
       echo "The copy of the repository is busy for too long; cloning from the host."
-      mirror=""
-    elif update_mirror "$mirror" "$url" "$branch" "$destination"; then
-      source="file://$mirror"
-      echo "From the copy of the repository on this machine, brought up to date."
-    else
+    elif ! update_mirror "$mirror" "$url" "$branch" "$destination"; then
       echo "The copy of the repository could not be brought up to date; it goes, and this clones from the host."
       rm -rf "$mirror"
-      unlock_mirror "$mirror"
-      mirror=""
+    elif check_out_from_mirror "$mirror" "$url" "$repo" "$branch" "$commit" "$destination"; then
+      echo "From the copy of the repository on this machine, brought up to date."
+      exec 9>&-
+      return 0
+    else
+      echo "The checkout from the copy of the repository failed; cloning from the host."
     fi
+    exec 9>&-
+    rm -rf "$repo"
   fi
 
-  case "$branch" in
-    pull/*/head)
-      git clone --quiet --no-tags --no-recurse-submodules -- "$source" "$repo" \
-        && git -C "$repo" fetch --quiet --no-tags origin "+refs/$branch:refs/remotes/origin/$branch" ;;
-    *)
-      git clone --quiet --no-tags --single-branch --no-recurse-submodules --branch "$branch" -- "$source" "$repo" ;;
-  esac \
-    && git -C "$repo" checkout --quiet --detach "$commit" \
-    && { [ -z "$destination" ] || git -C "$repo" fetch --quiet --no-tags origin "+refs/heads/$destination:refs/remotes/origin/$destination"; }
-  status=$?
-
-  if [ -n "$mirror" ]; then
-    unlock_mirror "$mirror"
-    git -C "$repo" remote set-url origin "$url" 2> /dev/null
-  fi
-  return "$status"
+  check_out_from_host "$url" "$repo" "$branch" "$commit" "$destination"
 }
 
 # Ends a clone that is still at work, and the git it started.
