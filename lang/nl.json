@@ -1432,5 +1432,6 @@
     "Its pull request is no longer a draft, so it is left as it is. Close it to have the fix made again.": "De pull request is geen draft meer en blijft dus zoals hij is. Sluit hem om de fix opnieuw te laten maken.",
     "The fix did not finish.": "De fix is niet afgemaakt.",
     "Claude's fix was not used, because of what it changes:": "De fix van Claude is niet gebruikt, vanwege wat hij aanpast:",
-    "The fix could not be pushed. The connection's token needs write access to the repository's contents.": "De fix kon niet worden gepusht. Het token van de koppeling heeft schrijfrechten nodig op de inhoud van de repository."
+    "The fix could not be pushed. The connection's token needs write access to the repository's contents.": "De fix kon niet worden gepusht. Het token van de koppeling heeft schrijfrechten nodig op de inhoud van de repository.",
+    "Unchanged: :key": "Ongewijzigd: :key"
 }
