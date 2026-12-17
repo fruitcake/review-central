@@ -18,7 +18,7 @@ services:
     volumes:
       # The review's scripts and the caches, kept between restarts.
       - state:/home/reviewer/.review-central
-      # For git over SSH instead: a key that reads the repositories, and best a
+      # For git over SSH instead: a key that reads the repositories, and a
       # known_hosts with the host's key. ./ssh is ignored by git and by the build.
       # - ./ssh:/home/reviewer/.ssh:ro
 

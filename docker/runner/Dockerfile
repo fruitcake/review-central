@@ -50,14 +50,12 @@ RUN chmod 755 /usr/local/bin/review-runner /usr/local/bin/review-runner-entrypoi
 # The state folder is made here, owned by the user: a new volume mounted on it
 # starts from it, and so is the user's to write.
 #
-# A Git host's SSH key is taken the first time and kept in the state volume, so a
-# key that changes later is refused. A known_hosts in a mounted ~/.ssh is read
-# as well, and goes first.
+# Git over SSH checks the host's key as SSH does: against the known_hosts in a
+# mounted ~/.ssh, and a host that is not in it is refused.
 USER 1000
 ENV HOME=/home/reviewer \
     REVIEW_RUNNER_HOME=/home/reviewer/.review-central \
-    REVIEW_RUNNER_SANDBOX=none \
-    GIT_SSH_COMMAND="ssh -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile='/home/reviewer/.review-central/known_hosts /home/reviewer/.ssh/known_hosts'"
+    REVIEW_RUNNER_SANDBOX=none
 WORKDIR /home/reviewer
 
 ENTRYPOINT ["review-runner-entrypoint"]

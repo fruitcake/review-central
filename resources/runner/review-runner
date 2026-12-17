@@ -210,8 +210,12 @@ api() {
     --header 'Accept: application/json' \
     ${body:+--header 'Content-Type: application/json' --data-binary "@$body"} \
     "${REVIEW_CENTRAL_URL%/}/api/runner$path" > "$code" 2> "$STATE/tmp/curl-error" &
-  wait $! 2> /dev/null
-  HTTP_STATUS=$(cat "$code" 2> /dev/null)
+  # A transfer that broke off after its status line is no answer either.
+  if wait $! 2> /dev/null; then
+    HTTP_STATUS=$(cat "$code" 2> /dev/null)
+  else
+    HTTP_STATUS=000
+  fi
   rm -f "$code"
   case "$HTTP_STATUS" in [1-5][0-9][0-9]) ;; *) HTTP_STATUS=000 ;; esac
 
@@ -458,7 +462,8 @@ end_session() {
 # the files the scripts keep there stay apart from those of a review beside it.
 # What only makes the next review faster is shared: the tools the scripts
 # install, and the Composer and npm caches. Not ~/.local: Claude Code's installer
-# links its launcher there by the home's own path, which goes with the review.
+# links its launcher there by the home's own path, which goes with the review, so
+# a review whose image is behind installs the latest release in its own home.
 # The login of the reviewer it runs is linked in, where it is a file, and only
 # that one.
 review_home() {
@@ -490,35 +495,21 @@ other_logins() {
 links_within() {
   local repo="$1" root link target
   root=$(cd "$repo" && pwd -P) || return 1
-  find "$repo" -path "$repo/.git" -prune -o -type l -print 2> /dev/null | while IFS= read -r link; do
+  # Each path whole, whatever is in its name: a line break in one cannot make it
+  # two, the second of them outside the checkout.
+  find "$repo" -path "$repo/.git" -prune -o -type l -print0 2> /dev/null | while IFS= read -r -d '' link; do
+    case "$link" in "$repo"/*) ;; *) continue ;; esac
+    [ -L "$link" ] || continue
     target=$(readlink -f -- "$link" 2> /dev/null) || target=""
     case "$target" in
       "$root"|"$root"/*) ;;
-      *) rm -f -- "$link" && echo "Removed the link $link: it leads out of the checkout." ;;
+      *) rm -f -- "$link" && printf 'Removed the link %q: it leads out of the checkout.\n' "$link" ;;
     esac
   done
 }
 
-# Without a sandbox, Claude Code kept current in a place of the runner's own,
-# first on the reviews' PATH: a review then finds the latest release and installs
-# none itself. Looked at once an hour, between reviews.
-keep_claude_current() {
-  local cli="$STATE/shared/cli" stamp="$STATE/shared/cli.checked" latest current
-  sandboxed && return 0
-  case ",$REVIEWERS," in *,claude-code,*) ;; *) return 0 ;; esac
-  command -v npm > /dev/null 2>&1 || return 0
-  [ "$(age_of "$stamp")" -lt 3600 ] && return 0
-  mkdir -p "$cli"; touch "$stamp"
-  latest=$(npm view @anthropic-ai/claude-code version 2> /dev/null) || latest=""
-  current=$(PATH="$cli/bin:$PATH" claude --version 2> /dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
-  [ -n "$latest" ] && [ "$current" != "$latest" ] || return 0
-  say "Updating Claude Code from ${current:-none} to $latest for the reviews."
-  npm install --global --prefix "$cli" --no-fund --no-audit --allow-scripts=@anthropic-ai/claude-code "@anthropic-ai/claude-code@$latest" \
-    >> "$STATE/logs/runner.log" 2>&1 || say "Claude Code could not be updated; a review updates it itself."
-}
-
 review_one() {
-  local job="$1" id branch commit destination url repo directory sandbox reviewer agent timeout lease started pid="" clone="" deadline beat stop host status line session=""
+  local job="$1" id branch commit destination url repo directory sandbox reviewer agent timeout lease started pid="" clone="" reporting="" deadline beat stop host status line session=""
   local -a variables unset_logins
   TOUCH_PID=""
   id=$(jq -r '.id' "$job")
@@ -546,7 +537,8 @@ review_one() {
   # The runner is stopped while this review runs: its sandbox goes, and the server
   # is told, so another runner takes the review without waiting out the lease.
   # Its word to the server is short: a container is given seconds to stop.
-  trap 'end_clone "$clone"; end_review "$sandbox" "$pid"; API_SECONDS=10 give_up "$id" "$directory" "The runner was stopped on this machine."; rm -rf "$directory"; exit 1' TERM INT
+  # Once its report is on the way, a stop says nothing more: the server files it.
+  trap 'end_clone "$clone"; end_review "$sandbox" "$pid"; [ -n "$reporting" ] || API_SECONDS=10 give_up "$id" "$directory" "The runner was stopped on this machine."; rm -rf "$directory"; exit 1' TERM INT
 
   beat=$(( lease / 3 )); [ "$beat" -lt 10 ] && beat=10
   keep_in_touch "$id" "$directory" "$beat" &
@@ -633,7 +625,6 @@ review_one() {
     links_within "$repo" >> "$directory/review.log" 2>&1
     review_home "$directory/home" "$reviewer"
     echo "HOME=$directory/home" >> "$directory/env"
-    echo "PATH=$STATE/shared/cli/bin:$PATH" >> "$directory/env"
     variables=()
     while IFS= read -r line; do variables+=("$line"); done < "$directory/env"
     unset_logins=()
@@ -700,6 +691,7 @@ review_one() {
   jq -n --arg commit "$commit" --argjson seconds "$(( $(date +%s) - started ))" \
     --slurpfile report "$repo/ai-review.json" --slurpfile usage "$directory/usage.json" --rawfile output "$directory/chunk" \
     '{commit: $commit, report: $report[0], usage: $usage[0], seconds: $seconds, output: $output}' > "$directory/body.json"
+  reporting=1
   api POST "/runs/$id/report" "$directory/body.json"
 
   if [ "$HTTP_STATUS" = 200 ]; then
@@ -727,7 +719,6 @@ running_count() {
 # Takes one review and starts it beside the others. 0 when one was started.
 take_one() {
   local job body="$STATE/tmp/claim-body.$$"
-  keep_claude_current
   job=$(mktemp "$STATE/tmp/job.XXXXXX")
   printf '%s' "$REVIEWERS" | jq -Rc '{reviewers: split(",")}' > "$body"
   api POST /claim "$body" "$job"
