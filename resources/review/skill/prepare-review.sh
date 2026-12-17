@@ -363,20 +363,32 @@ REVIEW_PHP="${REVIEW_PHP_VERSION:-}"
 if [ -z "$REVIEW_PHP" ] && [ -f composer.json ]; then
   REVIEW_PHP=$(jq -r '.config.platform.php // .require.php // ""' composer.json | grep -oE '[0-9]+\.[0-9]+' | head -1)
 fi
+# The PHP this review runs, as a link in a folder of its own home that goes first
+# on the PATH, also after the tools below: the tools directory can be shared by
+# reviews side by side, as on a local runner without a sandbox, where one review's
+# choice must not become another's. Left unset where root changed the default.
+REVIEW_PHP_BIN=""
 if [ -n "$REVIEW_PHP" ] && [ -x "/usr/bin/php${REVIEW_PHP}" ]; then
   # The image's default is root's to change. A step that runs as another user, as
   # in the container runner, puts that PHP first on the PATH instead, where the
   # reviewer and Composer find it just the same.
   if [ "$(id -u)" = "0" ] && update-alternatives --set php "/usr/bin/php${REVIEW_PHP}"; then
     :
-  elif mkdir -p "$HOME/.tools/bin" && ln -sf "/usr/bin/php${REVIEW_PHP}" "$HOME/.tools/bin/php"; then
-    export PATH="$HOME/.tools/bin:$PATH"
+  elif mkdir -p "$HOME/.review-php" && ln -sf "/usr/bin/php${REVIEW_PHP}" "$HOME/.review-php/php"; then
+    REVIEW_PHP_BIN="$HOME/.review-php"
   else
     echo "Could not select PHP $REVIEW_PHP; using the default."
   fi
 elif [ -n "$REVIEW_PHP" ]; then
   echo "PHP $REVIEW_PHP is not in this image; using the default."
 fi
+# No choice is the default, held to as well: an older link in the shared tools
+# directory is not it.
+if [ -z "$REVIEW_PHP_BIN" ] && [ "$(id -u)" != "0" ] && _php=$(command -v php) \
+  && mkdir -p "$HOME/.review-php" && ln -sf "$_php" "$HOME/.review-php/php"; then
+  REVIEW_PHP_BIN="$HOME/.review-php"
+fi
+[ -z "$REVIEW_PHP_BIN" ] || export PATH="$REVIEW_PHP_BIN:$PATH"
 php --version
 
 
@@ -597,12 +609,19 @@ fi
 # of the release is downloaded into the tools directory, pinned and compared like
 # OCR above.
 export PATH="$HOME/.tools/bin:$PATH"
+[ -z "$REVIEW_PHP_BIN" ] || export PATH="$REVIEW_PHP_BIN:$PATH"
 RG_VERSION=15.2.0
+# The build for this machine's processor: there is one for x86_64 and aarch64.
+RG_TARGET="$(uname -m)-unknown-linux-musl"
 if [ "$(rg --version 2>/dev/null | head -1 | cut -d' ' -f2)" != "$RG_VERSION" ]; then
-  mkdir -p "$HOME/.tools/bin"
-  curl -fsSL "https://github.com/BurntSushi/ripgrep/releases/download/${RG_VERSION}/ripgrep-${RG_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
-    | tar -xz -C "$HOME/.tools/bin" --strip-components=1 "ripgrep-${RG_VERSION}-x86_64-unknown-linux-musl/rg" \
-    || true
+  case "$RG_TARGET" in
+    x86_64-*|aarch64-*)
+      mkdir -p "$HOME/.tools/bin"
+      curl -fsSL "https://github.com/BurntSushi/ripgrep/releases/download/${RG_VERSION}/ripgrep-${RG_VERSION}-${RG_TARGET}.tar.gz" \
+        | tar -xz -C "$HOME/.tools/bin" --strip-components=1 "ripgrep-${RG_VERSION}-${RG_TARGET}/rg" \
+        || true
+      ;;
+  esac
 fi
 command -v rg > /dev/null 2>&1 \
   && echo "  ripgrep: $(rg --version | head -1)" \

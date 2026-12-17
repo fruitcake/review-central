@@ -63,6 +63,13 @@ else
     curl -fsSL https://claude.ai/install.sh | bash
   fi
 
+  # An install that failed leaves the image's own, where it starts: older than
+  # the latest, but a review rather than none.
+  if [ ! -x "$CLAUDE" ] && [ -n "$IMAGE_CLAUDE" ] && [ -n "${IMAGE_VERSION:-}" ]; then
+    echo "Claude Code could not be installed; reviewing with the image's $IMAGE_VERSION."
+    CLAUDE="$IMAGE_CLAUDE"
+  fi
+
   if [ ! -x "$CLAUDE" ]; then
     echo "Claude Code is not installed at $CLAUDE; there is nothing to review with."
     exit 1
