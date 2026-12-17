@@ -477,13 +477,13 @@ prune_mirrors() {
   done
 }
 
-# The review's checkout from the copy, while the copy's lock is held by the
-# caller: a repository of its own whose origin is the host from the start, with
-# only the refs the review needs fetched into it from the copy, and nothing of
-# the copy written down in it (no FETCH_HEAD, no reflog). Git LFS and anything
-# else that asks origin asks the host.
-check_out_from_mirror() {
-  local mirror="$1" url="$2" repo="$3" branch="$4" commit="$5" destination="$6" ref
+# The review's refs from the copy, while the copy's lock is held by the caller,
+# into a repository of its own whose origin is the host from the start, with
+# nothing of the copy written down in it (no FETCH_HEAD, no reflog). It is
+# checked out after the lock is let go, so Git LFS and anything else that asks
+# origin asks the host, and keeps no other review waiting.
+fetch_from_mirror() {
+  local mirror="$1" url="$2" repo="$3" branch="$4" destination="$5" ref
   case "$branch" in
     pull/*/head) ref="+refs/$branch:refs/remotes/origin/$branch" ;;
     *) ref="+refs/heads/$branch:refs/remotes/origin/$branch" ;;
@@ -492,8 +492,19 @@ check_out_from_mirror() {
     && git -C "$repo" remote add origin "$url" \
     && git -C "$repo" -c core.logAllRefUpdates=false fetch --quiet --no-tags --no-write-fetch-head "file://$mirror" "$ref" \
       ${destination:+"+refs/heads/$destination:refs/remotes/origin/$destination"} \
-    && { [ -z "$destination" ] || git -C "$repo" symbolic-ref refs/remotes/origin/HEAD "refs/remotes/origin/$destination"; } \
-    && git -C "$repo" checkout --quiet --detach "$commit"
+    && { [ -z "$destination" ] || git -C "$repo" symbolic-ref refs/remotes/origin/HEAD "refs/remotes/origin/$destination"; }
+}
+
+# The copy keeps the destinations, which the next review fetches onto; the
+# reviewed branch or pull request's ref goes once it is fetched, so what only
+# it reached can be collected, and the copy does not grow with every review.
+forget_in_mirror() {
+  local mirror="$1" branch="$2" destination="$3"
+  [ "$branch" != "$destination" ] || return 0
+  case "$branch" in
+    pull/*/head) git -C "$mirror" update-ref -d "refs/$branch" ;;
+    *) git -C "$mirror" update-ref -d "refs/heads/$branch" ;;
+  esac
 }
 
 # The checkout straight from the host, as it always was.
@@ -537,10 +548,14 @@ check_out() {
     elif ! update_mirror "$mirror" "$url" "$branch" "$destination"; then
       echo "The copy of the repository could not be brought up to date; it goes, and this clones from the host."
       rm -rf "$mirror"
-    elif check_out_from_mirror "$mirror" "$url" "$repo" "$branch" "$commit" "$destination"; then
-      echo "From the copy of the repository on this machine, brought up to date."
+    elif fetch_from_mirror "$mirror" "$url" "$repo" "$branch" "$destination"; then
+      forget_in_mirror "$mirror" "$branch" "$destination" 2> /dev/null
       exec 9>&-
-      return 0
+      if git -C "$repo" checkout --quiet --detach "$commit"; then
+        echo "From the copy of the repository on this machine, brought up to date."
+        return 0
+      fi
+      echo "The checkout of what came from the copy of the repository failed; cloning from the host."
     else
       echo "The checkout from the copy of the repository failed; cloning from the host."
     fi
@@ -981,6 +996,8 @@ cmd_watch() {
   trap stop_reviews INT TERM
 
   while :; do
+    # Once a day, also while no work comes.
+    prune_mirrors
     if [ "$(running_count)" -lt "$PARALLEL" ]; then
       # Asked first whether anything waits: the limit is only read when it matters.
       api GET ""
