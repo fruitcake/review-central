@@ -458,8 +458,24 @@ update_mirror() {
   esac
   git -C "$mirror" fetch --quiet --no-tags origin "$ref" \
     ${destination:+"+refs/heads/$destination:refs/heads/$destination"} || return 1
+  expire_in_mirror "$mirror" "${ref##*:}" ${destination:+"refs/heads/$destination"}
   # Its age is when it was last used: one nobody used for a month goes.
   touch "$mirror"
+}
+
+# A branch or pull request whose newest commit is older than two weeks goes from
+# the copy, but for the refs this review just fetched: what only it reached can
+# then be collected, and the copy does not grow with every pull request it saw.
+# A recent one stays, so the next push to it fetches only what is new.
+expire_in_mirror() {
+  local mirror="$1" keep=" $2 ${3:-} " before ref
+  before=$(( $(date +%s) - 14 * 86400 ))
+  git -C "$mirror" for-each-ref --format='%(committerdate:unix) %(refname)' refs/heads refs/pull 2> /dev/null \
+    | while read -r date ref; do
+        [ "$date" -lt "$before" ] 2> /dev/null || continue
+        case "$keep" in *" $ref "*) continue ;; esac
+        git -C "$mirror" update-ref -d "$ref"
+      done
 }
 
 # Copies nobody used for thirty days, looked for once a day. Each under its own
@@ -493,18 +509,6 @@ fetch_from_mirror() {
     && git -C "$repo" -c core.logAllRefUpdates=false fetch --quiet --no-tags --no-write-fetch-head "file://$mirror" "$ref" \
       ${destination:+"+refs/heads/$destination:refs/remotes/origin/$destination"} \
     && { [ -z "$destination" ] || git -C "$repo" symbolic-ref refs/remotes/origin/HEAD "refs/remotes/origin/$destination"; }
-}
-
-# The copy keeps the destinations, which the next review fetches onto; the
-# reviewed branch or pull request's ref goes once it is fetched, so what only
-# it reached can be collected, and the copy does not grow with every review.
-forget_in_mirror() {
-  local mirror="$1" branch="$2" destination="$3"
-  [ "$branch" != "$destination" ] || return 0
-  case "$branch" in
-    pull/*/head) git -C "$mirror" update-ref -d "refs/$branch" ;;
-    *) git -C "$mirror" update-ref -d "refs/heads/$branch" ;;
-  esac
 }
 
 # The checkout straight from the host, as it always was.
@@ -549,7 +553,6 @@ check_out() {
       echo "The copy of the repository could not be brought up to date; it goes, and this clones from the host."
       rm -rf "$mirror"
     elif fetch_from_mirror "$mirror" "$url" "$repo" "$branch" "$destination"; then
-      forget_in_mirror "$mirror" "$branch" "$destination" 2> /dev/null
       exec 9>&-
       if git -C "$repo" checkout --quiet --detach "$commit"; then
         echo "From the copy of the repository on this machine, brought up to date."
