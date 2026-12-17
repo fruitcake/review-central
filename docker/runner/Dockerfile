@@ -50,12 +50,13 @@ RUN chmod 755 /usr/local/bin/review-runner /usr/local/bin/review-runner-entrypoi
 # The state folder is made here, owned by the user: a new volume mounted on it
 # starts from it, and so is the user's to write.
 #
-# Git over SSH checks the host's key as SSH does: against the known_hosts in a
-# mounted ~/.ssh, and a host that is not in it is refused.
+# Git over SSH checks the host's key against the known_hosts in a mounted ~/.ssh,
+# and refuses a host that is not in it rather than ask: nobody is there to answer.
 USER 1000
 ENV HOME=/home/reviewer \
     REVIEW_RUNNER_HOME=/home/reviewer/.review-central \
-    REVIEW_RUNNER_SANDBOX=none
+    REVIEW_RUNNER_SANDBOX=none \
+    GIT_SSH_COMMAND="ssh -o BatchMode=yes -o StrictHostKeyChecking=yes"
 WORKDIR /home/reviewer
 
 ENTRYPOINT ["review-runner-entrypoint"]

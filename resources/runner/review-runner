@@ -537,8 +537,9 @@ review_one() {
   # The runner is stopped while this review runs: its sandbox goes, and the server
   # is told, so another runner takes the review without waiting out the lease.
   # Its word to the server is short: a container is given seconds to stop.
-  # Once its report is on the way, a stop says nothing more: the server files it.
-  trap 'end_clone "$clone"; end_review "$sandbox" "$pid"; [ -n "$reporting" ] || API_SECONDS=10 give_up "$id" "$directory" "The runner was stopped on this machine."; rm -rf "$directory"; exit 1' TERM INT
+  # Once its report is on the way, a stop says nothing more and waits for it to
+  # arrive: the server files it.
+  trap 'end_clone "$clone"; end_review "$sandbox" "$pid"; if [ -n "$reporting" ]; then wait; else API_SECONDS=10 give_up "$id" "$directory" "The runner was stopped on this machine."; fi; rm -rf "$directory"; exit 1' TERM INT
 
   beat=$(( lease / 3 )); [ "$beat" -lt 10 ] && beat=10
   keep_in_touch "$id" "$directory" "$beat" &
