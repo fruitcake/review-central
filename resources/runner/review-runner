@@ -96,6 +96,8 @@ load_config() {
 
 parse_options() {
   while [ $# -gt 0 ]; do
+    # An option without its value is named, rather than shifted past or looped on.
+    case "$1" in --*) [ $# -ge 2 ] || die "$1 takes a value" ;; esac
     case "$1" in
       --parallel) PARALLEL="${2:-}"; shift 2 ;;
       --memory) MEMORY="${2:-}"; shift 2 ;;
@@ -196,16 +198,22 @@ need_connection() {
 # Leaves the status in HTTP_STATUS and the body in ANSWER, or in the output file.
 # Called as it is, never in $( ): what it leaves would stay behind in the subshell.
 api() {
-  local method="$1" path="$2" body="${3:-}" out="${4:-}" target
+  local method="$1" path="$2" body="${3:-}" out="${4:-}" target code
   target="${out:-$(mktemp "$STATE/tmp/answer.XXXXXX")}"
+  code=$(mktemp "$STATE/tmp/status.XXXXXX")
 
   # The token travels in a file of this user's own, not on a command line any
-  # process on the machine can read.
-  HTTP_STATUS=$(curl --silent --show-error --max-time 120 --output "$target" --write-out '%{http_code}' \
+  # process on the machine can read. In the background, waited for: a stop
+  # (docker compose down, say) is heard at once instead of after the answer.
+  curl --silent --show-error --max-time "${API_SECONDS:-120}" --output "$target" --write-out '%{http_code}' \
     --request "$method" --config "$STATE/tmp/curl-auth" \
     --header 'Accept: application/json' \
     ${body:+--header 'Content-Type: application/json' --data-binary "@$body"} \
-    "${REVIEW_CENTRAL_URL%/}/api/runner$path" 2> "$STATE/tmp/curl-error") || HTTP_STATUS=000
+    "${REVIEW_CENTRAL_URL%/}/api/runner$path" > "$code" 2> "$STATE/tmp/curl-error" &
+  wait $! 2> /dev/null
+  HTTP_STATUS=$(cat "$code" 2> /dev/null)
+  rm -f "$code"
+  case "$HTTP_STATUS" in [1-5][0-9][0-9]) ;; *) HTTP_STATUS=000 ;; esac
 
   ANSWER=""
   if [ -z "$out" ]; then
@@ -291,13 +299,8 @@ build_template() {
 # highest of its windows. Asked inside a sandbox, where sbx puts the login in; this
 # script never holds it. Prints nothing when it cannot be told.
 usage_percent() {
-  local cached="$STATE/tmp/usage" age changed name="rc-usage" answer token
-  if [ -f "$cached" ]; then
-    # GNU's stat first: its -f means something else, and prints before it fails.
-    changed=$(stat -c %Y "$cached" 2> /dev/null) || changed=$(stat -f %m "$cached" 2> /dev/null) || changed=0
-    age=$(( $(date +%s) - changed ))
-    if [ "$age" -lt 300 ]; then cat "$cached"; return; fi
-  fi
+  local cached="$STATE/tmp/usage" name="rc-usage" answer token
+  if [ "$(age_of "$cached")" -lt 300 ]; then cat "$cached"; return; fi
 
   if sandboxed; then
     sbx ls 2> /dev/null | grep -q "^$name " || {
@@ -321,6 +324,15 @@ usage_percent() {
 
   printf '%s' "$answer" | jq -r '[.. | objects | .utilization? | numbers] | if length == 0 then empty else (max | ceil) end' 2> /dev/null > "$cached.new" || true
   if [ -s "$cached.new" ]; then mv "$cached.new" "$cached"; cat "$cached"; else rm -f "$cached.new"; fi
+}
+
+# Seconds since a file last changed; a large number when it is not there.
+age_of() {
+  local changed
+  [ -f "$1" ] || { echo 999999999; return; }
+  # GNU's stat first: its -f means something else, and prints before it fails.
+  changed=$(stat -c %Y "$1" 2> /dev/null) || changed=$(stat -f %m "$1" 2> /dev/null) || changed=0
+  echo $(( $(date +%s) - changed ))
 }
 
 # Whether this machine takes work now, by the limit it was given.
@@ -409,6 +421,14 @@ give_up() {
   api POST "/runs/$id/fail" "$directory/body.json"
 }
 
+# Ends a clone that is still at work, and the git it started.
+end_clone() {
+  [ -n "${1:-}" ] || return 0
+  command -v pkill > /dev/null 2>&1 && pkill -TERM -P "$1" 2> /dev/null
+  kill -TERM "$1" 2> /dev/null
+  return 0
+}
+
 # Ends what a review started: its sandbox, or, without one, every process of the
 # review, which runs in a session of its own for this.
 end_review() {
@@ -416,33 +436,90 @@ end_review() {
   if sandboxed; then
     sbx rm -f "$sandbox" --no-input > /dev/null 2>&1
   elif [ -n "$pid" ]; then
-    kill -TERM -- "-$pid" 2> /dev/null || kill -TERM "$pid" 2> /dev/null
-    sleep 1
-    kill -KILL -- "-$pid" 2> /dev/null
+    end_session "$pid"
   fi
   return 0
 }
 
-# Without a sandbox, a home for one review: its sessions, its usage and the files
-# the scripts keep there stay apart from those of a review beside it. What only
-# makes the next review faster is shared: the tools the scripts install, Claude
-# Code's own install, and the Composer and npm caches. The login is linked in,
-# where it is a file.
-review_home() {
-  local home="$1" shared="$STATE/shared" name
-  mkdir -p "$home/.claude" "$home/.codex"
-  for name in .tools .composer .local .cache .npm; do
-    mkdir -p "$shared/$name"
-    ln -s "$shared/$name" "$home/$name"
+# Ends a process started with setsid and everything in its session: also what
+# moved to a process group of its own, as `timeout` does, and what lost its
+# parent. Without setsid, its own process group.
+end_session() {
+  local pid="$1" signal
+  for signal in TERM KILL; do
+    command -v pkill > /dev/null 2>&1 && pkill "-$signal" -s "$pid" 2> /dev/null
+    kill "-$signal" -- "-$pid" 2> /dev/null || kill "-$signal" "$pid" 2> /dev/null
+    [ "$signal" = KILL ] || sleep 1
   done
-  [ -f "$HOME/.claude/.credentials.json" ] && ln -s "$HOME/.claude/.credentials.json" "$home/.claude/.credentials.json"
-  [ -f "${CODEX_HOME:-$HOME/.codex}/auth.json" ] && ln -s "${CODEX_HOME:-$HOME/.codex}/auth.json" "$home/.codex/auth.json"
   return 0
 }
 
+# Without a sandbox, a home for one review: its sessions, its usage, its PHP and
+# the files the scripts keep there stay apart from those of a review beside it.
+# What only makes the next review faster is shared: the tools the scripts
+# install, and the Composer and npm caches. Not ~/.local: Claude Code's installer
+# links its launcher there by the home's own path, which goes with the review.
+# The login of the reviewer it runs is linked in, where it is a file, and only
+# that one.
+review_home() {
+  local home="$1" reviewer="$2" shared="$STATE/shared" name
+  mkdir -p "$home/.claude" "$home/.codex"
+  for name in .tools .composer .cache .npm; do
+    mkdir -p "$shared/$name"
+    ln -s "$shared/$name" "$home/$name"
+  done
+  case "$reviewer" in
+    codex-cli) [ -f "${CODEX_HOME:-$HOME/.codex}/auth.json" ] && ln -s "${CODEX_HOME:-$HOME/.codex}/auth.json" "$home/.codex/auth.json" ;;
+    *) [ -f "$HOME/.claude/.credentials.json" ] && ln -s "$HOME/.claude/.credentials.json" "$home/.claude/.credentials.json" ;;
+  esac
+  return 0
+}
+
+# The other reviewer's login stays out of a review's environment.
+other_logins() {
+  case "$1" in
+    codex-cli) printf '%s\n' -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN ;;
+    *) printf '%s\n' -u OPENAI_API_KEY -u CODEX_API_KEY ;;
+  esac
+}
+
+# Without a sandbox, a link the pull request committed is followed by whatever
+# the review's scripts write under its name. Each that leads out of the checkout,
+# or nowhere this machine can tell, goes before the review starts; a link within
+# the checkout stays.
+links_within() {
+  local repo="$1" root link target
+  root=$(cd "$repo" && pwd -P) || return 1
+  find "$repo" -path "$repo/.git" -prune -o -type l -print 2> /dev/null | while IFS= read -r link; do
+    target=$(readlink -f -- "$link" 2> /dev/null) || target=""
+    case "$target" in
+      "$root"|"$root"/*) ;;
+      *) rm -f -- "$link" && echo "Removed the link $link: it leads out of the checkout." ;;
+    esac
+  done
+}
+
+# Without a sandbox, Claude Code kept current in a place of the runner's own,
+# first on the reviews' PATH: a review then finds the latest release and installs
+# none itself. Looked at once an hour, between reviews.
+keep_claude_current() {
+  local cli="$STATE/shared/cli" stamp="$STATE/shared/cli.checked" latest current
+  sandboxed && return 0
+  case ",$REVIEWERS," in *,claude-code,*) ;; *) return 0 ;; esac
+  command -v npm > /dev/null 2>&1 || return 0
+  [ "$(age_of "$stamp")" -lt 3600 ] && return 0
+  mkdir -p "$cli"; touch "$stamp"
+  latest=$(npm view @anthropic-ai/claude-code version 2> /dev/null) || latest=""
+  current=$(PATH="$cli/bin:$PATH" claude --version 2> /dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+  [ -n "$latest" ] && [ "$current" != "$latest" ] || return 0
+  say "Updating Claude Code from ${current:-none} to $latest for the reviews."
+  npm install --global --prefix "$cli" --no-fund --no-audit --allow-scripts=@anthropic-ai/claude-code "@anthropic-ai/claude-code@$latest" \
+    >> "$STATE/logs/runner.log" 2>&1 || say "Claude Code could not be updated; a review updates it itself."
+}
+
 review_one() {
-  local job="$1" id branch commit destination url repo directory sandbox reviewer agent timeout lease started pid="" deadline beat stop host status line session=""
-  local -a variables
+  local job="$1" id branch commit destination url repo directory sandbox reviewer agent timeout lease started pid="" clone="" deadline beat stop host status line session=""
+  local -a variables unset_logins
   TOUCH_PID=""
   id=$(jq -r '.id' "$job")
   case "$id" in ''|*[!a-f0-9-]*) say "A review without a usable id was handed over; left alone."; return 1 ;; esac
@@ -468,7 +545,8 @@ review_one() {
 
   # The runner is stopped while this review runs: its sandbox goes, and the server
   # is told, so another runner takes the review without waiting out the lease.
-  trap 'end_review "$sandbox" "$pid"; give_up "$id" "$directory" "The runner was stopped on this machine."; rm -rf "$directory"; exit 1' TERM INT
+  # Its word to the server is short: a container is given seconds to stop.
+  trap 'end_clone "$clone"; end_review "$sandbox" "$pid"; API_SECONDS=10 give_up "$id" "$directory" "The runner was stopped on this machine."; rm -rf "$directory"; exit 1' TERM INT
 
   beat=$(( lease / 3 )); [ "$beat" -lt 10 ] && beat=10
   keep_in_touch "$id" "$directory" "$beat" &
@@ -488,7 +566,8 @@ review_one() {
     url="git@$host:${url#https://$host/}"
   fi
 
-  {
+  # In the background, waited for, so that a stop is heard while it clones.
+  (
     echo "── clone ──"
     case "$branch" in
       pull/*/head)
@@ -499,8 +578,11 @@ review_one() {
     esac \
       && git -C "$repo" checkout --quiet --detach "$commit" \
       && { [ -z "$destination" ] || git -C "$repo" fetch --quiet --no-tags origin "+refs/heads/$destination:refs/remotes/origin/$destination"; }
-  } >> "$directory/review.log" 2>&1
-  if [ $? -ne 0 ] || [ "$(git -C "$repo" rev-parse HEAD 2> /dev/null)" != "$commit" ]; then
+  ) >> "$directory/review.log" 2>&1 &
+  clone=$!
+  wait "$clone"; status=$?
+  clone=""
+  if [ "$status" -ne 0 ] || [ "$(git -C "$repo" rev-parse HEAD 2> /dev/null)" != "$commit" ]; then
     give_up "$id" "$directory" "The repository could not be cloned at $commit with this machine's git access."
     rm -rf "$directory"; return 1
   fi
@@ -548,10 +630,14 @@ review_one() {
       sbx policy allow network "$host" --sandbox "$sandbox" --no-input > /dev/null 2>&1
     done
   else
-    review_home "$directory/home"
+    links_within "$repo" >> "$directory/review.log" 2>&1
+    review_home "$directory/home" "$reviewer"
     echo "HOME=$directory/home" >> "$directory/env"
+    echo "PATH=$STATE/shared/cli/bin:$PATH" >> "$directory/env"
     variables=()
     while IFS= read -r line; do variables+=("$line"); done < "$directory/env"
+    unset_logins=()
+    while IFS= read -r line; do unset_logins+=("$line"); done < <(other_logins "$reviewer")
     # In a session of its own where setsid is there, so that stopping it reaches
     # whatever it started. Started in the background by a script, it is no group
     # leader, so setsid runs it in place: its pid is the session's.
@@ -568,7 +654,7 @@ review_one() {
     # Without the runner's own token and settings, and with the review's home and
     # not this machine's: the CLIs read their configuration from there.
     ( cd "$repo" && exec $session env -u REVIEW_CENTRAL_TOKEN -u REVIEW_CENTRAL_URL -u REVIEW_RUNNER_GIT_CREDENTIALS \
-        -u CODEX_HOME -u CLAUDE_CONFIG_DIR "${variables[@]}" \
+        -u CODEX_HOME -u CLAUDE_CONFIG_DIR "${unset_logins[@]}" "${variables[@]}" \
         sh -c '. .review/skill/prepare-review.sh && sh .review/skill/run-review.sh && sh .review/skill/collect-usage.sh' ) \
       < /dev/null >> "$directory/review.log" 2>&1 &
   fi
@@ -641,6 +727,7 @@ running_count() {
 # Takes one review and starts it beside the others. 0 when one was started.
 take_one() {
   local job body="$STATE/tmp/claim-body.$$"
+  keep_claude_current
   job=$(mktemp "$STATE/tmp/job.XXXXXX")
   printf '%s' "$REVIEWERS" | jq -Rc '{reviewers: split(",")}' > "$body"
   api POST /claim "$body" "$job"
@@ -747,7 +834,8 @@ cmd_status() {
 # died, or the machine restarted, the new one takes its place.
 only_one() {
   local lock="$STATE/runner.pid" other
-  mkdir -p "$STATE"
+  mkdir -p "$STATE" 2> /dev/null && [ -w "$STATE" ] \
+    || die "$STATE cannot be written by $(id -un 2> /dev/null || id -u): no runner can start here"
 
   # noclobber makes the write the test: of two that start at once, one gets it.
   if ! ( set -o noclobber; printf '%s\n' "$$" > "$lock" ) 2> /dev/null; then
@@ -833,7 +921,8 @@ cmd_install() {
   # Only when they were named: left out, a login added later is picked up by itself.
   [ -n "$REVIEWERS_NAMED" ] && options="$options --reviewers $REVIEWERS_NAMED"
   [ -n "$MAX_USAGE" ] && options="$options --max-usage $MAX_USAGE"
-  [ "$SANDBOX" = none ] && options="$options --sandbox none"
+  # Always: a runner.env that says otherwise must not change what was installed.
+  options="$options --sandbox $SANDBOX"
 
   mkdir -p "$STATE/logs"
   # Cron knows nothing of the shell this was installed from: a home of its own

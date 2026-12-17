@@ -20,7 +20,7 @@ RUN if getent passwd 1000 > /dev/null; then \
     else \
         useradd --uid 1000 --home-dir /home/reviewer --shell /bin/sh reviewer; \
     fi \
-    && mkdir -p /home/reviewer && chown 1000:1000 /home/reviewer
+    && mkdir -p /home/reviewer/.review-central && chown -R 1000:1000 /home/reviewer
 
 # Composer, as in docker/reviewer. With it and the image's own PHP, the setup
 # below keeps those and only adds what is missing.
@@ -35,21 +35,29 @@ RUN sh /tmp/sandbox-setup.sh && rm -f /tmp/sandbox-setup.sh && rm -rf /var/lib/a
 RUN npm install --global --allow-scripts=@anthropic-ai/claude-code @anthropic-ai/claude-code \
     && claude --version
 
-# ripgrep at the release prepare-review.sh asks for, as in docker/reviewer.
+# ripgrep at the release prepare-review.sh asks for, as in docker/reviewer, in
+# the build for this processor: x86_64, or aarch64 on Apple silicon and the like.
 ARG RG_VERSION=15.2.0
-RUN curl -fsSL "https://github.com/BurntSushi/ripgrep/releases/download/${RG_VERSION}/ripgrep-${RG_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
-    | tar -xz -C /usr/local/bin --strip-components=1 "ripgrep-${RG_VERSION}-x86_64-unknown-linux-musl/rg" \
+RUN target="$(uname -m)-unknown-linux-musl" \
+    && curl -fsSL "https://github.com/BurntSushi/ripgrep/releases/download/${RG_VERSION}/ripgrep-${RG_VERSION}-${target}.tar.gz" \
+    | tar -xz -C /usr/local/bin --strip-components=1 "ripgrep-${RG_VERSION}-${target}/rg" \
     && rg --version
 
 COPY resources/runner/review-runner /usr/local/bin/review-runner
 COPY docker/runner/entrypoint.sh /usr/local/bin/review-runner-entrypoint
 RUN chmod 755 /usr/local/bin/review-runner /usr/local/bin/review-runner-entrypoint
 
+# The state folder is made here, owned by the user: a new volume mounted on it
+# starts from it, and so is the user's to write.
+#
+# A Git host's SSH key is taken the first time and kept in the state volume, so a
+# key that changes later is refused. A known_hosts in a mounted ~/.ssh is read
+# as well, and goes first.
 USER 1000
 ENV HOME=/home/reviewer \
     REVIEW_RUNNER_HOME=/home/reviewer/.review-central \
     REVIEW_RUNNER_SANDBOX=none \
-    GIT_SSH_COMMAND="ssh -o StrictHostKeyChecking=accept-new"
+    GIT_SSH_COMMAND="ssh -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile='/home/reviewer/.review-central/known_hosts /home/reviewer/.ssh/known_hosts'"
 WORKDIR /home/reviewer
 
 ENTRYPOINT ["review-runner-entrypoint"]

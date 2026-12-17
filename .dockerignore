@@ -1,0 +1,7 @@
+# Only docker/runner builds from the repository's root, and it copies these three
+# files. Nothing else goes to the builder: not docker/runner/runner.env, nor an
+# SSH key in docker/runner/ssh.
+*
+!resources/review/skill/sandbox-setup.sh
+!resources/runner/review-runner
+!docker/runner/entrypoint.sh
