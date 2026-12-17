@@ -178,14 +178,38 @@ review-runner uninstall                               # and takes it out again
 | `--max-usage` | off | Takes no work while your Claude subscription is at or over this percentage of its limit: the highest of its five-hour and weekly windows. When the usage cannot be read, no work is taken. |
 | `--reviewers` | those logged in | The reviewers the machine runs: `claude-code`, `codex-cli`, or both. Left out, the ones `sbx` keeps a login for. A review runs the one its settings pick where the machine has it, else the one it has. |
 | `--interval` | `10` | Seconds between two questions for work, for `watch`. |
+| `--sandbox` | `sbx` | `none` runs the reviewer on the machine itself, without `sbx`: for a machine that is a container of its own, as below. `--memory` and `--cpus` do not apply then. |
 
 Each is also a line in `~/.review-central/runner.env`, as `REVIEW_RUNNER_PARALLEL` and so on. `REVIEW_RUNNER_CLONE=https` clones over HTTPS instead of SSH, `REVIEW_RUNNER_PHP_VERSIONS` names the PHP versions the template gets (`8.3 8.4`), and `REVIEW_RUNNER_ALLOW` the hosts a review's sandbox reaches.
+
+### In a container, without sbx
+
+A machine can also be a container of its own, on any server with Docker: under another account than yours, say, or on a server that is always on. It needs no `sbx`, no `connect`, no `setup` and no crontab: the container is the sandbox, and it is configured from its environment alone. From a checkout of Review Central:
+
+```bash
+cd docker/runner
+cp runner.env.example runner.env    # the server, the machine's token, a Claude login and git access
+docker compose up -d --build
+docker compose logs -f
+```
+
+`runner.env` holds:
+
+| Setting | What it is |
+|---|---|
+| `REVIEW_CENTRAL_URL`, `REVIEW_CENTRAL_TOKEN` | The server, and the token an admin got for the machine under **Local runners**. |
+| `CLAUDE_CODE_OAUTH_TOKEN` | Claude's login: run `claude setup-token` once, signed in to the account the reviews should run on. Or `ANTHROPIC_API_KEY`, or `OPENAI_API_KEY` for Codex. |
+| `REVIEW_RUNNER_GIT_CREDENTIALS` | How git reads the repositories over HTTPS: `https://user:token@host`, one per host, separated by spaces, such as `https://x-access-token:ghp_...@github.com` or `https://x-token-auth:...@bitbucket.org`. Left empty, git clones over SSH, with a key mounted in `/home/reviewer/.ssh` (see `compose.yaml`). |
+
+Every other `REVIEW_RUNNER_` setting works there too, such as `REVIEW_RUNNER_PARALLEL`. `docker compose down` gives up the reviews it is running, so another runner takes them at once; `restart: unless-stopped` brings it back after a restart of the server. Build it again now and then (`docker compose build --pull`) for newer CLIs; a review updates Claude Code itself when it is behind, which costs the first review after a release a minute.
+
+Without `sbx`, the pull request's code runs in the container beside the runner's token, the Claude login and the git access, with the container's network. Each review gets a home of its own, and none of those three is in its environment, but they are files and variables of the same user. So the container should hold nothing else, and the git access should only read: a token or key of an account that reviews, not of someone's own. `--max-usage` reads the subscription's usage with the login it has; a token from `claude setup-token` may not be allowed to, and then no work is taken while it is set.
 
 ### What the machine is trusted with
 
 Adding a machine is the team saying it trusts the reviews that machine sends: what comes back is posted as the review, and a machine could send anything. So only an admin adds one, the review's page names the machine and whose it is, a report is only taken from the machine that holds the review and for the commit it was handed, and what a review costs is what the machine says it cost. A machine also reviews the pull requests of its own user.
 
-The other way round, the pull request's code is on the colleague's machine, so it only ever runs inside the sandbox: a microVM that holds the checkout and nothing else of the machine, started for one review and removed after it. Its network is closed (`sbx policy init deny-all`) but for the AI providers and the package registries, and no credential is in it: `sbx` keeps the login on the machine and puts it in on the way out. After the sandbox ran, the script reads the two files the reviewer left, as data, and runs nothing in the checkout again.
+The other way round, the pull request's code is on the colleague's machine, so with `sbx` it only ever runs inside the sandbox: a microVM that holds the checkout and nothing else of the machine, started for one review and removed after it. Its network is closed (`sbx policy init deny-all`) but for the AI providers and the package registries, and no credential is in it: `sbx` keeps the login on the machine and puts it in on the way out. After the sandbox ran, the script reads the two files the reviewer left, as data, and runs nothing in the checkout again.
 
 It reviews with the reviewer's own settings, as a container does, not with the skills, hooks or settings of whoever owns the machine. It does not resume a session from the review before, does not carry on with a new commit, and answers no `@review` question: those stay with the container runners.
 
