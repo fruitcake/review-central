@@ -786,6 +786,25 @@ class ReviewPublisherTest extends TestCase
         $this->assertStringContainsString("run={$now->uuid} previous={$seen->uuid})", (string) $this->publishedDescription());
     }
 
+    public function test_no_comment_is_posted_when_the_review_before_cannot_be_read(): void
+    {
+        $this->fakeBitbucket();
+        $run = ReviewRun::query()->create([
+            'tenant_id' => $this->repository->tenant_id, 'repository_id' => $this->repository->id, 'workspace' => 'example-co', 'slug' => 'storefront',
+            'branch' => 'tweak-models', 'commit' => 'bbbbbbb2222', 'pull_request_id' => 570, 'status' => ReviewRun::STATUS_FINISHED,
+            'started_at' => now(), 'finished_at' => now(),
+        ]);
+        $this->partialMock(ReviewRunComment::class, fn ($mock) => $mock->shouldReceive('previousRun')->andThrow(new \RuntimeException('database gone')));
+        // Published before, when the review it followed was known.
+        $this->description = "[//]: # (ai-review-start)\n\n[//]: # (ai-review reviewed=bbbbbbb2222 mode=both at=2026-12-02T10:00:00+00:00 run={$run->uuid} previous=0192-earlier)\n[//]: # (ai-review-end)";
+
+        $result = app(ReviewPublisher::class)->publish($this->repository, $run);
+
+        $this->assertSame('skipped: the review before it could not be read', $result['run_comment']);
+        $this->assertSame([], $this->postedComments(runComments: true));
+        $this->assertStringContainsString("run={$run->uuid} previous=0192-earlier)", (string) $this->publishedDescription());
+    }
+
     public function test_a_team_can_turn_the_comment_per_review_off(): void
     {
         ReviewSettings::saveDefaults($this->repository->tenant, ['run_comments' => 'false']);

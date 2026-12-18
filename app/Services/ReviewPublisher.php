@@ -352,7 +352,8 @@ class ReviewPublisher
 
         // Read before the description is rewritten, and written into it, so publishing
         // this run again compares its comment with the same review.
-        // Not known when the lookup failed: then nothing is written, rather than "none".
+        // Not known when the lookup failed: then the marker keeps what it said of this
+        // run before, if anything, and no comment is posted rather than a wrong one.
         $lookup = rescue(fn (): array => ['run' => app(ReviewRunComment::class)->previousRun($run, $description, $comments)], null);
         $previous = $lookup['run'] ?? null;
 
@@ -365,7 +366,7 @@ class ReviewPublisher
             (string) ($pullRequest['title'] ?? ''),
             $description,
             $notes,
-            $lookup === null ? null : ($previous->uuid ?? 'none'),
+            $lookup === null ? app(ReviewRunComment::class)->recordedPrevious($run, $description) : ($previous->uuid ?? 'none'),
         );
 
         // The description is the review now: comments carry the findings, but this is
@@ -383,7 +384,9 @@ class ReviewPublisher
             'tasks' => $this->publishTasks($repository, $pullRequestId, $findings, $createTasks, $failOn),
             'verdict' => $this->recordVerdict($repository, $pullRequestId, $run),
             // The description says where the whole pull request stands; this says what this review did.
-            'run_comment' => app(ReviewRunComment::class)->post($repository, $run, $comments, $previous),
+            'run_comment' => $lookup === null
+                ? 'skipped: the review before it could not be read'
+                : app(ReviewRunComment::class)->post($repository, $run, $comments, $previous),
         ];
     }
 

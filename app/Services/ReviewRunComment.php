@@ -218,6 +218,17 @@ class ReviewRunComment
     }
 
     /**
+     * The review this run's own marker says it followed, when the description is
+     * this run's already: read without the database, for when that cannot be read.
+     */
+    public function recordedPrevious(ReviewRun $run, string $description): ?string
+    {
+        $marker = $this->lastMarker($description);
+
+        return $marker !== null && $marker['run'] === $run->uuid ? $marker['previous'] : null;
+    }
+
+    /**
      * The last of the review's markers in a text, read whole: an earlier one can be quoted.
      *
      * @return array{commit: string, at: CarbonInterface|null, run: string|null, previous: string|null}|null
