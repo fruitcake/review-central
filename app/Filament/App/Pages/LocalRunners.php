@@ -112,10 +112,14 @@ class LocalRunners extends Page implements HasTable
 
                         [, $token] = RunnerMachine::register($tenant, $user, (string) $data['name']);
 
+                        $url = rtrim((string) config('app.url'), '/');
+
                         Notification::make()
                             ->title(__('The machine is added'))
                             // Shown as HTML, which a notification's body is: the texts are escaped here.
-                            ->body(e(__('Its token, shown this once. On the machine, run:')).'<br><code>review-runner connect '.e(rtrim((string) config('app.url'), '/')).' '.e($token).'</code>')
+                            ->body(e(__('Its token, shown this once. On the machine, run:')).'<br><code>review-runner connect '.e($url).' '.e($token).'</code>'
+                                .'<br><br>'.e(__('Or, for the runner in a container (docker/runner), put in runner.env:'))
+                                .'<br><code>REVIEW_CENTRAL_URL='.e($url).'<br>REVIEW_CENTRAL_TOKEN='.e($token).'</code>')
                             ->success()
                             ->persistent()
                             ->send();

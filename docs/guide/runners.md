@@ -197,7 +197,7 @@ docker compose logs -f
 
 | Setting | What it is |
 |---|---|
-| `REVIEW_CENTRAL_URL`, `REVIEW_CENTRAL_TOKEN` | The server, and the token an admin got for the machine under **Local runners**. |
+| `REVIEW_CENTRAL_URL`, `REVIEW_CENTRAL_TOKEN` | The server, and the token an admin got for the machine under **Local runners**: adding the machine shows both lines, ready to paste. |
 | `CLAUDE_CODE_OAUTH_TOKEN` | Claude's login: run `claude setup-token` once, signed in to the account the reviews should run on. Or `ANTHROPIC_API_KEY`, or `OPENAI_API_KEY` for Codex. |
 | `REVIEW_RUNNER_GIT_CREDENTIALS` | How git reads the repositories over HTTPS: `https://user:token@host`, one per host, separated by spaces, such as `https://x-access-token:ghp_...@github.com` or `https://x-token-auth:...@bitbucket.org`. Left empty, git clones over SSH, with a key mounted in `/home/reviewer/.ssh` (see `compose.yaml`), with a `known_hosts` that has the host's key: a host that is not in it is refused. |
 

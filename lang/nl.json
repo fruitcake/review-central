@@ -1433,5 +1433,6 @@
     "The fix did not finish.": "De fix is niet afgemaakt.",
     "Claude's fix was not used, because of what it changes:": "De fix van Claude is niet gebruikt, vanwege wat hij aanpast:",
     "The fix could not be pushed. The connection's token needs write access to the repository's contents.": "De fix kon niet worden gepusht. Het token van de koppeling heeft schrijfrechten nodig op de inhoud van de repository.",
-    "Unchanged: :key": "Ongewijzigd: :key"
+    "Unchanged: :key": "Ongewijzigd: :key",
+    "Or, for the runner in a container (docker/runner), put in runner.env:": "Of, voor de runner in een container (docker/runner), zet in runner.env:"
 }

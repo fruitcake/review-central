@@ -1,5 +1,6 @@
 <?php
 
+use App\Filament\App\Pages\LocalRunners;
 use App\Filament\App\Resources\ReviewRuns\ReviewRunResource;
 use App\Jobs\RunDiffReview;
 use App\Models\OpenPullRequest;
@@ -16,12 +17,18 @@ use App\Runners\Runners;
 use App\Services\PlatformSettings;
 use App\Services\ReviewLock;
 use App\Services\ReviewStops;
+use Filament\Actions\Testing\TestAction;
+use Filament\Facades\Filament;
+use Filament\Notifications\Livewire\Notifications;
+use Filament\Notifications\NotificationMailbox;
 use Illuminate\Http\Client\Factory as HttpFactory;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Testing\TestResponse;
+
+use function Pest\Livewire\livewire;
 
 beforeEach(function () {
     app(PlatformSettings::class)->save([PlatformSettings::LOCAL_ENABLED => true, PlatformSettings::LOCAL_FALLBACK => 'diff']);
@@ -431,4 +438,26 @@ it('runs what this server runs for a local repository where its fallback runs, a
 
     expect(app(Runners::class)->containerFor('local')->name())->toBe('docker')
         ->and(array_keys(ReviewRunResource::trialFields()[1]->getOptions()))->not->toContain('local');
+});
+
+it('shows a new machine its token for the connect command and for the container', function () {
+    $this->repository->tenant->users()->updateExistingPivot($this->user, ['role' => 'admin']);
+    $this->actingAs($this->user);
+    Filament::setCurrentPanel(Filament::getPanel('app'));
+    Filament::setTenant($this->repository->tenant);
+    config(['app.url' => 'https://review.example.test/']);
+
+    livewire(LocalRunners::class)
+        ->callAction(TestAction::make('add')->table(), ['name' => 'The container', 'user_id' => $this->user->getKey()])
+        ->assertHasNoFormErrors();
+
+    app(NotificationMailbox::class)->flush();
+    $notifications = new Notifications;
+    $notifications->mount();
+    $notifications->pullNotifications();
+    $body = (string) $notifications->notifications->last()?->getBody();
+
+    expect(RunnerMachine::query()->where('name', 'The container')->count())->toBe(1)
+        ->and($body)->toContain('review-runner connect https://review.example.test rcr_')
+        ->and($body)->toContain('REVIEW_CENTRAL_URL=https://review.example.test<br>REVIEW_CENTRAL_TOKEN=rcr_');
 });
