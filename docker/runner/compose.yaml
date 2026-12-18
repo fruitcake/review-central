@@ -1,0 +1,26 @@
+# A machine for the local runner in a container. In this directory:
+#
+#   cp runner.env.example runner.env    # and fill it in
+#   docker compose up -d --build
+#   docker compose logs -f
+services:
+  runner:
+    build:
+      context: ../..
+      dockerfile: docker/runner/Dockerfile
+    image: review-central/runner
+    # Stops the reviews it runs on `docker compose down`, so the server hands
+    # them on at once instead of waiting out the lease.
+    init: true
+    stop_grace_period: 60s
+    restart: unless-stopped
+    env_file: runner.env
+    volumes:
+      # The review's scripts and the caches, kept between restarts.
+      - state:/home/reviewer/.review-central
+      # For git over SSH instead: a key that reads the repositories, and a
+      # known_hosts with the host's key. ./ssh is ignored by git and by the build.
+      # - ./ssh:/home/reviewer/.ssh:ro
+
+volumes:
+  state:

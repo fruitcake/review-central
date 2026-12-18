@@ -1,5 +1,6 @@
 <?php
 
+use App\Connections\Fields\Secret;
 use App\Enums\ConnectionKind;
 use App\Enums\ManualReviewAccess;
 use App\Enums\ReviewCommandAccess;
@@ -20,6 +21,7 @@ use App\Services\PullRequestBudget;
 use App\Services\ReviewSettings;
 use Filament\Facades\Filament;
 use Filament\Forms\Components\Select;
+use Filament\Forms\Components\TextInput;
 use Illuminate\Support\Facades\DB;
 
 use function Pest\Livewire\livewire;
@@ -224,6 +226,32 @@ it('counts a team without the setting yet as reviewing on a push', function () {
 
     expect($this->repository->reviewsByThemselves())->toBeTrue();
 });
+it('shows each provider\'s key as its service does, to tell which key it is, and never the key itself', function () {
+    $anthropic = Connection::factory()->anthropic()->create(['tenant_id' => $this->tenant->id, 'credentials' => ['api_key' => 'sk-ant-api03-1C3'.str_repeat('x', 40).'cwAA']]);
+    Connection::factory()->create(['tenant_id' => $this->tenant->id, 'kind' => ConnectionKind::Llm, 'driver' => 'openai', 'name' => 'OpenAI', 'credentials' => ['api_key' => 'sk-proj-'.str_repeat('y', 40).'WfMA']]);
+
+    livewire(ManageAiProviders::class)
+        ->assertSee('sk-ant-api03-1C3...cwAA')
+        ->assertSee('sk-...WfMA')
+        ->assertDontSee(str_repeat('x', 40))
+        ->mountTableAction('edit', $anthropic)
+        // The field stays empty: the placeholder alone says which key is kept.
+        ->assertFormFieldExists('credentials.api_key', 'mountedActionSchema0', fn (TextInput $field): bool => $field->getPlaceholder() === 'Unchanged: sk-ant-api03-1C3...cwAA' && blank($field->getState()));
+});
+
+it('shows of a key that has no known prefix only its last four characters, and nothing of a short one', function (string $key, string $masked) {
+    expect(Secret::masked($key))->toBe($masked);
+})->with([
+    'a Gemini key' => ['AIza'.str_repeat('z', 30).'Q9k2', '...Q9k2'],
+    'a GitHub token' => ['ghp_'.str_repeat('z', 30).'Ab12', 'ghp_...Ab12'],
+    'a short value' => ['sk-short', '••••'],
+    // A gateway's key behind Anthropic's prefix, long enough, but with nothing between what would be shown.
+    'a short key behind a long prefix' => ['sk-ant-gateway-abcdefg', '••••'],
+    'a short key behind a short prefix' => ['sk-'.str_repeat('z', 10).'Ab12', '••••'],
+    // Sixteen bytes in the middle, but four characters.
+    'a password of few characters but many bytes' => ['dev-'.str_repeat('🔑', 4).'1234', '••••'],
+    'a password of enough characters with more than ASCII' => ['dev-'.str_repeat('é', 12).'1234', 'dev-...1234'],
+]);
 
 it('sets who may start a review by commenting /review, and asks for the accounts when only some may', function () {
     livewire(ReviewDefaults::class)

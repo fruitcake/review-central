@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Filament\App\Resources\AiProviders;
 
+use App\Connections\Fields\Secret;
 use App\Enums\ConnectionKind;
 use App\Filament\App\Pages\ReviewDefaults;
 use App\Filament\App\Resources\AiProviders\Pages\ManageAiProviders;
@@ -16,6 +17,7 @@ use Filament\Schemas\Components\Text;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Schema;
 use Filament\Support\Icons\Heroicon;
+use Filament\Tables\Columns\TextColumn;
 use Illuminate\Support\HtmlString;
 
 /**
@@ -60,6 +62,23 @@ class AiProviderResource extends ConnectionResource
                     ->visible(fn (Get $get): bool => filled($get('driver'))),
             ])
             ->columns(1);
+    }
+
+    /**
+     * Which key each provider has, as the service shows it, so it can be found
+     * among the keys there.
+     *
+     * @return array<int, TextColumn>
+     */
+    protected static function extraColumns(): array
+    {
+        return [
+            TextColumn::make('key')
+                ->label(__('API key'))
+                ->state(fn (Connection $record): ?string => Secret::masked($record->credentials['api_key'] ?? null))
+                ->fontFamily('mono')
+                ->placeholder('—'),
+        ];
     }
 
     protected static function editAction(): EditAction

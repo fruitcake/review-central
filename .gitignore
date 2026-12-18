@@ -41,3 +41,5 @@ yarn-error.log
 /boost.json
 /opencode.json
 /opencode.jsonc
+/docker/runner/runner.env
+/docker/runner/ssh/
