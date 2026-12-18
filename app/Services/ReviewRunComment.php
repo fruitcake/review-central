@@ -28,6 +28,9 @@ class ReviewRunComment
     /** Names the run a comment is for. */
     public const RUN_MARKER = '/^\[\/\/\]:\s*#\s*\(ai-review-run id=(?<id>[0-9a-zA-Z\-]+)\)/m';
 
+    /** The run a description's block was written by, in the review's own marker. */
+    public const DESCRIPTION_RUN = '/^\[\/\/\]:\s*#\s*\(ai-review reviewed=(?<commit>[0-9a-f]{7,40})[^)\n]*?\brun=(?<run>[0-9a-zA-Z\-]+)\)/m';
+
     /** The most findings listed under each heading; the description lists them all. */
     protected const MAX_LISTED = 10;
 
@@ -46,20 +49,21 @@ class ReviewRunComment
      * record next to it, not the review itself.
      *
      * @param  array<int, array<string, mixed>>  $comments  the pull request's comments as read before publishing
+     * @param  string  $description  the description as it was before this run rewrote it: the review readers saw last
      * @return string what happened, for the run's log
      */
-    public function post(Repository $repository, ReviewRun $run, array $comments): string
+    public function post(Repository $repository, ReviewRun $run, array $comments, string $description = ''): string
     {
-        if (! self::wanted($repository)) {
-            return 'off';
-        }
-
-        if ($this->alreadyPosted($run, $comments)) {
-            return 'already posted';
-        }
-
         try {
-            $repository->sourceControl()->addPullRequestComment((string) $run->pull_request_id, $this->body($repository, $run));
+            if (! self::wanted($repository)) {
+                return 'off';
+            }
+
+            if ($this->alreadyPosted($run, $comments)) {
+                return 'already posted';
+            }
+
+            $repository->sourceControl()->addPullRequestComment((string) $run->pull_request_id, $this->body($repository, $run, $this->previousRun($run, $description)));
         } catch (Throwable $exception) {
             report($exception);
 
@@ -72,9 +76,8 @@ class ReviewRunComment
     /**
      * The comment, whole.
      */
-    public function body(Repository $repository, ReviewRun $run): string
+    public function body(Repository $repository, ReviewRun $run, ?ReviewRun $previous): string
     {
-        $previous = $this->previousRun($run);
         $sourceControl = $repository->sourceControl();
         $commit = fn (string $sha): string => '[`'.substr($sha, 0, 8).'`]('.$sourceControl->commitUrl($sha).')';
 
@@ -83,7 +86,8 @@ class ReviewRunComment
             '',
             '**Result:** '.ReviewPublisher::verdictInWords($run)
                 .($previous === null ? ' · the first review' : ' · since '.$commit($previous->commit)
-                    .($previous->result !== $run->result ? ', was '.ReviewPublisher::verdictInWords($previous) : '')),
+                    // As the verdicts read: a manual review cleared is a change the stored results do not show.
+                    .(ReviewPublisher::verdictInWords($previous) !== ReviewPublisher::verdictInWords($run) ? ', was '.ReviewPublisher::verdictInWords($previous) : '')),
         ];
 
         if (trim((string) $run->summary) !== '') {
@@ -119,7 +123,7 @@ class ReviewRunComment
 
         $lines[] = '';
         $lines[] = ReviewPublisher::REPLY_MARKER;
-        $lines[] = '[//]: # (ai-review-run id='.$run->getKey().')';
+        $lines[] = '[//]: # (ai-review-run id='.$run->uuid.')';
 
         return implode("\n", $lines);
     }
@@ -147,7 +151,8 @@ class ReviewRunComment
 
             if ($isOpen && ($was === null || $now === 'new')) {
                 $delta['new'][] = $finding;
-            } elseif ($isOpen && in_array($was, ReviewPublisher::RESOLVED, true)) {
+                // One the review had stopped reporting is back too, though `unreported` is not resolved.
+            } elseif ($isOpen && ($was === 'unreported' || in_array($was, ReviewPublisher::RESOLVED, true))) {
                 $delta['reopened'][] = $finding;
             } elseif (in_array($now, ReviewPublisher::RESOLVED, true) && in_array($was, ReviewPublisher::OPEN, true)) {
                 $delta['resolved'][] = $finding;
@@ -158,27 +163,54 @@ class ReviewRunComment
     }
 
     /**
-     * The review of the same pull request that finished before this one.
+     * The review readers saw before this one: the one whose block the description
+     * held before this run rewrote it. Not merely the last to finish, since an older
+     * run that finishes after a newer one published is never shown.
+     *
+     * A description from before its marker named the run gives its commit: the
+     * newest review of that commit. Without a block there was no review before.
      */
-    public function previousRun(ReviewRun $run): ?ReviewRun
+    public function previousRun(ReviewRun $run, string $description): ?ReviewRun
     {
-        // A branch's security review names no pull request, so a pull request's
-        // number alone keeps to the reviews of the pull request.
-        if ($run->pull_request_id === null) {
+        preg_match_all(ReviewContext::REVIEW_MARKER, $description, $markers, PREG_SET_ORDER);
+        // The last marker is the review's own: an earlier one can be quoted text.
+        $marker = array_pop($markers);
+
+        if ($run->pull_request_id === null || $marker === null) {
             return null;
         }
 
-        return ReviewRun::query()
+        $runs = ReviewRun::query()
             ->where('repository_id', $run->repository_id)
             ->where('pull_request_id', $run->pull_request_id)
-            ->where('status', ReviewRun::STATUS_FINISHED)
+            ->whereIn('status', PullRequestFeedback::REPORTED)
             // A trial or a security review of its own is not the pull request's review.
             ->where('custom', false)
-            ->whereKeyNot($run->getKey())
-            ->whereNotNull('finished_at')
-            ->when($run->finished_at !== null, fn ($query) => $query->where('finished_at', '<=', $run->finished_at))
-            ->latest('finished_at')
-            ->latest('id')
+            ->whereKeyNot($run->getKey());
+
+        preg_match_all(self::DESCRIPTION_RUN, $description, $named, PREG_SET_ORDER);
+        $uuid = array_pop($named)['run'] ?? null;
+
+        if ($uuid !== null) {
+            if ($uuid !== $run->uuid) {
+                return $runs->clone()->where('uuid', $uuid)->first();
+            }
+
+            // Its own, when it is published again and its comment did not land the first
+            // time: the review before it is no longer named, so the last to finish before it.
+            return $runs->clone()
+                ->whereNotNull('finished_at')
+                ->when($run->finished_at !== null, fn ($query) => $query->where('finished_at', '<=', $run->finished_at))
+                ->latest('finished_at')
+                ->latest('id')
+                ->first();
+        }
+
+        $commit = $marker['commit'];
+
+        return $runs->get()
+            ->filter(fn (ReviewRun $earlier): bool => ReviewContext::isSameCommit($earlier->commit, $commit))
+            ->sortByDesc(fn (ReviewRun $earlier): array => [$earlier->finished_at?->getTimestamp() ?? 0, $earlier->getKey()])
             ->first();
     }
 
@@ -188,7 +220,7 @@ class ReviewRunComment
     protected function alreadyPosted(ReviewRun $run, array $comments): bool
     {
         foreach ($comments as $comment) {
-            if (preg_match(self::RUN_MARKER, (string) ($comment['content']['raw'] ?? ''), $match) === 1 && $match['id'] === (string) $run->getKey()) {
+            if (preg_match(self::RUN_MARKER, (string) ($comment['content']['raw'] ?? ''), $match) === 1 && $match['id'] === $run->uuid) {
                 return true;
             }
         }

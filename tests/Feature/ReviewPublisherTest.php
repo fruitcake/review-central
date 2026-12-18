@@ -14,6 +14,7 @@ use App\Services\ReviewSettings;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Testing\TestResponse;
 use Tests\TestCase;
 
@@ -679,10 +680,19 @@ class ReviewPublisherTest extends TestCase
         $this->assertStringContainsString('- **F1 · HIGH** Publishing is not idempotent — `app/Services/ReviewPublisher.php:42`', $first);
         // The review's own, so neither a person talking nor a question to it.
         $this->assertStringContainsString(ReviewPublisher::REPLY_MARKER, $first);
-        $this->assertStringContainsString('[//]: # (ai-review-run id='.$run->getKey().')', $first);
+        $this->assertStringContainsString('[//]: # (ai-review-run id='.$run->uuid.')', $first);
         $this->assertDoesNotMatchRegularExpression(ReviewContext::REVIEW_MARKER, $first);
 
+        // An older review that finished after it, which was never shown: not what the next one compares with.
+        ReviewRun::query()->create([
+            'tenant_id' => $run->tenant_id, 'repository_id' => $run->repository_id, 'workspace' => $run->workspace, 'slug' => $run->slug,
+            'branch' => 'tweak-models', 'commit' => '0000000aaa', 'pull_request_id' => 570, 'status' => ReviewRun::STATUS_FINISHED,
+            'result' => 'PASSED', 'findings' => [], 'started_at' => now()->subHour(), 'finished_at' => now()->addMinute(),
+        ]);
+
         // The next push: F1 fixed, F2 still there, F3 new.
+        $this->description = (string) $this->publishedDescription();
+        $this->assertStringContainsString(' run='.$run->uuid.')', $this->description);
         $this->head = 'def5678abc1234';
         $this->report([
             $this->finding(['status' => 'fixed']),
@@ -712,7 +722,35 @@ class ReviewPublisherTest extends TestCase
 
         // As after its findings are settled, when the comment is on the pull request.
         $this->assertSame('already posted', app(ReviewRunComment::class)->post($this->repository, $run, [$this->comment(77, $posted[0])]));
-        $this->assertSame('posted', app(ReviewRunComment::class)->post($this->repository, $run, [$this->comment(77, str_replace('id='.$run->getKey().')', 'id=0)', $posted[0]))]));
+        $this->assertSame('posted', app(ReviewRunComment::class)->post($this->repository, $run, [$this->comment(77, str_replace('id='.$run->uuid.')', 'id=0)', $posted[0]))]));
+    }
+
+    public function test_the_comment_says_a_finding_came_back_and_the_verdict_changed_as_they_read(): void
+    {
+        $this->fakeBitbucket();
+        $this->report([$this->finding(['status' => 'unreported'])], extra: ['result' => 'PASSED', 'manual_review' => ['Whether prospects may be deleted.']])->assertOk();
+
+        $this->description = (string) $this->publishedDescription();
+        $this->head = 'def5678abc1234';
+        $this->report([$this->finding(['status' => 'open'])], commit: 'def5678abc1234', extra: ['result' => 'PASSED', 'manual_review' => []])->assertOk();
+
+        $second = $this->postedComments(runComments: true)[1];
+
+        // Both runs stored PASSED; the first read Manual review required.
+        $this->assertStringContainsString(', was Manual review required', $second);
+        $this->assertStringContainsString("Reopened:\n- **F1 · HIGH** Publishing is not idempotent", $second);
+    }
+
+    public function test_a_comment_that_cannot_be_written_does_not_fail_the_published_review(): void
+    {
+        $this->fakeBitbucket();
+        $this->report([$this->finding()])->assertOk();
+        $run = ReviewRun::query()->latest('id')->firstOrFail();
+
+        // The team's settings cannot be read: the review is on the pull request all the same.
+        Schema::drop('review_settings');
+
+        $this->assertStringStartsWith('failed: ', app(ReviewRunComment::class)->post($this->repository->fresh(), $run, []));
     }
 
     public function test_a_team_can_turn_the_comment_per_review_off(): void

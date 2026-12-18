@@ -376,7 +376,7 @@ class ReviewPublisher
             'tasks' => $this->publishTasks($repository, $pullRequestId, $findings, $createTasks, $failOn),
             'verdict' => $this->recordVerdict($repository, $pullRequestId, $run),
             // The description says where the whole pull request stands; this says what this review did.
-            'run_comment' => app(ReviewRunComment::class)->post($repository, $run, $comments),
+            'run_comment' => app(ReviewRunComment::class)->post($repository, $run, $comments, $description),
         ];
     }
 
@@ -1127,7 +1127,9 @@ class ReviewPublisher
         // no timestamp of its own the way a comment does, and without one there is
         // no telling which of the conversation's comments arrived after the review.
         $lines[] = '[//]: # (ai-review reviewed='.$run->commit.' mode='.$mode
-            .' at='.($run->finished_at ?? now())->toIso8601String().')';
+            .' at='.($run->finished_at ?? now())->toIso8601String()
+            // Which run this was, for the next review's comment to compare with.
+            .' run='.$run->uuid.')';
 
         // In comment mode each finding's state lives on its own comment, so repeating
         // it here would give the next run two sources for one finding. In every other
