@@ -166,6 +166,10 @@ it('says on Review defaults what each complexity runs at', function () {
     livewire(ReviewDefaults::class)
         ->fillForm(['strategy' => 'apply', 'strategy_effort' => 'medium', 'strategy_model' => 'default', 'strategy_complex_effort' => 'high'])
         ->assertSee('simple and normal: Medium, default; complex: High, smartest')
+        ->assertSee('That replaces the effort below, and Claude Code&#039;s and Codex&#039;s model.', false)
+        ->fillForm(['strategy_model' => ReviewSettings::OWN_MODEL])
+        ->assertSee('simple and normal: Medium, own model; complex: High, smartest')
+        ->assertSee('model where a level picks one.')
         ->call('save')
         ->assertHasNoFormErrors();
 

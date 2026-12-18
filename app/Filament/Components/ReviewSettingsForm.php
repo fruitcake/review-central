@@ -397,7 +397,11 @@ class ReviewSettingsForm
 
         return '<p><strong>'.e($mode === ReviewStrategy::Apply ? __('By pull request:') : __('By pull request, recorded only:')).'</strong> '.e($steps).'.'
             .($mode === ReviewStrategy::Apply
-                ? ' <span class="rc-muted">'.e($tiers === [null, null] ? __('That replaces the effort below.') : __('That replaces the effort below, and Claude Code\'s and Codex\'s model.')).'</span>'
+                ? ' <span class="rc-muted">'.e(match (true) {
+                    $tiers === [null, null] => __('That replaces the effort below.'),
+                    in_array(null, $tiers, true) => __('That replaces the effort below, and Claude Code\'s and Codex\'s model where a level picks one.'),
+                    default => __('That replaces the effort below, and Claude Code\'s and Codex\'s model.'),
+                }).'</span>'
                 : ' <span class="rc-muted">'.e(__('Each review says what it would have picked, and runs at what is set below.')).'</span>').'</p>';
     }
 
