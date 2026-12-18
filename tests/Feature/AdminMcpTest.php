@@ -16,7 +16,7 @@ use App\Models\ReviewClassification;
 use App\Models\ReviewRating;
 use App\Models\ReviewRun;
 use App\Models\User;
-use App\SourceControl\ReadOnlyClient;
+use Illuminate\Support\Facades\Http;
 use Laravel\Passport\Passport;
 
 beforeEach(function () {
@@ -263,9 +263,9 @@ it('marks unpriced cost, weighs the cache by tokens, finds a classification by c
         ->assertStructuredContentPaths(['pull_requests.0.reviews' => 2, 'pull_requests.0.attempts' => 3]);
 });
 
-it('keeps each review of a connection that keeps its reviews here apart, also once settled in place', function () {
+it('keeps reviews that number from scratch apart, also once settled in place, and a follow-up\'s carried finding with the one it carries', function () {
+    Http::fake();
     $local = Repository::factory()->create(['workspace' => 'local', 'slug' => 'app']);
-    $local->integration->update(['settings' => [...($local->integration->settings ?? []), ReadOnlyClient::SETTING => ReadOnlyClient::READ]]);
     $run = fn (array $attributes) => ReviewRun::query()->create([
         'tenant_id' => $local->tenant_id, 'repository_id' => $local->id, 'workspace' => 'local', 'slug' => 'app', 'pull_request_id' => 3,
         'branch' => 'feature', 'commit' => str_repeat('e', 40), 'status' => ReviewRun::STATUS_FINISHED, 'model' => 'claude-sonnet', 'cost' => 0.1,
@@ -278,4 +278,13 @@ it('keeps each review of a connection that keeps its reviews here apart, also on
     AdminServer::actingAs($this->admin)->tool(JudgedFindingsTool::class, ['repository' => 'local/app'])
         ->assertStructuredContentPath('matching', 2)
         ->assertStructuredContentPath('findings', fn (array $findings): bool => collect($findings)->pluck('outcome', 'title')->all() === ['Second' => 'false_positive', 'First' => 'open']);
+
+    // A follow-up that fixed F1: still the first review's one finding.
+    $run(['pull_request_id' => 4, 'started_at' => now()->subDays(2), 'findings' => [['id' => 'F1', 'severity' => 'LOW', 'status' => 'new', 'title' => 'Raised']]]);
+    $run(['pull_request_id' => 4, 'started_at' => now()->subDay(), 'findings' => [['id' => 'F1', 'severity' => 'LOW', 'status' => 'fixed', 'title' => 'Raised']]]);
+
+    AdminServer::actingAs($this->admin)->tool(JudgedFindingsTool::class, ['repository' => 'local/app', 'outcome' => 'fixed'])
+        ->assertStructuredContentPath('matching', 1);
+    // Read from what is stored: no Git host is asked.
+    Http::assertNothingSent();
 });

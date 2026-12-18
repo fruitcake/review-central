@@ -48,6 +48,9 @@ class ReviewAnalysis
     /** Runs that are no attempt (yet): skipped, restarted, stopped, or waiting to start. */
     public const NOT_STARTED = [...PullRequestFeedback::NO_ATTEMPT, ReviewRun::STATUS_QUEUED, ReviewRun::STATUS_PENDING];
 
+    /** Statuses a person's verdict can set on the review that raised the finding. */
+    protected const SETTLED = ['false_positive', 'acknowledged'];
+
     /** Statuses only a review that carried the one before reports. */
     protected const CARRIED = ['open', 'fixed', 'outdated', 'unreported'];
 
@@ -366,10 +369,8 @@ class ReviewAnalysis
             ->unique(fn (array $pair): string => implode(':', $pair))
             ->values();
 
-        $local = $this->keptHere($pullRequests->pluck(0)->unique()->values()->all());
-
         foreach ($pullRequests->chunk(self::BATCH) as $batch) {
-            $this->readHistories($batch->values()->all(), $reported, $raised, $series, $local);
+            $this->readHistories($batch->values()->all(), $reported, $raised, $series);
         }
 
         // A trial or a security review of its own: its findings are its own.
@@ -401,9 +402,8 @@ class ReviewAnalysis
      * @param  Collection<int, ReviewRun>  $reported  the period's reported runs, by id
      * @param  array<string, array<string, mixed>>  $raised
      * @param  array<int, string>  $series
-     * @param  array<int, true>  $local  repositories whose connection keeps its reviews here
      */
-    protected function readHistories(array $pullRequests, Collection $reported, array &$raised, array &$series, array $local): void
+    protected function readHistories(array $pullRequests, Collection $reported, array &$raised, array &$series): void
     {
         $query = ReviewRun::query()
             ->whereIn('status', PullRequestFeedback::REPORTED)
@@ -439,13 +439,18 @@ class ReviewAnalysis
                 [$current, $prefix, $seen] = [$pullRequest, $pullRequest, []];
             }
 
-            // A review numbered from scratch is a series of its own: every review of a
-            // connection that keeps its reviews here (it has nothing to follow up on),
-            // and one that reports an id of its series as new again and carries nothing.
+            // A review numbered from scratch, such as each one of a connection that keeps
+            // its reviews here, is a series of its own. It carries nothing, and reports an
+            // id of its series as new again, or settled on it while the series had it as
+            // something else. Read from the findings alone: what a connection does now
+            // says nothing of what it did then.
             $statuses = array_column($findings, 'status');
-            $reused = array_filter($findings, fn (array $finding): bool => $finding['status'] === 'new' && isset($seen[$finding['id']]));
+            $reused = array_filter($findings, fn (array $finding): bool => isset($seen[$finding['id']]) && (
+                $finding['status'] === 'new'
+                || (in_array($finding['status'], self::SETTLED, true) && $seen[$finding['id']] !== $finding['status'])
+            ));
 
-            if (isset($local[(int) $row->repository_id]) || ($reused !== [] && array_intersect($statuses, self::CARRIED) === [])) {
+            if ($reused !== [] && array_intersect($statuses, self::CARRIED) === []) {
                 [$prefix, $seen] = ["{$pullRequest}:s{$row->id}", []];
             }
 
@@ -455,9 +460,10 @@ class ReviewAnalysis
             foreach ($findings as $finding) {
                 $key = $prefix.':'.$finding['id'];
 
-                if (! isset($seen[$finding['id']])) {
-                    $seen[$finding['id']] = true;
+                $first = ! isset($seen[$finding['id']]);
+                $seen[$finding['id']] = $finding['status'];
 
+                if ($first) {
                     // Raised here: counted when this review is one of the period's.
                     if ($run !== null) {
                         $raised[$key] = $this->record($finding, $run, $pullRequest, $prefix);
@@ -467,28 +473,6 @@ class ReviewAnalysis
                 }
             }
         }
-    }
-
-    /**
-     * The repositories whose connection keeps its reviews here, as the review's
-     * follow-ups decide it: their reviews follow up on nothing.
-     *
-     * @param  array<int, int>  $repositories
-     * @return array<int, true>
-     */
-    protected function keptHere(array $repositories): array
-    {
-        $local = [];
-
-        foreach (array_chunk($repositories, 200) as $ids) {
-            foreach (Repository::withTrashed()->with('integration')->whereKey($ids)->get() as $repository) {
-                if (! rescue(fn (): bool => $repository->sourceControl()->publishes(), true, false)) {
-                    $local[$repository->id] = true;
-                }
-            }
-        }
-
-        return $local;
     }
 
     /**
