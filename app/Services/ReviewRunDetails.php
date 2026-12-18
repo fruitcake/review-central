@@ -162,7 +162,12 @@ class ReviewRunDetails
             'fail_on' => ReviewSettings::failOn($repository),
             'max_follow_up_rounds' => ReviewSettings::maxRounds($repository),
             'grades_ticket' => ReviewSettings::gradesTicket($repository),
-            'strategy' => rescue(fn (): array => array_map(fn (mixed $value): mixed => $value instanceof \BackedEnum ? $value->value : $value, ReviewSettings::strategy($repository)), [], false),
+            'strategy' => rescue(function () use ($repository): array {
+                $strategy = ReviewSettings::strategy($repository);
+                $level = fn (array $level): array => ['effort' => $level['effort']->value, 'tier' => $level['tier']];
+
+                return ['mode' => $strategy['mode']->value, 'ordinary' => $level($strategy['ordinary']), 'complex' => $level($strategy['complex'])];
+            }, [], false),
         ];
     }
 

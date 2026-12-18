@@ -220,14 +220,14 @@ class ReviewSettingsForm
 
     /**
      * Whether pull requests are classified, and the effort and model tier a simple
-     * one runs at; a normal and a complex one a step and two higher.
+     * or normal one runs at, and a complex one.
      *
      * @return array<int, Component>
      */
     public static function strategyFields(?ReviewSetting $defaults = null): array
     {
         $team = fn (string $text, ?string $value, array $options): string => $defaults === null ? $text : __('As the team: :value', ['value' => lcfirst(filled($value) ? ($options[$value] ?? $value) : $text)]);
-        $efforts = collect(ReviewSettings::STRATEGY_EFFORTS)->mapWithKeys(fn (ReviewEffort $effort): array => [$effort->value => $effort->text()])->all();
+        $efforts = collect(ReviewEffort::cases())->mapWithKeys(fn (ReviewEffort $effort): array => [$effort->value => $effort->text()])->all();
         $tierModels = rescue(fn (): array => ReviewSettings::tierModels('anthropic'), [], false);
         $tiers = collect(ReviewSettings::STRATEGY_TIERS)->mapWithKeys(fn (string $tier): array => [$tier => isset($tierModels[$tier])
             ? __(':tier (Laravel AI): now :model for Claude', ['tier' => $tier, 'model' => $tierModels[$tier]])
@@ -241,16 +241,26 @@ class ReviewSettingsForm
                 ->placeholder($team(__('Off'), $defaults?->strategy, ReviewStrategy::options()))
                 ->live(),
             Select::make('strategy_effort')
-                ->label(__('Effort for a simple one'))
+                ->label(__('Effort for a pull request'))
                 ->options($efforts)
-                ->placeholder($team(ReviewSettings::STRATEGY_EFFORT->text(), $defaults?->strategy_effort, $efforts))
+                ->placeholder($team(ReviewSettings::STRATEGY_DEFAULTS['ordinary']['effort']->text(), $defaults?->strategy_effort, $efforts))
                 ->live(),
             Select::make('strategy_model')
-                ->label(__('Model for a simple one'))
+                ->label(__('Model for a pull request'))
                 ->options($tiers)
-                ->placeholder($team(ReviewSettings::STRATEGY_TIER, $defaults?->strategy_model, $tiers))
+                ->placeholder($team(ReviewSettings::STRATEGY_DEFAULTS['ordinary']['tier'], $defaults?->strategy_model, $tiers))
                 ->live(),
-            Text::make(__('Before its review, a small model reads a pull request\'s title, description, changed files and migrations, and calls it simple, normal or complex. A simple one runs at the effort and model set here, a normal one a step higher, a complex one two, up to Extra high and smartest.')
+            Select::make('strategy_complex_effort')
+                ->label(__('Effort for a complex one'))
+                ->options($efforts)
+                ->placeholder($team(ReviewSettings::STRATEGY_DEFAULTS['complex']['effort']->text(), $defaults?->strategy_complex_effort, $efforts))
+                ->live(),
+            Select::make('strategy_complex_model')
+                ->label(__('Model for a complex one'))
+                ->options($tiers)
+                ->placeholder($team(ReviewSettings::STRATEGY_DEFAULTS['complex']['tier'], $defaults?->strategy_complex_model, $tiers))
+                ->live(),
+            Text::make(__('Before its review, a small model reads a pull request\'s title, description, changed files and migrations, and calls it simple, normal or complex. A simple or normal one runs at the first effort and model set here, a complex one at those for a complex one.')
                 .' '.__('Running at what it picks replaces the effort of every reviewer below, and the model of Claude Code and Codex unless the model is each reviewer\'s own. Once per commit, with the AI provider that writes the notes on whose turn.'))
                 ->columnSpanFull(),
         ];
@@ -377,19 +387,21 @@ class ReviewSettingsForm
             return '';
         }
 
-        $effort = ReviewEffort::tryFrom((string) $value('strategy_effort'));
-        $effort = in_array($effort, ReviewSettings::STRATEGY_EFFORTS, true) ? $effort : ReviewSettings::STRATEGY_EFFORT;
-        $tier = in_array($value('strategy_model'), [...ReviewSettings::STRATEGY_TIERS, ReviewSettings::OWN_MODEL], true) ? (string) $value('strategy_model') : ReviewSettings::STRATEGY_TIER;
+        $strategy = ReviewSettings::readStrategy($value);
+        $ordinary = ReviewSettings::pick($strategy, ReviewComplexity::Normal);
+        $complex = ReviewSettings::pick($strategy, ReviewComplexity::Complex);
+        $tiers = [$ordinary['tier'], $complex['tier']];
 
-        $steps = collect(ReviewComplexity::cases())->map(function (ReviewComplexity $complexity) use ($effort, $tier): string {
-            $pick = ReviewSettings::pick($effort, $tier, $complexity);
-
-            return __(':complexity: :effort, :model', ['complexity' => strtolower($complexity->text()), 'effort' => $pick['effort']->text(), 'model' => $pick['tier'] ?? __('own model')]);
-        })->implode('; ');
+        $steps = __('simple and normal: :effort, :model', ['effort' => $ordinary['effort']->text(), 'model' => $ordinary['tier'] ?? __('own model')])
+            .'; '.__('complex: :effort, :model', ['effort' => $complex['effort']->text(), 'model' => $complex['tier'] ?? __('own model')]);
 
         return '<p><strong>'.e($mode === ReviewStrategy::Apply ? __('By pull request:') : __('By pull request, recorded only:')).'</strong> '.e($steps).'.'
             .($mode === ReviewStrategy::Apply
-                ? ' <span class="rc-muted">'.e($tier === ReviewSettings::OWN_MODEL ? __('That replaces the effort below.') : __('That replaces the effort below, and Claude Code\'s and Codex\'s model.')).'</span>'
+                ? ' <span class="rc-muted">'.e(match (true) {
+                    $tiers === [null, null] => __('That replaces the effort below.'),
+                    in_array(null, $tiers, true) => __('That replaces the effort below, and Claude Code\'s and Codex\'s model where a level picks one.'),
+                    default => __('That replaces the effort below, and Claude Code\'s and Codex\'s model.'),
+                }).'</span>'
                 : ' <span class="rc-muted">'.e(__('Each review says what it would have picked, and runs at what is set below.')).'</span>').'</p>';
     }
 
@@ -666,7 +678,7 @@ class ReviewSettingsForm
         // classification picks one rather than leaving each reviewer its own.
         $setting = fn (Get $get, string $name): ?string => filled($get($name)) ? (string) $get($name) : $defaults?->{$name};
         $picks = fn (Get $get): bool => ReviewStrategy::tryFrom((string) $setting($get, 'strategy')) === ReviewStrategy::Apply
-            && ! ($model && $setting($get, 'strategy_model') === ReviewSettings::OWN_MODEL);
+            && ! ($model && in_array(ReviewSettings::OWN_MODEL, [$setting($get, 'strategy_model'), $setting($get, 'strategy_complex_model')], true));
 
         return $field
             ->disabled($picks)
@@ -711,7 +723,7 @@ class ReviewSettingsForm
     public static function state(?ReviewSetting $setting): array
     {
         return $setting === null ? [] : collect($setting->attributesToArray())
-            ->only(['providers', 'claude_model', 'claude_effort', 'claude_advisor', 'claude_max_budget', 'codex_model', 'codex_effort', 'ocr_model', 'ocr_effort', 'verify', 'follow_ups', 'language', 'ticket_grading', 'extra_passes', 'ocr', 'scan', 'floor_guard', 'reach', 'code_index', 'question_web_search', 'max_rounds', 'fail_on', 'pull_request_budget', 'turn_notes', 'turn_model', 'run_comments', 'strategy', 'strategy_effort', 'strategy_model', 'findings_check'])
+            ->only(['providers', 'claude_model', 'claude_effort', 'claude_advisor', 'claude_max_budget', 'codex_model', 'codex_effort', 'ocr_model', 'ocr_effort', 'verify', 'follow_ups', 'language', 'ticket_grading', 'extra_passes', 'ocr', 'scan', 'floor_guard', 'reach', 'code_index', 'question_web_search', 'max_rounds', 'fail_on', 'pull_request_budget', 'turn_notes', 'turn_model', 'run_comments', 'strategy', 'strategy_effort', 'strategy_model', 'strategy_complex_effort', 'strategy_complex_model', 'findings_check'])
             ->all();
     }
 }

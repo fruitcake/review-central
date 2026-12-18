@@ -18,23 +18,42 @@ use App\Runners\Container\RunLog;
 use App\Services\PullRequestClassifier;
 use App\Services\ReviewSettings;
 use Filament\Facades\Filament;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 
 use function Pest\Livewire\livewire;
 
-it('starts a simple pull request at the minimum, a normal one a step up and a complex one two, up to the top', function (string $effort, string $tier, ReviewComplexity $complexity, string $wantEffort, string $wantTier) {
-    $pick = ReviewSettings::pick(ReviewEffort::from($effort), $tier, $complexity);
+it('runs a simple or normal pull request at one effort and model, and a complex one at its own', function (array $set, ReviewComplexity $complexity, string $wantEffort, ?string $wantTier) {
+    $pick = ReviewSettings::pick(ReviewSettings::readStrategy(fn (string $field): ?string => $set[$field] ?? null), $complexity);
 
     expect($pick['effort']->value)->toBe($wantEffort)->and($pick['tier'])->toBe($wantTier);
 })->with([
-    ['low', 'cheapest', ReviewComplexity::Simple, 'low', 'cheapest'],
-    ['low', 'cheapest', ReviewComplexity::Complex, 'high', 'smartest'],
-    ['medium', 'default', ReviewComplexity::Simple, 'medium', 'default'],
-    ['medium', 'default', ReviewComplexity::Normal, 'high', 'smartest'],
-    ['medium', 'default', ReviewComplexity::Complex, 'xhigh', 'smartest'],
-    ['high', 'smartest', ReviewComplexity::Complex, 'xhigh', 'smartest'],
+    'nothing set, simple' => [[], ReviewComplexity::Simple, 'high', 'smartest'],
+    'nothing set, normal' => [[], ReviewComplexity::Normal, 'high', 'smartest'],
+    'nothing set, complex' => [[], ReviewComplexity::Complex, 'xhigh', 'smartest'],
+    'complex no higher' => [['strategy_complex_effort' => 'high'], ReviewComplexity::Complex, 'high', 'smartest'],
+    'cheaper ordinary' => [['strategy_effort' => 'medium', 'strategy_model' => 'default'], ReviewComplexity::Simple, 'medium', 'default'],
+    'own model' => [['strategy_complex_model' => ReviewSettings::OWN_MODEL], ReviewComplexity::Complex, 'xhigh', null],
 ]);
+
+it('turns a start effort and model into what a normal and a complex pull request ran at', function () {
+    $repository = Repository::factory()->create();
+    $migration = require database_path('migrations/2026_12_18_150000_split_review_strategy_into_ordinary_and_complex.php');
+    $migration->down();
+    ReviewSettings::saveDefaults($repository->tenant, ['strategy' => 'apply']);
+    DB::table('review_settings')->update(['strategy_effort' => 'low', 'strategy_model' => 'cheapest']);
+    ReviewSettings::saveFor($repository, ['strategy' => 'apply']);
+    DB::table('review_settings')->where('repository_id', $repository->id)->update(['strategy_effort' => 'high', 'strategy_model' => ReviewSettings::OWN_MODEL]);
+
+    $migration->up();
+
+    $team = ReviewSettings::defaults($repository->tenant)->refresh();
+    $own = $repository->reviewSetting()->first();
+
+    expect([$team->strategy_effort, $team->strategy_model, $team->strategy_complex_effort, $team->strategy_complex_model])->toBe(['medium', 'default', 'high', 'smartest'])
+        ->and([$own?->strategy_effort, $own?->strategy_model, $own?->strategy_complex_effort, $own?->strategy_complex_model])->toBe(['xhigh', 'own', 'xhigh', 'own']);
+});
 
 it('reads the files a diff changes, their size, and the diff of its migrations', function () {
     $files = PullRequestClassifier::files(implode("\n", [
@@ -107,7 +126,7 @@ describe('in the precheck', function () {
 
     it('only says what it would pick when recording, and runs at what is set', function () {
         Classifier::fake([['complexity' => 'simple', 'kind' => 'content', 'database' => false, 'breaking' => false, 'security' => false, 'irreversible' => false, 'reason' => 'Copy only.']]);
-        ReviewSettings::saveDefaults($this->repository->tenant, ['strategy' => 'record', 'claude_effort' => 'high', 'claude_model' => 'claude-opus-5-5']);
+        ReviewSettings::saveDefaults($this->repository->tenant, ['strategy' => 'record', 'strategy_effort' => 'medium', 'strategy_model' => 'default', 'claude_effort' => 'high', 'claude_model' => 'claude-opus-5-5']);
 
         ($this->precheck)();
 
@@ -127,7 +146,7 @@ describe('in the precheck', function () {
 
     it('lets a repository turn it on for itself, from its own minimum', function () {
         Classifier::fake([['complexity' => 'normal', 'kind' => 'fix', 'database' => false, 'breaking' => false, 'security' => false, 'irreversible' => false, 'reason' => 'A contained fix.']]);
-        ReviewSettings::saveFor($this->repository, ['strategy' => 'apply', 'strategy_effort' => 'high', 'strategy_model' => 'smartest']);
+        ReviewSettings::saveFor($this->repository, ['strategy' => 'apply', 'strategy_effort' => 'xhigh', 'strategy_model' => 'smartest']);
 
         ($this->precheck)();
 
@@ -145,8 +164,12 @@ it('says on Review defaults what each complexity runs at', function () {
     Filament::bootCurrentPanel();
 
     livewire(ReviewDefaults::class)
-        ->fillForm(['strategy' => 'apply', 'strategy_effort' => 'medium', 'strategy_model' => 'default'])
-        ->assertSee('simple: Medium, default; normal: High, smartest; complex: Extra high, smartest')
+        ->fillForm(['strategy' => 'apply', 'strategy_effort' => 'medium', 'strategy_model' => 'default', 'strategy_complex_effort' => 'high'])
+        ->assertSee('simple and normal: Medium, default; complex: High, smartest')
+        ->assertSee('That replaces the effort below, and Claude Code&#039;s and Codex&#039;s model.', false)
+        ->fillForm(['strategy_model' => ReviewSettings::OWN_MODEL])
+        ->assertSee('simple and normal: Medium, own model; complex: High, smartest')
+        ->assertSee('model where a level picks one.')
         ->call('save')
         ->assertHasNoFormErrors();
 
@@ -193,12 +216,11 @@ it('gives Pi the picked effort too, which has no effort setting of its own', fun
         ->and(ReviewSettings::variables($repository, null, '570'))->not->toHaveKey('PI_REVIEW_EFFORT');
 });
 
-it('steps only the effort up when the model is each reviewer\'s own, and leaves the models as set', function () {
+it('picks only the effort when the model is each reviewer\'s own, and leaves the models as set', function () {
     $repository = Repository::factory()->create();
-    ReviewSettings::saveDefaults($repository->tenant, ['claude_model' => 'claude-sonnet-test', 'strategy' => 'apply', 'strategy_effort' => 'low', 'strategy_model' => ReviewSettings::OWN_MODEL]);
+    ReviewSettings::saveDefaults($repository->tenant, ['claude_model' => 'claude-sonnet-test', 'strategy' => 'apply', 'strategy_complex_effort' => 'high', 'strategy_complex_model' => ReviewSettings::OWN_MODEL]);
 
-    $strategy = ReviewSettings::strategy($repository);
-    $pick = ReviewSettings::pick($strategy['effort'], $strategy['tier'], ReviewComplexity::Complex);
+    $pick = ReviewSettings::pick(ReviewSettings::strategy($repository), ReviewComplexity::Complex);
 
     expect($pick)->toBe(['effort' => ReviewEffort::High, 'tier' => null])
         ->and(ReviewSettings::variables($repository, null, '570', null, $pick))->toMatchArray(['CLAUDE_REVIEW_EFFORT' => 'high', 'CLAUDE_REVIEW_MODEL' => 'claude-sonnet-test']);

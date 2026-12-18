@@ -46,15 +46,7 @@ Under **Review defaults → By pull request** a team can have each pull request 
 | Classify only | The classification and what it would pick show in the run's log and under Run details; the review runs at what is set. |
 | Classify, and run at what it picks | The review runs at the effort and model the classification picks. |
 
-**From effort** and **From model** are where a simple pull request starts; a normal one runs a step higher, a complex one two, up to Extra high and *smartest*:
-
-| From effort | simple | normal | complex |
-|---|---|---|---|
-| Low | Low | Medium | High |
-| Medium (default) | Medium | High | Extra high |
-| High | High | Extra high | Extra high |
-
-The model works the same along *cheapest*, *default* (the default start) and *smartest*, the Laravel AI SDK's tiers. What it picks replaces every reviewer's effort (Pi's in a trial too), and Claude Code's and Codex's model; OpenCodeReview keeps its model. A review from the diff alone runs at it the same way. A trial that names its own model or effort runs at those. When the classification fails, the review runs at what is set and the log says why. A repository can set all three for itself under **Review settings**. The summary at the top of Review defaults says what each complexity runs at.
+A simple or normal pull request runs at **Effort for a pull request** and **Model for a pull request**, High and *smartest* by default; a complex one at **Effort for a complex one** and **Model for a complex one**, Extra high and *smartest* by default. Set a complex one to the same as the others to never run higher. The models are the Laravel AI SDK's tiers *cheapest*, *default* and *smartest*, or each reviewer's own. What it picks replaces every reviewer's effort (Pi's in a trial too), and Claude Code's and Codex's model; OpenCodeReview keeps its model. A review from the diff alone runs at it the same way. A trial that names its own model or effort runs at those. When the classification fails, the review runs at what is set and the log says why. A repository can set each of them for itself under **Review settings**. The summary at the top of Review defaults says what each complexity runs at.
 
 ### What holds the merge
 
