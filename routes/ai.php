@@ -1,5 +1,7 @@
 <?php
 
+use App\Http\Middleware\PlatformAdmin;
+use App\Mcp\Servers\AdminServer;
 use App\Mcp\Servers\AgentServer;
 use App\Mcp\Servers\UserServer;
 use Laravel\Mcp\Facades\Mcp;
@@ -16,3 +18,7 @@ Mcp::web('mcp/user', UserServer::class)
 
 Mcp::web('mcp/agent', AgentServer::class)
     ->middleware(['auth:api', CheckToken::using('mcp:use')]);
+
+// Across every tenant, for a platform admin improving the reviews: it only reads.
+Mcp::web('mcp/admin', AdminServer::class)
+    ->middleware(['auth:api', CheckToken::using('mcp:use'), PlatformAdmin::class]);

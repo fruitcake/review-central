@@ -1,0 +1,169 @@
+<?php
+
+declare(strict_types=1);
+
+use App\Enums\FindingVerdictKind;
+use App\Enums\FindingVerdictReason;
+use App\Mcp\Servers\AdminServer;
+use App\Mcp\Tools\Admin\JudgedFindingsTool;
+use App\Mcp\Tools\Admin\ReviewRatingsTool;
+use App\Mcp\Tools\Admin\ReviewRoundsTool;
+use App\Mcp\Tools\Admin\ReviewStatsTool;
+use App\Models\FindingVerdict;
+use App\Models\Repository;
+use App\Models\ReviewRating;
+use App\Models\ReviewRun;
+use App\Models\User;
+use Laravel\Passport\Passport;
+
+beforeEach(function () {
+    $this->admin = User::factory()->create(['is_admin' => true]);
+    $this->member = User::factory()->create();
+
+    $this->shop = Repository::factory()->create(['workspace' => 'acme', 'slug' => 'shop']);
+    $this->api = Repository::factory()->create(['workspace' => 'other', 'slug' => 'api']);
+
+    $run = fn (Repository $repository, int $pullRequest, array $attributes) => ReviewRun::query()->create([
+        'tenant_id' => $repository->tenant_id, 'repository_id' => $repository->id, 'workspace' => $repository->workspace, 'slug' => $repository->slug,
+        'branch' => 'feature', 'commit' => str_repeat('a', 40), 'pull_request_id' => $pullRequest, 'status' => ReviewRun::STATUS_FINISHED,
+        'agent' => 'claude-code', 'provider' => 'anthropic', 'model' => 'claude-sonnet', 'effort' => 'high',
+        ...$attributes,
+    ]);
+
+    // Pull request 1: the first review raises F1 and F2.
+    $this->first = $run($this->shop, 1, [
+        'cost' => 1.00, 'sandbox_cost' => 0.20, 'started_at' => now()->subDays(5), 'finished_at' => now()->subDays(5), 'duration_seconds' => 600,
+        'findings' => [
+            ['id' => 'F1', 'severity' => 'HIGH', 'status' => 'new', 'title' => 'Unescaped CSV cell', 'path' => 'app/Export.php', 'line' => 12],
+            ['id' => 'F2', 'severity' => 'LOW', 'status' => 'new', 'category' => 'maintainability', 'title' => 'Rename the variable'],
+        ],
+    ]);
+    // An attempt that failed, which cost all the same.
+    $run($this->shop, 1, ['status' => ReviewRun::STATUS_FAILED, 'cost' => 0.30, 'started_at' => now()->subDays(4)]);
+    // The second: F1 fixed, F2 called a false positive, F3 follows up on F1.
+    $this->second = $run($this->shop, 1, [
+        'cost' => 0.50, 'started_at' => now()->subDays(3), 'finished_at' => now()->subDays(3), 'duration_seconds' => 300,
+        'findings' => [
+            ['id' => 'F1', 'severity' => 'HIGH', 'status' => 'fixed', 'title' => 'Unescaped CSV cell'],
+            ['id' => 'F2', 'severity' => 'LOW', 'status' => 'false_positive', 'category' => 'maintainability', 'title' => 'Rename the variable'],
+            ['id' => 'F3', 'severity' => 'MEDIUM', 'status' => 'new', 'category' => 'tests', 'title' => 'No test for a quote in a cell', 'follows_up' => 'F1'],
+        ],
+    ]);
+    // Another team's, with another reviewer: still open.
+    $run($this->api, 7, [
+        'agent' => 'codex-cli', 'provider' => 'openai', 'model' => 'gpt-test', 'effort' => 'medium', 'cost' => 0.40, 'started_at' => now()->subDays(2), 'finished_at' => now()->subDays(2),
+        'findings' => [['id' => 'F1', 'severity' => 'MEDIUM', 'status' => 'new', 'category' => 'security', 'title' => 'Token in the log']],
+    ]);
+    // A trial, left out unless asked for.
+    $run($this->shop, 1, ['custom' => true, 'cost' => 9.00, 'started_at' => now()->subDay(), 'findings' => [['id' => 'F9', 'severity' => 'LOW', 'status' => 'new', 'title' => 'Trial']]]);
+
+    FindingVerdict::query()->create(['review_run_id' => $this->second->id, 'user_id' => $this->member->id, 'finding_id' => 'F2', 'verdict' => FindingVerdictKind::Wrong, 'reason' => FindingVerdictReason::Nitpick, 'note' => 'Style, not a bug']);
+    FindingVerdict::query()->create(['review_run_id' => $this->second->id, 'user_id' => $this->member->id, 'finding_id' => 'F3', 'verdict' => FindingVerdictKind::Valid]);
+    ReviewRating::query()->create(['review_run_id' => $this->first->id, 'score' => 2, 'comment' => 'Too noisy', 'findings' => ['F1' => true, 'F2' => false]]);
+});
+
+it('lets only a platform admin in', function () {
+    Passport::actingAs($this->member, ['mcp:use']);
+    $this->postJson('/mcp/admin', ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/list'])->assertForbidden();
+
+    Passport::actingAs($this->admin, ['mcp:use']);
+    $this->postJson('/mcp/admin', ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/list'])
+        ->assertOk()
+        ->assertJsonFragment(['name' => 'review-stats'])
+        ->assertJsonFragment(['name' => 'judged-findings']);
+});
+
+it('sums up cost and the findings each variant raised, with how they ended and what people said', function () {
+    AdminServer::actingAs($this->admin)->tool(ReviewStatsTool::class, ['group_by' => 'variant'])
+        ->assertOk()
+        ->assertStructuredContentPaths([
+            'groups.0.group' => 'claude-code · claude-sonnet · high',
+            'groups.0.reviews.attempts' => 3,
+            'groups.0.reviews.reported' => 2,
+            'groups.0.reviews.failed' => 1,
+            'groups.0.cost.total' => 2,
+            'groups.0.cost.failed_cost' => 0.3,
+            'groups.0.cost.per_fixed' => 2,
+            'groups.0.median_minutes' => 7.5,
+            'groups.0.findings.raised' => 3,
+            'groups.0.findings.outcomes' => ['false_positive' => 1, 'fixed' => 1, 'open' => 1],
+            'groups.0.findings.opinions' => ['valid' => 1, 'not_a_problem' => 0, 'wrong' => 1, 'fair' => 1, 'unfair' => 1],
+            'groups.0.findings.precision' => 0.5,
+            'groups.0.findings.fix_rate' => 0.333,
+            'groups.0.findings.dismissal_rate' => 0.333,
+            'groups.0.findings.reasons' => ['nitpick' => 1],
+            'groups.1.group' => 'codex-cli · gpt-test · medium',
+            'groups.1.findings.outcomes' => ['open' => 1],
+            'total.cost.total' => 2.4,
+            'total.findings.raised' => 4,
+        ]);
+
+    // A trial counts only when asked for.
+    AdminServer::actingAs($this->admin)->tool(ReviewStatsTool::class, ['group_by' => 'variant', 'include_custom' => true])
+        ->assertStructuredContentPath('total.cost.total', 11.4);
+});
+
+it('groups by a property of the finding, without cost, and narrows by tenant and time', function () {
+    AdminServer::actingAs($this->admin)->tool(ReviewStatsTool::class, ['group_by' => 'category'])
+        ->assertOk()
+        ->assertStructuredContentPath('groups', fn (array $groups): bool => collect($groups)->pluck('findings.raised', 'group')->sortKeys()->all() === ['correctness' => 1, 'maintainability' => 1, 'security' => 1, 'tests' => 1]
+            && ! array_key_exists('cost', $groups[0]));
+
+    AdminServer::actingAs($this->admin)->tool(ReviewStatsTool::class, ['group_by' => 'tenant', 'tenant' => $this->api->tenant->slug])
+        ->assertStructuredContentCount(1, 'groups')
+        ->assertStructuredContentPath('groups.0.group', $this->api->tenant->slug);
+
+    AdminServer::actingAs($this->admin)->tool(ReviewStatsTool::class, ['group_by' => 'repository', 'since' => '36 hours ago', 'until' => 'now'])
+        ->assertStructuredContentCount(0, 'groups');
+
+    AdminServer::actingAs($this->admin)->tool(ReviewStatsTool::class, ['tenant' => 'nobody'])->assertHasErrors(['There is no tenant nobody.']);
+    AdminServer::actingAs($this->admin)->tool(ReviewStatsTool::class, ['since' => '2026-02-30'])->assertHasErrors();
+    AdminServer::actingAs($this->admin)->tool(ReviewStatsTool::class, ['group_by' => 'colour'])->assertHasErrors();
+});
+
+it('lists the findings people dismissed, with why', function () {
+    AdminServer::actingAs($this->admin)->tool(JudgedFindingsTool::class, ['verdict' => 'dismissed'])
+        ->assertOk()
+        ->assertStructuredContentPath('matching', 1)
+        ->assertStructuredContentPaths([
+            'findings.0.id' => 'F2',
+            'findings.0.repository' => 'acme/shop',
+            'findings.0.outcome' => 'false_positive',
+            'findings.0.verdicts.0' => ['verdict' => 'wrong', 'reason' => 'nitpick', 'note' => 'Style, not a bug'],
+            'findings.0.rated_unfair' => 1,
+            'findings.0.raised_by.review' => $this->first->uuid,
+            'findings.0.raised_by.model' => 'claude-sonnet',
+        ]);
+
+    AdminServer::actingAs($this->admin)->tool(JudgedFindingsTool::class, ['reason' => 'misread'])->assertStructuredContentPath('matching', 0);
+    AdminServer::actingAs($this->admin)->tool(JudgedFindingsTool::class, ['outcome' => 'open'])->assertStructuredContentPath('matching', 2);
+    AdminServer::actingAs($this->admin)->tool(JudgedFindingsTool::class, ['severity' => 'high'])->assertStructuredContentPath('findings.0.id', 'F1');
+});
+
+it('finds the pull requests that took many reviews, with the chain of follow-ups', function () {
+    AdminServer::actingAs($this->admin)->tool(ReviewRoundsTool::class, ['min_reviews' => 2])
+        ->assertOk()
+        ->assertStructuredContentPath('matching', 1)
+        ->assertStructuredContentPaths([
+            'pull_requests.0.repository' => 'acme/shop',
+            'pull_requests.0.reviews' => 2,
+            'pull_requests.0.attempts' => 3,
+            'pull_requests.0.cost' => 2,
+            'pull_requests.0.raised_per_review' => [2, 1],
+            'pull_requests.0.longest_follow_up_chain' => 2,
+            'pull_requests.0.dismissed' => 1,
+        ]);
+});
+
+it('lists the ratings, lowest first', function () {
+    AdminServer::actingAs($this->admin)->tool(ReviewRatingsTool::class, ['max_score' => 3])
+        ->assertOk()
+        ->assertStructuredContentPaths([
+            'matching' => 1,
+            'average' => 2,
+            'ratings.0.score' => 2,
+            'ratings.0.comment' => 'Too noisy',
+            'ratings.0.findings_unfair' => ['F2'],
+            'ratings.0.model' => 'claude-sonnet',
+        ]);
+});
