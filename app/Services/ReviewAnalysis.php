@@ -213,14 +213,16 @@ class ReviewAnalysis
      */
     public function ratings(array $filters, int $limit): array
     {
-        $runs = $this->runs($filters)->keyBy('id');
-
         $ratings = ReviewRating::query()
-            ->whereIn('review_run_id', $runs->keys())
+            ->whereIn('review_run_id', $this->runsQuery($filters)->select('id'))
             ->when(isset($filters['max_score']), fn (Builder $query) => $query->where('score', '<=', (int) $filters['max_score']))
             ->orderBy('score')
             ->latest()
             ->get();
+        $runs = ReviewRun::query()
+            ->whereIn('id', $ratings->take($limit)->pluck('review_run_id')->unique())
+            ->get(['id', 'uuid', 'workspace', 'slug', 'pull_request_id', 'agent', 'model', 'effort', 'result'])
+            ->keyBy('id');
 
         return [
             'period' => $this->period($filters),
@@ -263,7 +265,7 @@ class ReviewAnalysis
             'cost' => 'Dollars: the reviewer\'s cost plus the sandbox\'s, of every attempt.',
             'findings.raised' => 'Findings first reported (status new) by the reviews of the group.',
             'outcomes' => 'How each raised finding ended: the last status any review of its pull request reported. fixed = changed in the code; acknowledged = left as it is after a person said so; false_positive = a person called it wrong; open = still asked for; outdated = the code moved; unreported = the reviewer stopped reporting it on unchanged code.',
-            'opinions' => 'Every verdict (valid, not_a_problem, wrong) and every fair/unfair on a rating of the raised findings; one finding can have several.',
+            'opinions' => 'Each person\'s latest verdict (valid, not_a_problem, wrong) and latest fair/unfair on a rating of each raised finding, on any review of its pull request; one finding can have several people\'s.',
             'precision' => 'Accepted opinions (valid, fair) over all opinions. Only over judged findings, so it is biased toward findings people bothered to judge.',
             'fix_rate' => 'Raised findings that ended fixed, over all raised.',
             'dismissal_rate' => 'Raised findings that ended acknowledged or false_positive, or that someone judged not_a_problem or wrong, over all raised.',
@@ -283,10 +285,21 @@ class ReviewAnalysis
      */
     public function runs(array $filters): Collection
     {
+        return $this->runsQuery($filters)
+            ->select(['id', 'uuid', 'tenant_id', 'repository_id', 'workspace', 'slug', 'pull_request_id', 'commit', 'status', 'result', 'findings', 'cost', 'sandbox_cost', 'input_tokens', 'output_tokens', 'usage', 'model', 'agent', 'provider', 'effort', 'instructions_version', 'custom', 'kind', 'duration_seconds', 'started_at', 'finished_at'])
+            ->orderBy('started_at')
+            ->get();
+    }
+
+    /**
+     * @param  array<string, mixed>  $filters  see self::runs()
+     * @return Builder<ReviewRun>
+     */
+    protected function runsQuery(array $filters): Builder
+    {
         ['since' => $since, 'until' => $until] = $this->bounds($filters);
 
         $query = ReviewRun::query()
-            ->select(['id', 'uuid', 'tenant_id', 'repository_id', 'workspace', 'slug', 'pull_request_id', 'commit', 'status', 'result', 'findings', 'cost', 'sandbox_cost', 'input_tokens', 'output_tokens', 'usage', 'model', 'agent', 'provider', 'effort', 'instructions_version', 'custom', 'kind', 'duration_seconds', 'started_at', 'finished_at'])
             ->whereNotIn('status', PullRequestFeedback::NO_ATTEMPT)
             ->where('started_at', '>=', $since)
             ->where('started_at', '<', $until)
@@ -310,7 +323,7 @@ class ReviewAnalysis
             $query->when(filled($filters[$field] ?? null), fn (Builder $query) => $query->where($field, $filters[$field]));
         }
 
-        return $query->orderBy('started_at')->get();
+        return $query;
     }
 
     /**
@@ -338,12 +351,12 @@ class ReviewAnalysis
                     continue;
                 }
 
-                $key = "{$run->repository_id}:{$run->pull_request_id}:{$finding['id']}";
+                $key = $this->prefix($run).':'.$finding['id'];
 
                 // The first review to call it new raised it; a later one that does again is carrying it.
                 $raised[$key] ??= [
                     'key' => $key,
-                    'pull_request' => "{$run->repository_id}:{$run->pull_request_id}",
+                    'pull_request' => $this->prefix($run),
                     'run' => $run,
                     'id' => (string) $finding['id'],
                     'title' => Str::limit(trim((string) ($finding['title'] ?? '')), 200),
@@ -353,6 +366,7 @@ class ReviewAnalysis
                     'path' => filled($finding['path'] ?? null) ? $finding['path'].(is_numeric($finding['line'] ?? null) ? ':'.$finding['line'] : '') : null,
                     'details' => filled($finding['details'] ?? null) ? (string) $finding['details'] : null,
                     'follows_up' => filled($finding['follows_up'] ?? null) ? (string) $finding['follows_up'] : null,
+                    // A trial's stays as it reported it: no later review reports it again.
                     'outcome' => 'open',
                     'verdicts' => [],
                     'fair' => 0,
@@ -380,7 +394,7 @@ class ReviewAnalysis
         foreach ($pullRequests as $repository => $numbers) {
             foreach (array_chunk($numbers, 200) as $chunk) {
                 ReviewRun::query()
-                    ->select(['id', 'repository_id', 'pull_request_id', 'findings', 'started_at'])
+                    ->select(['id', 'repository_id', 'pull_request_id', 'custom', 'findings', 'started_at'])
                     ->where('repository_id', $repository)
                     ->whereIn('pull_request_id', $chunk)
                     ->whereIn('status', PullRequestFeedback::REPORTED)
@@ -389,7 +403,7 @@ class ReviewAnalysis
                     ->orderBy('id')
                     ->each(function (ReviewRun $run) use (&$raised): void {
                         foreach ($run->findings ?? [] as $finding) {
-                            $key = "{$run->repository_id}:{$run->pull_request_id}:".($finding['id'] ?? '');
+                            $key = $this->prefix($run).':'.($finding['id'] ?? '');
 
                             if (isset($raised[$key])) {
                                 $status = strtolower((string) ($finding['status'] ?? 'new'));
@@ -402,7 +416,9 @@ class ReviewAnalysis
     }
 
     /**
-     * Adds what people said of each finding, on any review of its pull request.
+     * Adds what people said of each finding, on any review of its pull request
+     * (a trial's only on the trial): each person's latest word, since a finding
+     * carried to the next review is judged again there.
      *
      * @param  Collection<int, ReviewRun>  $runs
      * @param  array<string, array<string, mixed>>  $raised
@@ -411,38 +427,88 @@ class ReviewAnalysis
     {
         $pullRequests = $runs->groupBy('repository_id')->map(fn (Collection $own): array => $own->pluck('pull_request_id')->unique()->values()->all());
         $runKeys = [];
+        $order = [];
 
         foreach ($pullRequests as $repository => $numbers) {
             foreach (array_chunk($numbers, 200) as $chunk) {
-                foreach (ReviewRun::query()->where('repository_id', $repository)->whereIn('pull_request_id', $chunk)->get(['id', 'repository_id', 'pull_request_id']) as $run) {
-                    $runKeys[$run->id] = "{$run->repository_id}:{$run->pull_request_id}";
+                $own = ReviewRun::query()
+                    ->where('repository_id', $repository)
+                    ->whereIn('pull_request_id', $chunk)
+                    ->orderBy('started_at')
+                    ->orderBy('id')
+                    ->get(['id', 'repository_id', 'pull_request_id', 'custom']);
+
+                foreach ($own as $run) {
+                    $runKeys[$run->id] = $this->prefix($run);
+                    $order[$run->id] = count($order);
                 }
             }
         }
 
+        $verdicts = [];
+        $ratings = [];
+
         foreach (array_chunk(array_keys($runKeys), 500) as $ids) {
-            foreach (FindingVerdict::query()->whereIn('review_run_id', $ids)->get(['review_run_id', 'finding_id', 'verdict', 'reason', 'note']) as $verdict) {
+            foreach (FindingVerdict::query()->whereIn('review_run_id', $ids)->get(['review_run_id', 'user_id', 'finding_id', 'verdict', 'reason', 'note', 'updated_at']) as $verdict) {
                 $key = $runKeys[$verdict->review_run_id].':'.$verdict->finding_id;
 
                 if (isset($raised[$key])) {
-                    $raised[$key]['verdicts'][] = array_filter([
-                        'verdict' => $verdict->verdict->value,
-                        'reason' => $verdict->reason?->value,
-                        'note' => $verdict->note === null ? null : Str::limit($verdict->note, 300),
-                    ], fn (mixed $value): bool => $value !== null);
+                    $verdicts[$key][$verdict->user_id][] = [[$order[$verdict->review_run_id], $verdict->updated_at?->getTimestamp() ?? 0], $verdict];
                 }
             }
 
-            foreach (ReviewRating::query()->whereIn('review_run_id', $ids)->get(['review_run_id', 'findings']) as $rating) {
+            foreach (ReviewRating::query()->whereIn('review_run_id', $ids)->get(['id', 'review_run_id', 'user_id', 'findings']) as $rating) {
                 foreach ($rating->findings ?? [] as $id => $fair) {
                     $key = $runKeys[$rating->review_run_id].':'.$id;
 
                     if (isset($raised[$key])) {
-                        $raised[$key][$fair ? 'fair' : 'unfair']++;
+                        // Someone who rated without signing in is one rater per rating.
+                        $ratings[$key][$rating->user_id ?? 'rating-'.$rating->id][] = [[$order[$rating->review_run_id], $rating->id], (bool) $fair];
                     }
                 }
             }
         }
+
+        foreach ($verdicts as $key => $people) {
+            foreach ($people as $said) {
+                $verdict = $this->latest($said);
+                $raised[$key]['verdicts'][] = array_filter([
+                    'verdict' => $verdict->verdict->value,
+                    'reason' => $verdict->reason?->value,
+                    'note' => $verdict->note === null ? null : Str::limit($verdict->note, 300),
+                ], fn (mixed $value): bool => $value !== null);
+            }
+        }
+
+        foreach ($ratings as $key => $people) {
+            foreach ($people as $said) {
+                $raised[$key][$this->latest($said) ? 'fair' : 'unfair']++;
+            }
+        }
+    }
+
+    /**
+     * @template T
+     *
+     * @param  array<int, array{0: array<int, int>, 1: T}>  $said  what one person said, with when
+     * @return T
+     */
+    protected function latest(array $said): mixed
+    {
+        usort($said, fn (array $a, array $b): int => $a[0] <=> $b[0]);
+        // Never empty: each person said something.
+        $last = array_pop($said) ?? throw new InvalidArgumentException('Nothing was said.');
+
+        return $last[1];
+    }
+
+    /**
+     * What a finding's id is unique within: its pull request, or a trial of its own,
+     * which numbers its findings from F1 again.
+     */
+    protected function prefix(ReviewRun $run): string
+    {
+        return "{$run->repository_id}:{$run->pull_request_id}".($run->custom ? ":trial-{$run->id}" : '');
     }
 
     /**
@@ -624,9 +690,16 @@ class ReviewAnalysis
     {
         $found = [];
 
-        foreach ($runs->pluck('repository_id')->unique() as $repository) {
-            foreach (ReviewClassification::query()->where('repository_id', $repository)->get(['repository_id', 'pull_request_id', 'commit', 'complexity']) as $classification) {
-                $found["{$classification->repository_id}:{$classification->pull_request_id}:{$classification->commit}"] = $classification->complexity->value;
+        foreach ($runs->whereNotNull('pull_request_id')->groupBy('repository_id') as $repository => $own) {
+            foreach ($own->pluck('pull_request_id')->unique()->chunk(200) as $chunk) {
+                $classifications = ReviewClassification::query()
+                    ->where('repository_id', $repository)
+                    ->whereIn('pull_request_id', $chunk->values())
+                    ->get(['repository_id', 'pull_request_id', 'commit', 'complexity']);
+
+                foreach ($classifications as $classification) {
+                    $found["{$classification->repository_id}:{$classification->pull_request_id}:{$classification->commit}"] = $classification->complexity->value;
+                }
             }
         }
 

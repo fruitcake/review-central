@@ -17,7 +17,7 @@ use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 #[Description(<<<'TXT'
     The pull requests of every tenant that took the most reviews over a period, as JSON: how many reviews and attempts, what they cost, how many findings each round raised, the longest chain of findings that each follow up on the one before (a review that does not converge), how the findings ended and how many were dismissed, the last result, and the models.
 
-    Use it to find reviews that keep finding something new on every push, and read one with `review-run` or `pull-request-feedback`.
+    Use it to find reviews that keep finding something new on every push, and read their reviews with `review-run`.
     TXT)]
 class ReviewRoundsTool extends AdminTool
 {

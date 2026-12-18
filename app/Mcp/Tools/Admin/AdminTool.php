@@ -42,7 +42,10 @@ abstract class AdminTool extends ReviewTool
         return [
             ...array_filter($validated, fn (mixed $value): bool => $value !== null),
             'since' => $this->time($validated['since'] ?? null, 'since'),
-            'until' => $this->time($validated['until'] ?? null, 'until'),
+            // A day alone means up to and including that day.
+            'until' => preg_match('/^\d{4}-\d{2}-\d{2}$/', trim((string) ($validated['until'] ?? ''))) === 1
+                ? $this->time($validated['until'], 'until')?->addDay()->startOfDay()
+                : $this->time($validated['until'] ?? null, 'until'),
         ];
     }
 
@@ -78,7 +81,7 @@ abstract class AdminTool extends ReviewTool
     {
         return [
             'since' => $schema->string()->description('From when: a date, a time, or something like "30 days ago". 30 days before `until` by default; at most 366 days.'),
-            'until' => $schema->string()->description('Until when, the same way. Now by default.'),
+            'until' => $schema->string()->description('Until when, the same way; a date alone includes that day. Now by default.'),
             'tenant' => $schema->string()->description('Only this tenant, by its slug.'),
             'repository' => $schema->string()->description('Only this repository, as workspace/slug.'),
             'agent' => $schema->string()->description('Only this reviewer, such as claude-code or codex-cli.'),

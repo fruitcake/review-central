@@ -167,3 +167,38 @@ it('lists the ratings, lowest first', function () {
             'ratings.0.model' => 'claude-sonnet',
         ]);
 });
+
+it('keeps a trial\'s findings apart from the pull request\'s, and counts each person\'s latest verdict', function () {
+    // The trial numbers its findings from F1 again, and someone called its F1 wrong.
+    $trial = ReviewRun::query()->where('custom', true)->sole();
+    $trial->update(['findings' => [['id' => 'F1', 'severity' => 'LOW', 'status' => 'new', 'title' => 'Trial']]]);
+    FindingVerdict::query()->create(['review_run_id' => $trial->id, 'user_id' => $this->member->id, 'finding_id' => 'F1', 'verdict' => FindingVerdictKind::Wrong, 'reason' => FindingVerdictReason::Misread]);
+    // F3 was called not a problem on the review that raised it, then valid on the next.
+    $third = ReviewRun::query()->create([
+        'tenant_id' => $this->shop->tenant_id, 'repository_id' => $this->shop->id, 'workspace' => 'acme', 'slug' => 'shop', 'branch' => 'feature',
+        'commit' => str_repeat('c', 40), 'pull_request_id' => 1, 'status' => ReviewRun::STATUS_FINISHED, 'cost' => 0, 'started_at' => now()->subDays(2),
+        'findings' => [['id' => 'F3', 'severity' => 'MEDIUM', 'status' => 'open', 'category' => 'tests', 'title' => 'No test for a quote in a cell']],
+    ]);
+    FindingVerdict::query()->where('finding_id', 'F3')->update(['verdict' => FindingVerdictKind::NotAProblem, 'reason' => FindingVerdictReason::Nitpick]);
+    FindingVerdict::query()->create(['review_run_id' => $third->id, 'user_id' => $this->member->id, 'finding_id' => 'F3', 'verdict' => FindingVerdictKind::Valid]);
+
+    AdminServer::actingAs($this->admin)->tool(JudgedFindingsTool::class, ['severity' => 'high'])
+        ->assertStructuredContentMissingPath('findings.0.verdicts');
+    AdminServer::actingAs($this->admin)->tool(JudgedFindingsTool::class, ['verdict' => 'dismissed'])
+        ->assertStructuredContentPath('matching', 1)
+        ->assertStructuredContentPath('findings.0.id', 'F2');
+
+    AdminServer::actingAs($this->admin)->tool(ReviewStatsTool::class, ['group_by' => 'variant', 'include_custom' => true])
+        ->assertStructuredContentPaths([
+            'total.findings.raised' => 5,
+            'total.findings.opinions.valid' => 1,
+            'total.findings.opinions.not_a_problem' => 0,
+            'total.findings.opinions.wrong' => 2,
+        ]);
+});
+
+it('reads a date alone as up to and including that day', function () {
+    AdminServer::actingAs($this->admin)->tool(ReviewStatsTool::class, ['since' => now()->subDays(6)->toDateString(), 'until' => now()->subDays(5)->toDateString()])
+        ->assertStructuredContentPath('total.reviews.attempts', 1)
+        ->assertStructuredContentPath('period.until', now()->subDays(4)->startOfDay()->utc()->toIso8601String());
+});
