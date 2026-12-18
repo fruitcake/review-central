@@ -50,10 +50,20 @@ class PullRequestsTool extends ReviewTool
         foreach (self::TIMES as $field) {
             if (filled($validated[$field] ?? null)) {
                 try {
-                    $times[$field] = Carbon::parse((string) $validated[$field]);
+                    $time = Carbon::parse((string) $validated[$field]);
+                    // A day that does not exist, such as 30 February, parses into the next month with a warning.
+                    $errors = Carbon::getLastErrors();
                 } catch (InvalidFormatException) {
+                    $time = null;
+                    $errors = false;
+                }
+
+                if ($time === null || ($errors !== false && ($errors['warning_count'] > 0 || $errors['error_count'] > 0))) {
                     return Response::error("`{$field}` is not a time: give a date such as 2026-12-01, a time, or something like \"7 days ago\".");
                 }
+
+                // Stored in UTC: a time given with another offset is the same moment there.
+                $times[$field] = $time->utc();
             }
         }
 
