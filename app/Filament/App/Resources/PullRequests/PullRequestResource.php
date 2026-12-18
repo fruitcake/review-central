@@ -499,7 +499,7 @@ class PullRequestResource extends Resource
             $record->awaiting_approval => [__('Waiting for approval'), 'manual'],
             $run !== null && RunPresenter::live($run) => [__('Reviewing…'), 'running'],
             $record->draft => [__('Draft'), 'neutral'],
-            ! $record->repository->reviews_enabled && $run === null => [__('Not reviewed by itself'), 'neutral'],
+            ! $record->repository->reviewsByThemselves() && $run === null => [__('Not reviewed by itself'), 'neutral'],
             $run === null => [__('Not reviewed'), 'neutral'],
             ! $current => [__('New commits since the review'), 'neutral'],
             default => [RunPresenter::outcome($run)['label'], RunPresenter::outcome($run)['tone']],

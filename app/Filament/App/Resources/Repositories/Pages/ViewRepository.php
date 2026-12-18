@@ -65,7 +65,7 @@ class ViewRepository extends ViewRecord
             $this->record->name,
             $this->record->runner()->label(),
             collect($this->record->review_stack ?? [])->map(fn (string $stack): string => ucfirst($stack))->implode(', ') ?: null,
-            $this->record->reviews_enabled ? null : __('Not reviewed by itself'),
+            $this->record->reviewsByThemselves() ? null : __('Not reviewed by itself'),
             __('last :days days', ['days' => $this->period()]),
         ]));
     }

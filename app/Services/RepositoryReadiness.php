@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services;
 
 use App\Enums\ConnectionKind;
+use App\Enums\ReviewCommandAccess;
 use App\Enums\ReviewProvider;
 use App\Enums\ReviewsFrom;
 use App\Models\Repository;
@@ -81,6 +82,9 @@ class RepositoryReadiness
     protected function enabled(Repository $repository): array
     {
         return match (true) {
+            $repository->reviews_enabled && ! $repository->tenant->reviewsOnPush() => ['label' => __('Reviews'), 'note' => $repository->tenant->review_command === ReviewCommandAccess::Nobody
+                ? __('Off for every repository of this team, under Review defaults: a person starts each review, from Pull requests, and @review questions are still answered.')
+                : __('Off for every repository of this team, under Review defaults: a person starts each review, from Pull requests or with a /review comment where that is allowed, and @review questions are still answered.'), 'state' => self::UNKNOWN],
             ! $repository->reviews_enabled => ['label' => __('Reviews'), 'note' => __('Off: nothing starts a review by itself; a person starts each one, from Pull requests or with a /review comment, and @review questions are still answered.'), 'state' => self::UNKNOWN],
             $repository->reviews_from === ReviewsFrom::Trusted => ['label' => __('Reviews'), 'note' => __('On, for the trusted accounts\' pull requests; the others wait under Pull requests.'), 'state' => self::OK],
             default => ['label' => __('Reviews'), 'note' => __('On, for the pull requests that may be reviewed, whoever opened them.'), 'state' => self::OK],

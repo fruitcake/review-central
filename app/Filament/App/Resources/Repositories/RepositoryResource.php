@@ -207,7 +207,7 @@ class RepositoryResource extends Resource
                     ->label(__('Repository'))
                     ->formatStateUsing(fn (Repository $record): string => $record->fullName())
                     ->description(function (Repository $record): ?string {
-                        if (! $record->reviews_enabled) {
+                        if (! $record->reviewsByThemselves()) {
                             return __('Not reviewed by itself: started from Pull requests');
                         }
 
@@ -222,7 +222,9 @@ class RepositoryResource extends Resource
                     // Asked once when the table is built for a request, not per row; an
                     // update builds it again and asks again.
                     ->disabled(! $isAdmin)
-                    ->tooltip(__('Review its pull requests by themselves. Off, a person starts each review from Pull requests.')),
+                    ->tooltip(fn (): string => CurrentTenant::get()->reviewsOnPush()
+                        ? __('Review its pull requests by themselves. Off, a person starts each review from Pull requests.')
+                        : __('Review its pull requests by themselves once reviews on a push are on again for the team, under Review defaults. Until then a person starts each review from Pull requests.')),
                 TextColumn::make('reviews_last_30_days')->label(__('Reviews (30 days)'))->numeric(),
                 TextColumn::make('open_pull_requests_count')->label(__('Open PRs'))
                     ->formatStateUsing(fn (int $state): string => (string) $state)
