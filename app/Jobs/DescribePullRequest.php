@@ -90,7 +90,11 @@ class DescribePullRequest implements ShouldQueue
             return;
         }
 
-        $record->forceFill(['note' => $note + ['key' => $turn->key, 'written_at' => now()->toIso8601String()]])->save();
+        // Words about the pull request, not a change of it: when it last changed stays as it was.
+        $record->forceFill(['note' => $note + ['key' => $turn->key, 'written_at' => now()->toIso8601String()]]);
+        $record->timestamps = false;
+        $record->save();
+        $record->timestamps = true;
     }
 
     /**
