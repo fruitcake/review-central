@@ -18,6 +18,7 @@ use App\Models\ReviewRun;
 use App\Models\Tenant;
 use App\Models\User;
 use App\Services\PullRequestBudget;
+use App\Services\ReviewRunComment;
 use App\Services\ReviewSettings;
 use Filament\Facades\Filament;
 use Filament\Forms\Components\Select;
@@ -390,7 +391,7 @@ it('lets a team turn the notes on whose turn off, and pick the model they are wr
     expect(DescribePullRequest::wanted($record))->toBeTrue();
 
     livewire(ReviewDefaults::class)
-        ->fillForm(['turn_notes' => 'false', 'turn_model' => 'smartest'])
+        ->fillForm(['turn_notes' => 'false', 'turn_model' => 'smartest', 'run_comments' => 'false'])
         ->call('save')
         ->assertHasNoFormErrors();
 
@@ -398,6 +399,8 @@ it('lets a team turn the notes on whose turn off, and pick the model they are wr
 
     expect($defaults->turn_notes)->toBe('false')
         ->and($defaults->turn_model)->toBe('smartest')
+        ->and($defaults->run_comments)->toBe('false')
+        ->and(ReviewRunComment::wanted($repository))->toBeFalse()
         ->and(DescribePullRequest::wanted($record->refresh()))->toBeFalse();
 });
 

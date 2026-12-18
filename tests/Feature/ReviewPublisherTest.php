@@ -9,9 +9,12 @@ use App\Models\Repository;
 use App\Models\ReviewRun;
 use App\Services\ReviewContext;
 use App\Services\ReviewPublisher;
+use App\Services\ReviewRunComment;
+use App\Services\ReviewSettings;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Testing\TestResponse;
 use Tests\TestCase;
 
@@ -232,14 +235,19 @@ class ReviewPublisherTest extends TestCase
      *
      * @return array<int, string>
      */
-    protected function postedComments(): array
+    protected function postedComments(bool $runComments = false): array
     {
         $posted = [];
 
-        Http::recorded(function (Request $request) use (&$posted): bool {
+        Http::recorded(function (Request $request) use (&$posted, $runComments): bool {
             // Resolving a thread is a POST under the comment too, with no content.
             if ($request->method() === 'POST' && str_contains($request->url(), '/comments') && ! str_contains($request->url(), '/resolve')) {
-                $posted[] = $request->data()['content']['raw'] ?? '';
+                $raw = $request->data()['content']['raw'] ?? '';
+
+                // The comment each review leaves about itself, which only its own tests look at.
+                if ($runComments === (preg_match(ReviewRunComment::RUN_MARKER, $raw) === 1)) {
+                    $posted[] = $raw;
+                }
             }
 
             return false;
@@ -652,6 +660,183 @@ class ReviewPublisherTest extends TestCase
         // An approval that stands is taken back: it would cover the newer commit, which nobody reviewed.
         Http::assertSent(fn (Request $r): bool => $r->method() === 'DELETE' && str_contains($r->url(), '/approve'));
         Http::assertNotSent(fn (Request $r): bool => $r->method() === 'POST' && str_contains($r->url(), '/approve'));
+    }
+
+    public function test_each_review_comments_with_what_it_found_against_the_review_before(): void
+    {
+        $this->fakeBitbucket();
+
+        $this->report([$this->finding(), $this->finding(['id' => 'F2', 'severity' => 'LOW', 'line' => 50, 'title' => 'No test for a second run'])])
+            ->assertOk()
+            ->assertJsonPath('publish.run_comment', 'posted');
+
+        [$first] = $this->postedComments(runComments: true);
+        $run = ReviewRun::query()->latest('id')->firstOrFail();
+
+        $this->assertStringContainsString('### AI review of [`abc1234d`]', $first);
+        $this->assertStringContainsString('**Result:** Changes requested · the first review', $first);
+        $this->assertStringContainsString('Adds the publisher.', $first);
+        $this->assertStringContainsString('**This review:** 2 new, 0 resolved. 2 open in all.', $first);
+        $this->assertStringContainsString('- **F1 · HIGH** Publishing is not idempotent — `app/Services/ReviewPublisher.php:42`', $first);
+        // The review's own, so neither a person talking nor a question to it.
+        $this->assertStringContainsString(ReviewPublisher::REPLY_MARKER, $first);
+        $this->assertStringContainsString('[//]: # (ai-review-run id='.$run->uuid.')', $first);
+        $this->assertDoesNotMatchRegularExpression(ReviewContext::REVIEW_MARKER, $first);
+
+        // An older review that finished after it, which was never shown: not what the next one compares with.
+        ReviewRun::query()->create([
+            'tenant_id' => $run->tenant_id, 'repository_id' => $run->repository_id, 'workspace' => $run->workspace, 'slug' => $run->slug,
+            'branch' => 'tweak-models', 'commit' => '0000000aaa', 'pull_request_id' => 570, 'status' => ReviewRun::STATUS_FINISHED,
+            'result' => 'PASSED', 'findings' => [], 'started_at' => now()->subHour(), 'finished_at' => now()->addMinute(),
+        ]);
+
+        // The next push: F1 fixed, F2 still there, F3 new.
+        $this->description = (string) $this->publishedDescription();
+        $this->assertStringContainsString(' run='.$run->uuid.' previous=none)', $this->description);
+        $this->head = 'def5678abc1234';
+        $this->report([
+            $this->finding(['status' => 'fixed']),
+            $this->finding(['id' => 'F2', 'severity' => 'LOW', 'status' => 'open', 'line' => 50, 'title' => 'No test for a second run']),
+            $this->finding(['id' => 'F3', 'severity' => 'MEDIUM', 'line' => 60, 'title' => 'The marker is matched loosely']),
+        ], commit: 'def5678abc1234', extra: ['summary' => 'Matches on the marker now.'])->assertOk();
+
+        $second = $this->postedComments(runComments: true)[1];
+
+        $this->assertStringContainsString('### AI review of [`def5678a`]', $second);
+        $this->assertStringContainsString('· since [`abc1234d`]', $second);
+        $this->assertStringContainsString('Matches on the marker now.', $second);
+        $this->assertStringContainsString('**This review:** 1 new, 1 resolved. 2 open in all.', $second);
+        $this->assertStringContainsString("New:\n- **F3 · MEDIUM** The marker is matched loosely", $second);
+        $this->assertStringContainsString("Resolved:\n- **F1 · HIGH** Publishing is not idempotent", $second);
+        $this->assertStringNotContainsString('F2', $second);
+    }
+
+    public function test_a_review_published_again_does_not_comment_about_itself_twice(): void
+    {
+        $this->fakeBitbucket();
+        $this->report([$this->finding()])->assertOk();
+
+        $run = ReviewRun::query()->latest('id')->firstOrFail();
+        $posted = $this->postedComments(runComments: true);
+        $this->assertCount(1, $posted);
+
+        // As after its findings are settled, when the comment is on the pull request.
+        $this->assertSame('already posted', app(ReviewRunComment::class)->post($this->repository, $run, [$this->comment(77, $posted[0])]));
+        $this->assertSame('posted', app(ReviewRunComment::class)->post($this->repository, $run, [$this->comment(77, str_replace('id='.$run->uuid.')', 'id=0)', $posted[0]))]));
+    }
+
+    public function test_the_comment_says_a_finding_came_back_and_the_verdict_changed_as_they_read(): void
+    {
+        $this->fakeBitbucket();
+        $this->report([$this->finding(['status' => 'unreported'])], extra: ['result' => 'PASSED', 'manual_review' => ['Whether prospects may be deleted.']])->assertOk();
+
+        $this->description = (string) $this->publishedDescription();
+        $this->head = 'def5678abc1234';
+        $this->report([$this->finding(['status' => 'open'])], commit: 'def5678abc1234', extra: ['result' => 'PASSED', 'manual_review' => []])->assertOk();
+
+        $second = $this->postedComments(runComments: true)[1];
+
+        // Both runs stored PASSED; the first read Manual review required.
+        $this->assertStringContainsString(', was Manual review required', $second);
+        $this->assertStringContainsString("Reopened:\n- **F1 · HIGH** Publishing is not idempotent", $second);
+    }
+
+    public function test_a_comment_that_cannot_be_written_does_not_fail_the_published_review(): void
+    {
+        $this->fakeBitbucket();
+        $this->report([$this->finding()])->assertOk();
+        $run = ReviewRun::query()->latest('id')->firstOrFail();
+
+        // The team's settings cannot be read: the review is on the pull request all the same.
+        Schema::drop('review_settings');
+
+        $this->assertStringStartsWith('failed: ', app(ReviewRunComment::class)->post($this->repository->fresh(), $run, []));
+    }
+
+    public function test_the_review_a_comment_compares_with_is_the_one_readers_saw(): void
+    {
+        $this->fakeBitbucket();
+        $run = fn (string $commit, string $status, string $finished): ReviewRun => ReviewRun::query()->create([
+            'tenant_id' => $this->repository->tenant_id, 'repository_id' => $this->repository->id, 'workspace' => 'example-co', 'slug' => 'storefront',
+            'branch' => 'tweak-models', 'commit' => $commit, 'pull_request_id' => 570, 'status' => $status,
+            'started_at' => $finished, 'finished_at' => $finished,
+        ]);
+        $seen = $run('aaaaaaa1111', ReviewRun::STATUS_FINISHED, '2026-12-01 10:00:00');
+        // Of the same commit, later, and never on the pull request.
+        $run('aaaaaaa1111', ReviewRun::STATUS_UNPUBLISHED, '2026-12-01 11:00:00');
+        // An older review that finished after the newest one published, which skipped it.
+        $run('0000000aaaa', ReviewRun::STATUS_FINISHED, '2026-12-02 09:00:00');
+        $now = $run('bbbbbbb2222', ReviewRun::STATUS_FINISHED, '2026-12-02 10:00:00');
+        $comment = app(ReviewRunComment::class);
+
+        // The marker names the run that was published.
+        $this->assertTrue($comment->previousRun($now, "[//]: # (ai-review reviewed=aaaaaaa1111 mode=both at=2026-12-01T10:00:00+00:00 run={$seen->uuid})")?->is($seen));
+        // Published again after its comment did not land: the review it followed, as its marker says.
+        $this->assertTrue($comment->previousRun($now, "[//]: # (ai-review reviewed=bbbbbbb2222 mode=both at=2026-12-02T10:00:00+00:00 run={$now->uuid} previous={$seen->uuid})")?->is($seen));
+        $this->assertNull($comment->previousRun($now, "[//]: # (ai-review reviewed=bbbbbbb2222 mode=both at=2026-12-02T10:00:00+00:00 run={$now->uuid} previous=none)"));
+        // A marker from before runs were named: the finished review of its commit by the time it was written.
+        $this->assertTrue($comment->previousRun($now, '[//]: # (ai-review reviewed=aaaaaaa1111 mode=both at=2026-12-01T10:30:00+00:00)')?->is($seen));
+        // From before the description: the last summary comment.
+        $this->assertTrue($comment->previousRun($now, 'Mine.', [$this->comment(5, "## AI Review\n\n[//]: # (ai-review reviewed=aaaaaaa1111 mode=both)")])?->is($seen));
+        $this->assertNull($comment->previousRun($now, 'Mine.'));
+
+        // Publishing writes it into the marker.
+        $this->description = "[//]: # (ai-review-start)\n\n[//]: # (ai-review reviewed=aaaaaaa1111 mode=both at=2026-12-01T10:00:00+00:00 run={$seen->uuid})\n[//]: # (ai-review-end)";
+        app(ReviewPublisher::class)->publish($this->repository, $now);
+        $this->assertStringContainsString("run={$now->uuid} previous={$seen->uuid})", (string) $this->publishedDescription());
+    }
+
+    public function test_no_comment_is_posted_when_the_review_before_cannot_be_read(): void
+    {
+        $this->fakeBitbucket();
+        $run = ReviewRun::query()->create([
+            'tenant_id' => $this->repository->tenant_id, 'repository_id' => $this->repository->id, 'workspace' => 'example-co', 'slug' => 'storefront',
+            'branch' => 'tweak-models', 'commit' => 'bbbbbbb2222', 'pull_request_id' => 570, 'status' => ReviewRun::STATUS_FINISHED,
+            'started_at' => now(), 'finished_at' => now(),
+        ]);
+        $this->partialMock(ReviewRunComment::class, fn ($mock) => $mock->shouldReceive('previousRun')->andThrow(new \RuntimeException('database gone')));
+        // Published before, when the review it followed was known.
+        $this->description = "[//]: # (ai-review-start)\n\n[//]: # (ai-review reviewed=bbbbbbb2222 mode=both at=2026-12-02T10:00:00+00:00 run={$run->uuid} previous=0192-earlier)\n[//]: # (ai-review-end)";
+
+        $result = app(ReviewPublisher::class)->publish($this->repository, $run);
+
+        $this->assertSame('skipped: the review before it could not be read', $result['run_comment']);
+        $this->assertSame([], $this->postedComments(runComments: true));
+        $this->assertStringContainsString("run={$run->uuid} previous=0192-earlier)", (string) $this->publishedDescription());
+    }
+
+    public function test_a_review_published_without_knowing_the_one_before_names_what_the_description_showed(): void
+    {
+        $this->fakeBitbucket();
+        $run = ReviewRun::query()->create([
+            'tenant_id' => $this->repository->tenant_id, 'repository_id' => $this->repository->id, 'workspace' => 'example-co', 'slug' => 'storefront',
+            'branch' => 'tweak-models', 'commit' => 'ccccccc3333', 'pull_request_id' => 570, 'status' => ReviewRun::STATUS_FINISHED,
+            'started_at' => now(), 'finished_at' => now(),
+        ]);
+        $comment = app(ReviewRunComment::class);
+
+        // The description showed another run: that one came before.
+        $this->assertSame('0192-shown', $comment->recordedPrevious($run, '[//]: # (ai-review reviewed=bbbbbbb2222 mode=both at=2026-12-02T10:00:00+00:00 run=0192-shown)'));
+        // Nothing to go by: not known, which is not a first review.
+        $this->assertSame(ReviewRunComment::UNKNOWN, $comment->recordedPrevious($run, 'Mine.'));
+
+        // Published again once the database is back: still no comment, rather than "the first review".
+        $this->description = "[//]: # (ai-review-start)\n\n[//]: # (ai-review reviewed=ccccccc3333 mode=both at=2026-12-02T10:00:00+00:00 run={$run->uuid} previous=unknown)\n[//]: # (ai-review-end)";
+        $result = app(ReviewPublisher::class)->publish($this->repository, $run);
+
+        $this->assertSame('skipped: the review before it could not be read', $result['run_comment']);
+        $this->assertSame([], $this->postedComments(runComments: true));
+        $this->assertStringContainsString("run={$run->uuid} previous=unknown)", (string) $this->publishedDescription());
+    }
+
+    public function test_a_team_can_turn_the_comment_per_review_off(): void
+    {
+        ReviewSettings::saveDefaults($this->repository->tenant, ['run_comments' => 'false']);
+        $this->fakeBitbucket();
+
+        $this->report([$this->finding()])->assertOk()->assertJsonPath('publish.run_comment', 'off');
+
+        $this->assertSame([], $this->postedComments(runComments: true));
     }
 
     public function test_what_was_left_for_a_person_stays_until_a_review_clears_it(): void

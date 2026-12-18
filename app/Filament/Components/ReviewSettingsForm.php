@@ -116,6 +116,14 @@ class ReviewSettingsForm
                         ->placeholder(__('The provider\'s cheapest'))
                         ->helperText(__('A tier is read for the AI provider that writes them: the first of Anthropic, OpenAI, the others. A model by name has to be one of that provider.')),
                 ]),
+                Fieldset::make(__('A comment per review'))
+                    ->schema([
+                        Select::make('run_comments')
+                            ->label(__('Post it'))
+                            ->options(self::onOff())
+                            ->placeholder(__('On'))
+                            ->helperText(__('Besides the description, which always says where the whole pull request stands, each review comments on the pull request with what that review found: its result, its summary, and the findings it raised, saw resolved or saw come back. Each comment notifies whoever follows the pull request.')),
+                    ]),
                 Fieldset::make(__('Open findings after a merge'))
                     ->schema([
                         Select::make('findings_check')
@@ -703,7 +711,7 @@ class ReviewSettingsForm
     public static function state(?ReviewSetting $setting): array
     {
         return $setting === null ? [] : collect($setting->attributesToArray())
-            ->only(['providers', 'claude_model', 'claude_effort', 'claude_advisor', 'claude_max_budget', 'codex_model', 'codex_effort', 'ocr_model', 'ocr_effort', 'verify', 'follow_ups', 'language', 'ticket_grading', 'extra_passes', 'ocr', 'scan', 'floor_guard', 'reach', 'code_index', 'question_web_search', 'max_rounds', 'fail_on', 'pull_request_budget', 'turn_notes', 'turn_model', 'strategy', 'strategy_effort', 'strategy_model', 'findings_check'])
+            ->only(['providers', 'claude_model', 'claude_effort', 'claude_advisor', 'claude_max_budget', 'codex_model', 'codex_effort', 'ocr_model', 'ocr_effort', 'verify', 'follow_ups', 'language', 'ticket_grading', 'extra_passes', 'ocr', 'scan', 'floor_guard', 'reach', 'code_index', 'question_web_search', 'max_rounds', 'fail_on', 'pull_request_budget', 'turn_notes', 'turn_model', 'run_comments', 'strategy', 'strategy_effort', 'strategy_model', 'findings_check'])
             ->all();
     }
 }

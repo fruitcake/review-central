@@ -124,7 +124,7 @@ it('publishes the report on the pull request and records what the run cost', fun
     Http::assertSent(fn (Request $request): bool => $request->method() === 'POST'
         && str_ends_with($request->url(), '/pullrequests/570/comments')
         && str_contains($request['content']['raw'], 'The export skips the last row')
-        && $request['inline'] === ['path' => 'app/Export.php', 'to' => 12]);
+        && ($request['inline'] ?? null) === ['path' => 'app/Export.php', 'to' => 12]);
 
     Http::assertSent(fn (Request $request): bool => $request->method() === 'POST'
         && str_ends_with($request->url(), '/pullrequests/570/request-changes'));
