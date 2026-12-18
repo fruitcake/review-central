@@ -33,9 +33,9 @@ class Classifier implements Agent, HasStructuredOutput
 
             - complexity: how much a careful review of it asks for.
               simple: mechanical or small, such as copy, translations, styling, documentation, version bumps, only tests, or a few lines that cannot change behaviour.
-              normal: an ordinary change to application code in a few places, such as a small feature or a contained bug fix.
-              complex: a larger change, one in shared code many paths go through, or one where a mistake is costly or hard to undo: authentication, authorization, payments, personal data, migrations of existing data, a refactor across the application.
-              When a file in a sensitive place changes, lean to the higher one.
+              normal: an ordinary change to application code, such as a feature or a bug fix, also when it is large: many files or many lines of ordinary code are normal.
+              complex: a change where a mistake is costly or hard to undo: it changes how authentication, authorization, payments or personal data work, migrates data already stored, or changes the behaviour of shared code many paths go through. Size alone does not make a change complex, and neither does a file in a sensitive place whose behaviour the change leaves as it was.
+              Between two, take the lower one: a higher one costs more on every review of the pull request.
             - kind: what the change mainly is: feature, fix, refactor, dependencies, configuration, tests or content.
             - database: it changes the schema or the data already stored.
             - breaking: it removes or changes a public API, route, command, configuration key, event, interface or shared component others rely on.
