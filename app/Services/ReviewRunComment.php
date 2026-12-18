@@ -6,6 +6,8 @@ namespace App\Services;
 
 use App\Models\Repository;
 use App\Models\ReviewRun;
+use Carbon\CarbonInterface;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Str;
 use Throwable;
 
@@ -28,8 +30,11 @@ class ReviewRunComment
     /** Names the run a comment is for. */
     public const RUN_MARKER = '/^\[\/\/\]:\s*#\s*\(ai-review-run id=(?<id>[0-9a-zA-Z\-]+)\)/m';
 
-    /** The run a description's block was written by, in the review's own marker. */
-    public const DESCRIPTION_RUN = '/^\[\/\/\]:\s*#\s*\(ai-review reviewed=(?<commit>[0-9a-f]{7,40})[^)\n]*?\brun=(?<run>[0-9a-zA-Z\-]+)\)/m';
+    /**
+     * The review's own marker, whole: the commit it reviewed, and after it `at=`,
+     * and since these comments `run=` and `previous=` (a run's uuid, or `none`).
+     */
+    public const MARKER = '/^\[\/\/\]:\s*#\s*\(ai-review reviewed=(?<commit>[0-9a-f]{7,40})(?<rest>[^)\n]*)\)/m';
 
     /** The most findings listed under each heading; the description lists them all. */
     protected const MAX_LISTED = 10;
@@ -49,10 +54,10 @@ class ReviewRunComment
      * record next to it, not the review itself.
      *
      * @param  array<int, array<string, mixed>>  $comments  the pull request's comments as read before publishing
-     * @param  string  $description  the description as it was before this run rewrote it: the review readers saw last
+     * @param  ReviewRun|null  $previous  the review readers saw before this one: see self::previousRun()
      * @return string what happened, for the run's log
      */
-    public function post(Repository $repository, ReviewRun $run, array $comments, string $description = ''): string
+    public function post(Repository $repository, ReviewRun $run, array $comments, ?ReviewRun $previous = null): string
     {
         try {
             if (! self::wanted($repository)) {
@@ -63,7 +68,7 @@ class ReviewRunComment
                 return 'already posted';
             }
 
-            $repository->sourceControl()->addPullRequestComment((string) $run->pull_request_id, $this->body($repository, $run, $this->previousRun($run, $description)));
+            $repository->sourceControl()->addPullRequestComment((string) $run->pull_request_id, $this->body($repository, $run, $previous));
         } catch (Throwable $exception) {
             report($exception);
 
@@ -163,18 +168,26 @@ class ReviewRunComment
     }
 
     /**
-     * The review readers saw before this one: the one whose block the description
-     * held before this run rewrote it. Not merely the last to finish, since an older
-     * run that finishes after a newer one published is never shown.
+     * The review readers saw before this one, read once, before this run rewrites
+     * the description: the publisher writes it into this run's marker as
+     * `previous=`, so publishing the run again compares with the same review.
      *
-     * A description from before its marker named the run gives its commit: the
-     * newest review of that commit. Without a block there was no review before.
+     * - The marker names this run itself: it was published before, and says which
+     *   review it followed (`none` for the first).
+     * - It names another run: that one, which was published.
+     * - An older marker without a run: the newest finished review of its commit
+     *   that was finished by the time the marker was written.
+     * - No marker in the description: the last summary comment's, from before the
+     *   review moved into the description.
+     *
+     * Not merely the last review to finish: an older run that finishes after a
+     * newer one published is never shown.
+     *
+     * @param  array<int, array<string, mixed>>  $comments
      */
-    public function previousRun(ReviewRun $run, string $description): ?ReviewRun
+    public function previousRun(ReviewRun $run, string $description, array $comments = []): ?ReviewRun
     {
-        preg_match_all(ReviewContext::REVIEW_MARKER, $description, $markers, PREG_SET_ORDER);
-        // The last marker is the review's own: an earlier one can be quoted text.
-        $marker = array_pop($markers);
+        $marker = $this->lastMarker($description) ?? $this->lastMarker($this->summaryComment($comments));
 
         if ($run->pull_request_id === null || $marker === null) {
             return null;
@@ -183,35 +196,69 @@ class ReviewRunComment
         $runs = ReviewRun::query()
             ->where('repository_id', $run->repository_id)
             ->where('pull_request_id', $run->pull_request_id)
-            ->whereIn('status', PullRequestFeedback::REPORTED)
             // A trial or a security review of its own is not the pull request's review.
             ->where('custom', false)
             ->whereKeyNot($run->getKey());
 
-        preg_match_all(self::DESCRIPTION_RUN, $description, $named, PREG_SET_ORDER);
-        $uuid = array_pop($named)['run'] ?? null;
-
-        if ($uuid !== null) {
-            if ($uuid !== $run->uuid) {
-                return $runs->clone()->where('uuid', $uuid)->first();
-            }
-
-            // Its own, when it is published again and its comment did not land the first
-            // time: the review before it is no longer named, so the last to finish before it.
-            return $runs->clone()
-                ->whereNotNull('finished_at')
-                ->when($run->finished_at !== null, fn ($query) => $query->where('finished_at', '<=', $run->finished_at))
-                ->latest('finished_at')
-                ->latest('id')
-                ->first();
+        if ($marker['run'] === $run->uuid && $marker['previous'] !== null) {
+            return $marker['previous'] === 'none' ? null : $runs->where('uuid', $marker['previous'])->first();
         }
 
-        $commit = $marker['commit'];
+        if ($marker['run'] !== null && $marker['run'] !== $run->uuid) {
+            return $runs->where('uuid', $marker['run'])->first();
+        }
 
-        return $runs->get()
-            ->filter(fn (ReviewRun $earlier): bool => ReviewContext::isSameCommit($earlier->commit, $commit))
+        // Only what was published: a review that stayed off the pull request is not one readers saw.
+        return $runs->where('status', ReviewRun::STATUS_FINISHED)
+            ->when($marker['at'] !== null, fn ($query) => $query->where('finished_at', '<=', $marker['at']))
+            ->get()
+            ->filter(fn (ReviewRun $earlier): bool => ReviewContext::isSameCommit($earlier->commit, $marker['commit']))
             ->sortByDesc(fn (ReviewRun $earlier): array => [$earlier->finished_at?->getTimestamp() ?? 0, $earlier->getKey()])
             ->first();
+    }
+
+    /**
+     * The last of the review's markers in a text, read whole: an earlier one can be quoted.
+     *
+     * @return array{commit: string, at: CarbonInterface|null, run: string|null, previous: string|null}|null
+     */
+    protected function lastMarker(string $text): ?array
+    {
+        preg_match_all(self::MARKER, $text, $markers, PREG_SET_ORDER);
+        $marker = array_pop($markers);
+
+        if ($marker === null) {
+            return null;
+        }
+
+        $attribute = fn (string $name): ?string => preg_match('/\b'.$name.'=(\S+)/', $marker['rest'], $match) === 1 ? $match[1] : null;
+        $at = $attribute('at');
+
+        return [
+            'commit' => $marker['commit'],
+            'at' => $at === null ? null : rescue(fn (): CarbonInterface => Carbon::parse($at), null, false),
+            'run' => $attribute('run'),
+            'previous' => $attribute('previous'),
+        ];
+    }
+
+    /**
+     * The newest top-level comment that carries the review's marker: where the
+     * review was written before it moved into the description.
+     *
+     * @param  array<int, array<string, mixed>>  $comments
+     */
+    protected function summaryComment(array $comments): string
+    {
+        foreach (array_reverse($comments) as $comment) {
+            $raw = (string) ($comment['content']['raw'] ?? '');
+
+            if (! isset($comment['parent']) && ! isset($comment['inline']) && preg_match(ReviewContext::REVIEW_MARKER, $raw) === 1) {
+                return $raw;
+            }
+        }
+
+        return '';
     }
 
     /**

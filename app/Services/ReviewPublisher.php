@@ -350,6 +350,12 @@ class ReviewPublisher
             return $this->publishToClosed($repository, $run, $pullRequestId, $findings, $mode, $description, $notes, $comments, $counts, $state);
         }
 
+        // Read before the description is rewritten, and written into it, so publishing
+        // this run again compares its comment with the same review.
+        // Not known when the lookup failed: then nothing is written, rather than "none".
+        $lookup = rescue(fn (): array => ['run' => app(ReviewRunComment::class)->previousRun($run, $description, $comments)], null);
+        $previous = $lookup['run'] ?? null;
+
         $summary = $this->publishDescription(
             $repository,
             $run,
@@ -359,6 +365,7 @@ class ReviewPublisher
             (string) ($pullRequest['title'] ?? ''),
             $description,
             $notes,
+            $lookup === null ? null : ($previous->uuid ?? 'none'),
         );
 
         // The description is the review now: comments carry the findings, but this is
@@ -376,7 +383,7 @@ class ReviewPublisher
             'tasks' => $this->publishTasks($repository, $pullRequestId, $findings, $createTasks, $failOn),
             'verdict' => $this->recordVerdict($repository, $pullRequestId, $run),
             // The description says where the whole pull request stands; this says what this review did.
-            'run_comment' => app(ReviewRunComment::class)->post($repository, $run, $comments, $description),
+            'run_comment' => app(ReviewRunComment::class)->post($repository, $run, $comments, $previous),
         ];
     }
 
@@ -842,6 +849,7 @@ class ReviewPublisher
      *
      * @param  array<int, array<string, mixed>>  $findings
      * @param  array<string, mixed>  $notes
+     * @param  string|null  $previous  the uuid of the review this one followed, `none`, or null when not known
      */
     protected function publishDescription(
         Repository $repository,
@@ -852,8 +860,9 @@ class ReviewPublisher
         string $title,
         string $current,
         array $notes = [],
+        ?string $previous = null,
     ): string {
-        $updated = $this->spliceBlock($current, $this->descriptionBlock($repository, $run, $findings, $mode, $notes, $current));
+        $updated = $this->spliceBlock($current, $this->descriptionBlock($repository, $run, $findings, $mode, $notes, $current, $previous));
 
         if (trim($updated) === trim($current)) {
             return 'unchanged';
@@ -1008,7 +1017,7 @@ class ReviewPublisher
      * @param  array<int, array<string, mixed>>  $findings
      * @param  array<string, mixed>  $notes
      */
-    public function descriptionBlock(Repository $repository, ReviewRun $run, array $findings, string $mode = 'both', array $notes = [], string $current = ''): string
+    public function descriptionBlock(Repository $repository, ReviewRun $run, array $findings, string $mode = 'both', array $notes = [], string $current = '', ?string $previous = null): string
     {
         $open = array_values(array_filter(
             $findings,
@@ -1129,7 +1138,9 @@ class ReviewPublisher
         $lines[] = '[//]: # (ai-review reviewed='.$run->commit.' mode='.$mode
             .' at='.($run->finished_at ?? now())->toIso8601String()
             // Which run this was, for the next review's comment to compare with.
-            .' run='.$run->uuid.')';
+            .' run='.$run->uuid
+            // And the review it followed, as its comment compares with: `none` for the first.
+            .($previous === null ? '' : ' previous='.$previous).')';
 
         // In comment mode each finding's state lives on its own comment, so repeating
         // it here would give the next run two sources for one finding. In every other
