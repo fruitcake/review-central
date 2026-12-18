@@ -40,8 +40,10 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * @property string|null $turn_model The model it writes with: a tier or a name; the provider's cheapest when none
  * @property string|null $run_comments "true" or "false": whether each review also comments on the pull request with what it found; on when null; the team's alone
  * @property string|null $strategy off, record or apply: whether pull requests are classified, and whether that decides their effort and model
- * @property string|null $strategy_effort the effort a simple pull request runs at; normal and complex ones a step and two higher
- * @property string|null $strategy_model the model tier a simple pull request runs at: cheapest, default or smartest
+ * @property string|null $strategy_effort the effort a simple or normal pull request runs at; high when none is set
+ * @property string|null $strategy_model the model tier a simple or normal pull request runs at: cheapest, default, smartest or own; smartest when none is set
+ * @property string|null $strategy_complex_effort the effort a complex pull request runs at; extra high when none is set
+ * @property string|null $strategy_complex_model the model tier a complex pull request runs at, as strategy_model; smartest when none is set
  * @property int|null $max_rounds Follow-up rounds that may add findings; null inherits, five where nothing sets it
  * @property array<string, string>|null $fail_on The severity from which a finding holds the merge: under `default` for every category, and per category over it. A key left out inherits; see ReviewSettings::failOn()
  * @property string|null $findings_check weekly or monthly: how often the open findings of merged pull requests are checked; the team's alone

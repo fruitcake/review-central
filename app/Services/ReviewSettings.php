@@ -204,7 +204,7 @@ class ReviewSettings
     }
 
     /** The settings of classifying pull requests, which the server applies and no script reads. */
-    public const STRATEGY_FIELDS = ['strategy' => true, 'strategy_effort' => true, 'strategy_model' => true];
+    public const STRATEGY_FIELDS = ['strategy' => true, 'strategy_effort' => true, 'strategy_model' => true, 'strategy_complex_effort' => true, 'strategy_complex_model' => true];
 
     /** The languages a review can write in, by code, as the reviewer is told them. */
     public const LANGUAGES = [
@@ -553,58 +553,69 @@ class ReviewSettings
      */
     public const PICKED_MODELS = ['claude_model', 'codex_model'];
 
-    /** The lowest effort a classified pull request may start from, and where it starts when none is set. */
-    public const STRATEGY_EFFORTS = [ReviewEffort::Low, ReviewEffort::Medium, ReviewEffort::High];
-
-    public const STRATEGY_EFFORT = ReviewEffort::Medium;
-
-    /** The model tiers from the lowest up; a classified pull request starts from default unless set. */
+    /** The model tiers from the lowest up. */
     public const STRATEGY_TIERS = ['cheapest', 'default', 'smartest'];
 
-    public const STRATEGY_TIER = 'default';
+    /** What a simple or normal pull request runs at, and a complex one, where nothing else is set. */
+    public const STRATEGY_DEFAULTS = [
+        'ordinary' => ['effort' => ReviewEffort::High, 'tier' => 'smartest'],
+        'complex' => ['effort' => ReviewEffort::Xhigh, 'tier' => 'smartest'],
+    ];
 
-    /** In place of a tier: the classification steps the effort up, and leaves each reviewer's model as set. */
+    /** In place of a tier: the classification picks the effort, and leaves each reviewer's model as set. */
     public const OWN_MODEL = 'own';
 
     /**
-     * Whether a repository's pull requests are classified, and from which effort and
-     * model tier up: its own setting where it has one, the team's otherwise.
+     * Whether a repository's pull requests are classified, and the effort and model
+     * tier a simple or normal one runs at, and a complex one: its own setting where
+     * it has one, the team's otherwise.
      *
-     * @return array{mode: ReviewStrategy, effort: ReviewEffort, tier: string} tier is a tier or OWN_MODEL
+     * @return array{mode: ReviewStrategy, ordinary: array{effort: ReviewEffort, tier: string}, complex: array{effort: ReviewEffort, tier: string}} tier is a tier or OWN_MODEL
      */
     public static function strategy(Repository $repository): array
     {
         $own = $repository->reviewSetting;
         $default = self::defaults($repository->tenant);
-        $value = fn (string $field): ?string => filled($own?->{$field}) ? (string) $own->{$field} : (filled($default->{$field}) ? (string) $default->{$field} : null);
 
-        $effort = ReviewEffort::tryFrom((string) $value('strategy_effort'));
-        $tier = $value('strategy_model');
+        return self::readStrategy(fn (string $field): ?string => filled($own?->{$field}) ? (string) $own->{$field} : (filled($default->{$field}) ? (string) $default->{$field} : null));
+    }
+
+    /**
+     * The strategy from its settings as they are read, each one null when none is set.
+     *
+     * @param  callable(string): ?string  $value
+     * @return array{mode: ReviewStrategy, ordinary: array{effort: ReviewEffort, tier: string}, complex: array{effort: ReviewEffort, tier: string}}
+     */
+    public static function readStrategy(callable $value): array
+    {
+        $level = function (string $level, string $prefix) use ($value): array {
+            $tier = $value("{$prefix}_model");
+
+            return [
+                'effort' => ReviewEffort::tryFrom((string) $value("{$prefix}_effort")) ?? self::STRATEGY_DEFAULTS[$level]['effort'],
+                'tier' => in_array($tier, [...self::STRATEGY_TIERS, self::OWN_MODEL], true) ? (string) $tier : self::STRATEGY_DEFAULTS[$level]['tier'],
+            ];
+        };
 
         return [
             'mode' => ReviewStrategy::tryFrom((string) $value('strategy')) ?? ReviewStrategy::Off,
-            'effort' => in_array($effort, self::STRATEGY_EFFORTS, true) ? $effort : self::STRATEGY_EFFORT,
-            'tier' => in_array($tier, [...self::STRATEGY_TIERS, self::OWN_MODEL], true) ? $tier : self::STRATEGY_TIER,
+            'ordinary' => $level('ordinary', 'strategy'),
+            'complex' => $level('complex', 'strategy_complex'),
         ];
     }
 
     /**
-     * The effort and model tier for a complexity: the minimum for a simple pull
-     * request, a step up for a normal one, two for a complex one, and no higher
-     * than the top.
+     * The effort and model tier for a complexity: a complex pull request's own, and
+     * for a simple or normal one the other.
      *
+     * @param  array{ordinary: array{effort: ReviewEffort, tier: string}, complex: array{effort: ReviewEffort, tier: string}}  $strategy
      * @return array{effort: ReviewEffort, tier: string|null} no tier for OWN_MODEL: each reviewer keeps its own
      */
-    public static function pick(ReviewEffort $effort, string $tier, ReviewComplexity $complexity): array
+    public static function pick(array $strategy, ReviewComplexity $complexity): array
     {
-        $efforts = ReviewEffort::cases();
-        $from = (int) array_search($effort, $efforts, true);
-        $tierFrom = (int) array_search($tier, self::STRATEGY_TIERS, true);
+        $level = $strategy[$complexity === ReviewComplexity::Complex ? 'complex' : 'ordinary'];
 
-        return [
-            'effort' => $efforts[min(count($efforts) - 1, $from + $complexity->steps())],
-            'tier' => $tier === self::OWN_MODEL ? null : self::STRATEGY_TIERS[min(count(self::STRATEGY_TIERS) - 1, $tierFrom + $complexity->steps())],
-        ];
+        return ['effort' => $level['effort'], 'tier' => $level['tier'] === self::OWN_MODEL ? null : $level['tier']];
     }
 
     /**

@@ -129,7 +129,7 @@ class PullRequestClassifier
             return null;
         }
 
-        $pick = ReviewSettings::pick($strategy['effort'], $strategy['tier'], $classification->complexity);
+        $pick = ReviewSettings::pick($strategy, $classification->complexity);
         $words = "effort {$pick['effort']->value} and ".($pick['tier'] === null ? "each reviewer's own model" : "the {$pick['tier']} model");
 
         $say("Classified as {$classification->text()}".($classification->reason === null ? '' : ": {$classification->reason}").' '
