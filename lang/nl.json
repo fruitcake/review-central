@@ -1439,5 +1439,7 @@
     "Off for every repository of this team, under Review defaults: a person starts each review, from Pull requests, and @review questions are still answered.": "Uit voor elke repository van dit team, onder Review defaults: iemand start elke review, vanuit Pull requests, en @review-vragen worden nog beantwoord.",
     "Off for every repository of this team, under Review defaults: a person starts each review, from Pull requests or with a /review comment where that is allowed, and @review questions are still answered.": "Uit voor elke repository van dit team, onder Review defaults: iemand start elke review, vanuit Pull requests of met een /review-comment waar dat mag, en @review-vragen worden nog beantwoord.",
     "Review its pull requests by themselves once reviews on a push are on again for the team, under Review defaults. Until then a person starts each review from Pull requests.": "Review de pull requests vanzelf zodra reviews bij een push weer aan staan voor het team, onder Review defaults. Tot dan start iemand elke review vanuit Pull requests.",
-    "Unchanged: :key": "Ongewijzigd: :key"
+    "Unchanged: :key": "Ongewijzigd: :key",
+    "Or, for the runner in a container (docker/runner), put in runner.env:": "Of, voor de runner in een container (docker/runner), zet in runner.env:",
+    "This address is the container itself there: put one in REVIEW_CENTRAL_URL that the container reaches, such as the host's name or http://host.docker.internal with its port.": "Daar is dit adres de container zelf: zet in REVIEW_CENTRAL_URL een adres dat de container bereikt, zoals de naam van de host of http://host.docker.internal met zijn poort."
 }

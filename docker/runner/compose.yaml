@@ -15,6 +15,11 @@ services:
     stop_grace_period: 60s
     restart: unless-stopped
     env_file: runner.env
+    # The Docker host as host.docker.internal, which Docker Desktop gives every
+    # container and Docker Engine on Linux only when asked: for a server that
+    # runs on this same machine.
+    extra_hosts:
+      - host.docker.internal:host-gateway
     volumes:
       # The review's scripts and the caches, kept between restarts.
       - state:/home/reviewer/.review-central

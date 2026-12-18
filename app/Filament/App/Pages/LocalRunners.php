@@ -112,10 +112,16 @@ class LocalRunners extends Page implements HasTable
 
                         [, $token] = RunnerMachine::register($tenant, $user, (string) $data['name']);
 
+                        $url = rtrim((string) config('app.url'), '/');
+
                         Notification::make()
                             ->title(__('The machine is added'))
                             // Shown as HTML, which a notification's body is: the texts are escaped here.
-                            ->body(e(__('Its token, shown this once. On the machine, run:')).'<br><code>review-runner connect '.e(rtrim((string) config('app.url'), '/')).' '.e($token).'</code>')
+                            ->body(e(__('Its token, shown this once. On the machine, run:')).'<br><code>review-runner connect '.e($url).' '.e($token).'</code>'
+                                .'<br><br>'.e(__('Or, for the runner in a container (docker/runner), put in runner.env:'))
+                                .'<br><code>REVIEW_CENTRAL_URL='.e($url).'<br>REVIEW_CENTRAL_TOKEN='.e($token).'</code>'
+                                // Inside the container a loopback address is the container, not this server.
+                                .(self::loopback($url) ? '<br>'.e(__('This address is the container itself there: put one in REVIEW_CENTRAL_URL that the container reaches, such as the host\'s name or http://host.docker.internal with its port.')) : ''))
                             ->success()
                             ->persistent()
                             ->send();
@@ -133,5 +139,17 @@ class LocalRunners extends Page implements HasTable
                         Notification::make()->title(__(':name is removed', ['name' => $record->name]))->success()->send();
                     }),
             ]);
+    }
+
+    /**
+     * Whether the server's address points at the machine it is read on: localhost,
+     * or a loopback IP. In the runner's container that is the container.
+     */
+    public static function loopback(string $url): bool
+    {
+        $host = trim(strtolower((string) parse_url($url, PHP_URL_HOST)), '[]');
+
+        return $host === 'localhost' || str_ends_with($host, '.localhost')
+            || $host === '::1' || preg_match('/^127\.\d+\.\d+\.\d+$/', $host) === 1;
     }
 }
