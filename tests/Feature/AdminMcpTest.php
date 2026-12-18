@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Enums\FindingVerdictKind;
 use App\Enums\FindingVerdictReason;
+use App\Enums\ReviewComplexity;
 use App\Mcp\Servers\AdminServer;
 use App\Mcp\Tools\Admin\JudgedFindingsTool;
 use App\Mcp\Tools\Admin\ReviewRatingsTool;
@@ -11,6 +12,7 @@ use App\Mcp\Tools\Admin\ReviewRoundsTool;
 use App\Mcp\Tools\Admin\ReviewStatsTool;
 use App\Models\FindingVerdict;
 use App\Models\Repository;
+use App\Models\ReviewClassification;
 use App\Models\ReviewRating;
 use App\Models\ReviewRun;
 use App\Models\User;
@@ -127,7 +129,7 @@ it('lists the findings people dismissed, with why', function () {
         ->assertStructuredContentPath('matching', 1)
         ->assertStructuredContentPaths([
             'findings.0.id' => 'F2',
-            'findings.0.repository' => 'acme/shop',
+            'findings.0.repository' => 'acme/shop#'.$this->shop->id,
             'findings.0.outcome' => 'false_positive',
             'findings.0.verdicts.0' => ['verdict' => 'wrong', 'reason' => 'nitpick', 'note' => 'Style, not a bug'],
             'findings.0.rated_unfair' => 1,
@@ -145,7 +147,7 @@ it('finds the pull requests that took many reviews, with the chain of follow-ups
         ->assertOk()
         ->assertStructuredContentPath('matching', 1)
         ->assertStructuredContentPaths([
-            'pull_requests.0.repository' => 'acme/shop',
+            'pull_requests.0.repository' => 'acme/shop#'.$this->shop->id,
             'pull_requests.0.reviews' => 2,
             'pull_requests.0.attempts' => 3,
             'pull_requests.0.cost' => 2,
@@ -201,4 +203,61 @@ it('reads a date alone as up to and including that day', function () {
     AdminServer::actingAs($this->admin)->tool(ReviewStatsTool::class, ['since' => now()->subDays(6)->toDateString(), 'until' => now()->subDays(5)->toDateString()])
         ->assertStructuredContentPath('total.reviews.attempts', 1)
         ->assertStructuredContentPath('period.until', now()->subDays(4)->startOfDay()->utc()->toIso8601String());
+});
+
+it('finds a finding settled on the review that raised it, a review that numbers from scratch, and a security review of its own', function () {
+    $run = fn (array $attributes) => ReviewRun::query()->create([
+        'tenant_id' => $this->api->tenant_id, 'repository_id' => $this->api->id, 'workspace' => 'other', 'slug' => 'api',
+        'branch' => 'feature', 'commit' => str_repeat('d', 40), 'status' => ReviewRun::STATUS_FINISHED,
+        'agent' => 'codex-cli', 'provider' => 'openai', 'model' => 'gpt-test', 'effort' => 'medium', 'cost' => 0.10,
+        ...$attributes,
+    ]);
+    // Raised and settled on the same review, before any other.
+    $run(['pull_request_id' => 8, 'started_at' => now()->subDays(3), 'findings' => [['id' => 'F1', 'severity' => 'LOW', 'status' => 'false_positive', 'title' => 'Settled in place']]]);
+    // Kept in Review Central: a second review numbers from F1 again, and carries nothing.
+    $run(['pull_request_id' => 8, 'started_at' => now()->subDays(2), 'findings' => [['id' => 'F1', 'severity' => 'HIGH', 'status' => 'new', 'title' => 'Another F1']]]);
+    // A security review of its own, without a pull request.
+    $run(['pull_request_id' => null, 'custom' => true, 'kind' => 'security', 'status' => ReviewRun::STATUS_UNPUBLISHED, 'started_at' => now()->subDay(), 'findings' => [['id' => 'F1', 'severity' => 'CRITICAL', 'status' => 'new', 'category' => 'security', 'title' => 'SQL injection']]]);
+    // Waiting to start: no attempt.
+    $run(['pull_request_id' => 8, 'status' => ReviewRun::STATUS_QUEUED, 'started_at' => now()]);
+
+    AdminServer::actingAs($this->admin)->tool(JudgedFindingsTool::class, ['repository' => 'other/api'])
+        ->assertStructuredContentPath('matching', 3);
+    AdminServer::actingAs($this->admin)->tool(JudgedFindingsTool::class, ['repository' => 'other/api', 'include_custom' => true])
+        ->assertStructuredContentPath('matching', 4)
+        ->assertStructuredContentPath('findings', fn (array $findings): bool => collect($findings)->pluck('outcome', 'title')->only(['Settled in place', 'Another F1', 'SQL injection'])->all() === ['SQL injection' => 'open', 'Another F1' => 'open', 'Settled in place' => 'false_positive']);
+    AdminServer::actingAs($this->admin)->tool(ReviewStatsTool::class, ['group_by' => 'repository', 'repository' => 'other/api#'.$this->api->id])
+        ->assertStructuredContentPath('total.reviews.attempts', 3);
+});
+
+it('counts each person\'s verdict by when they gave it, and a verdict and reason as one opinion', function () {
+    // On the raising review later than on the follow-up: the later word is valid.
+    FindingVerdict::query()->create(['review_run_id' => $this->first->id, 'user_id' => $this->member->id, 'finding_id' => 'F2', 'verdict' => FindingVerdictKind::Valid])
+        ->forceFill(['updated_at' => now()->addMinute()])->save();
+    FindingVerdict::query()->create(['review_run_id' => $this->second->id, 'user_id' => $this->admin->id, 'finding_id' => 'F2', 'verdict' => FindingVerdictKind::NotAProblem, 'reason' => FindingVerdictReason::Misread]);
+
+    AdminServer::actingAs($this->admin)->tool(JudgedFindingsTool::class, ['verdict' => 'valid', 'reason' => 'nitpick'])->assertStructuredContentPath('matching', 0);
+    AdminServer::actingAs($this->admin)->tool(JudgedFindingsTool::class, ['verdict' => 'not_a_problem', 'reason' => 'misread'])->assertStructuredContentPath('matching', 1);
+    AdminServer::actingAs($this->admin)->tool(JudgedFindingsTool::class, ['severity' => 'low'])
+        ->assertStructuredContentPath('findings.0.verdicts', fn (array $verdicts): bool => collect($verdicts)->pluck('verdict')->sort()->values()->all() === ['not_a_problem', 'valid']);
+});
+
+it('marks unpriced cost, weighs the cache by tokens, finds a classification by commit, and keeps trials out of the rounds', function () {
+    $this->first->update(['usage' => ['claude-sonnet' => ['input' => 100, 'cache_read' => 0]]]);
+    $this->second->update(['cost' => null, 'usage' => ['claude-sonnet' => ['input' => 0, 'cache_read' => 9900]]]);
+    // Classified on another pull request with the same commit.
+    ReviewClassification::query()->create(['tenant_id' => $this->shop->tenant_id, 'repository_id' => $this->shop->id, 'pull_request_id' => 99, 'commit' => str_repeat('a', 40), 'complexity' => ReviewComplexity::Complex, 'flags' => [], 'files_count' => 1, 'lines_added' => 1, 'lines_removed' => 0]);
+
+    AdminServer::actingAs($this->admin)->tool(ReviewStatsTool::class, ['group_by' => 'variant'])
+        ->assertStructuredContentPaths([
+            'groups.0.cost.unpriced_attempts' => 1,
+            'groups.0.cost.partial' => true,
+            'groups.0.cost.median_review' => 1.2,
+            'groups.0.tokens.cache_hit_rate' => 0.99,
+        ]);
+    AdminServer::actingAs($this->admin)->tool(ReviewStatsTool::class, ['group_by' => 'complexity'])
+        ->assertStructuredContentPath('groups.0.group', 'complex');
+
+    AdminServer::actingAs($this->admin)->tool(ReviewRoundsTool::class, ['min_reviews' => 2, 'include_custom' => true])
+        ->assertStructuredContentPaths(['pull_requests.0.reviews' => 2, 'pull_requests.0.attempts' => 3]);
 });

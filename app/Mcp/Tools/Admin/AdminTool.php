@@ -83,7 +83,7 @@ abstract class AdminTool extends ReviewTool
             'since' => $schema->string()->description('From when: a date, a time, or something like "30 days ago". 30 days before `until` by default; at most 366 days.'),
             'until' => $schema->string()->description('Until when, the same way; a date alone includes that day. Now by default.'),
             'tenant' => $schema->string()->description('Only this tenant, by its slug.'),
-            'repository' => $schema->string()->description('Only this repository, as workspace/slug.'),
+            'repository' => $schema->string()->description('Only this repository, as workspace/slug, or as workspace/slug#id (as the results name it) when two share the name. Removed repositories too.'),
             'agent' => $schema->string()->description('Only this reviewer, such as claude-code or codex-cli.'),
             'model' => $schema->string()->description('Only this model, as runs record it.'),
             'effort' => $schema->string()->description('Only this effort.'),
