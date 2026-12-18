@@ -25,6 +25,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * @property array<int, string>|null $review_command_accounts The trusted source control accounts, by nickname or account ID: who may comment /review when only they may, and whose pull requests are reviewed where only theirs are
  * @property bool $security_update_agent Where Composer finds no update that fits, Claude is asked to make one, for every repository that does not set its own
  * @property bool $review_forks Whether a pull request from a fork is reviewed on a push and on a comment
+ * @property bool $reviews_on_push Whether a repository whose reviews are on starts one by itself; off, only a person does, from the panel or with /review
  * @property ManualReviewAccess $manual_review Who may review a pull request by hand and have it posted
  * @property array{cooldown_days?: int|null, malware?: bool, advisories?: bool, platform_php?: bool}|null $security_rules What every repository of the team has to set in its own configuration: see SecurityRules
  */
@@ -41,9 +42,19 @@ class Tenant extends Model
         'timezone' => 'UTC',
         'review_command' => 'anyone',
         'review_forks' => false,
+        'reviews_on_push' => true,
         'security_update_agent' => false,
         'manual_review' => 'admins',
     ];
+
+    /**
+     * Whether a push starts a review on the team's repositories whose reviews are
+     * on. Only an explicit off counts: before the column exists, it is on.
+     */
+    public function reviewsOnPush(): bool
+    {
+        return $this->reviews_on_push !== false;
+    }
 
     /**
      * @return array<string, string>
@@ -57,6 +68,7 @@ class Tenant extends Model
             'review_command' => ReviewCommandAccess::class,
             'review_command_accounts' => 'array',
             'review_forks' => 'boolean',
+            'reviews_on_push' => 'boolean',
             'security_update_agent' => 'boolean',
             'manual_review' => ManualReviewAccess::class,
             'security_rules' => 'array',

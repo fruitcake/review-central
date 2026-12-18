@@ -192,6 +192,40 @@ it('keeps the AI providers to their keys, and leaves the review defaults alone w
     $this->get('/app/acme/ai-providers')->assertOk()->assertSee('AI providers');
 });
 
+it('turns reviews on a push off for the whole team, keeping each repository\'s own switch', function () {
+    livewire(ReviewDefaults::class)
+        ->assertSchemaStateSet(['reviews_on_push' => true])
+        ->fillForm(['reviews_on_push' => false])
+        ->call('save')
+        ->assertHasNoFormErrors();
+
+    expect($this->tenant->refresh()->reviews_on_push)->toBeFalse()
+        ->and($this->repository->refresh()->reviews_enabled)->toBeTrue()
+        ->and($this->repository->reviewsByThemselves())->toBeFalse();
+});
+
+it('shows a page opened before the switch existed the team\'s reviews on a push, and saves what is chosen there', function () {
+    $page = livewire(ReviewDefaults::class);
+    // As a tab opened before the deploy: its state has no such field.
+    $page->set('data', collect($page->get('data'))->except('reviews_on_push')->all())
+        // A live field first: the switch shows as the team has it, and can be changed.
+        ->set('data.review_command', ReviewCommandAccess::Nobody->value)
+        ->assertSchemaStateSet(['reviews_on_push' => true])
+        ->set('data.reviews_on_push', false)
+        ->call('save')
+        ->assertHasNoFormErrors()
+        ->assertSchemaStateSet(['reviews_on_push' => false]);
+
+    expect($this->tenant->refresh()->reviews_on_push)->toBeFalse();
+});
+
+it('counts a team without the setting yet as reviewing on a push', function () {
+    // As the code runs for a moment before its migration: the column is not there.
+    $this->tenant->setRawAttributes(collect($this->tenant->getAttributes())->except('reviews_on_push')->all());
+    $this->repository->refresh()->setRelation('tenant', $this->tenant);
+
+    expect($this->repository->reviewsByThemselves())->toBeTrue();
+});
 it('shows each provider\'s key as its service does, to tell which key it is, and never the key itself', function () {
     $anthropic = Connection::factory()->anthropic()->create(['tenant_id' => $this->tenant->id, 'credentials' => ['api_key' => 'sk-ant-api03-1C3'.str_repeat('x', 40).'cwAA']]);
     Connection::factory()->create(['tenant_id' => $this->tenant->id, 'kind' => ConnectionKind::Llm, 'driver' => 'openai', 'name' => 'OpenAI', 'credentials' => ['api_key' => 'sk-proj-'.str_repeat('y', 40).'WfMA']]);

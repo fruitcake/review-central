@@ -1,6 +1,7 @@
 <?php
 
 use App\Enums\ConnectionKind;
+use App\Enums\ReviewCommandAccess;
 use App\Enums\ReviewProvider;
 use App\Enums\TicketStyle;
 use App\Filament\Admin\Resources\ReviewInstructions\Pages\EditReviewInstruction as EditDefaultInstruction;
@@ -254,6 +255,20 @@ it('checks against the host whether a repository can be reviewed', function () {
         ->and($notes['Reviewers available'])->toBe(ReviewProvider::ClaudeCode->text().', '.ReviewProvider::CodexCli->text())
         ->and($notes['Runner'])->toBe('Docker on this server, as the platform. Nothing is needed in the repository.')
         ->and(app(RepositoryReadiness::class)->ready($repository))->toBeTrue();
+
+    // On here, but off for the whole team: it says so, and offers /review only where it may be used.
+    $repository->forceFill(['reviews_enabled' => true])->save();
+    $repository->tenant->update(['reviews_on_push' => false]);
+    $reviews = fn (): string => collect(app(RepositoryReadiness::class)->checks($repository->refresh()))->firstWhere('label', 'Reviews')['note'];
+
+    expect($reviews())->toStartWith('Off for every repository of this team')->toContain('/review comment');
+
+    $repository->tenant->update(['review_command' => ReviewCommandAccess::Nobody]);
+
+    expect($reviews())->toStartWith('Off for every repository of this team')->not->toContain('/review');
+
+    $repository->tenant->update(['reviews_on_push' => true, 'review_command' => ReviewCommandAccess::Anyone]);
+    $repository->forceFill(['reviews_enabled' => false])->save();
 
     // The last review found no reviewer it could run.
     $repository->forceFill(['review_available_providers' => []])->save();
