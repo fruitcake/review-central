@@ -23,6 +23,8 @@ use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 
     Use it for "what should I look at", "which of my pull requests are waiting" or "what is open on this repository". `only: "my-turn"` gives those waiting for you, `only: "mine"` those you opened. Who you are on the hosts is read from your profile in Review Central.
 
+    A row's `review` is its newest review that reported, with `current` true when it is of the newest commit; a newer attempt that did not report, such as one that failed, is `latest_attempt`.
+
     Narrow it further with `search` (a part of a repository's name, where `repository` needs the exact one), `review: "none"` for those never reviewed or `review: "behind"` for those whose newest commit has no review yet, and `updated_since`, `updated_before`, `opened_since` and `opened_before`, each a date, a time or something like "7 days ago".
     TXT)]
 class PullRequestsTool extends ReviewTool

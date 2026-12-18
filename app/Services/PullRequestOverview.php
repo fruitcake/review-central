@@ -11,7 +11,6 @@ use App\Models\User;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
-use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection as SupportCollection;
 
 /**
@@ -50,8 +49,10 @@ class PullRequestOverview
         OpenPullRequest::query()
             ->with('repository.tenant')
             ->whereIn('repository_id', $search === '' ? $repositories->select('id') : $this->named($repositories, $search))
-            ->when($filters['updated_since'] ?? null, fn (Builder $query, CarbonInterface $at) => $this->changed($query, '>=', $at))
-            ->when($filters['updated_before'] ?? null, fn (Builder $query, CarbonInterface $at) => $this->changed($query, '<', $at))
+            // When it last changed, as the panel's Last change: what is only written here, such as
+            // a note on whose turn or a merge check, leaves it as it was.
+            ->when($filters['updated_since'] ?? null, fn (Builder $query, CarbonInterface $at) => $query->where('updated_at', '>=', $at->toImmutable()->utc()))
+            ->when($filters['updated_before'] ?? null, fn (Builder $query, CarbonInterface $at) => $query->where('updated_at', '<', $at->toImmutable()->utc()))
             ->when($filters['opened_since'] ?? null, fn (Builder $query, CarbonInterface $at) => $query->where('opened_at', '>=', $at->toImmutable()->utc()))
             ->when($filters['opened_before'] ?? null, fn (Builder $query, CarbonInterface $at) => $query->where('opened_at', '<', $at->toImmutable()->utc()))
             ->latest('updated_at')
@@ -68,7 +69,7 @@ class PullRequestOverview
                     $reviewed = $reviews->get($key);
                     $turn = PullRequestTurn::of($record, $run, lookUp: false);
                     $current = $reviewed !== null && $record->commit !== null && ReviewContext::isSameCommit($reviewed->commit, $record->commit);
-                    $row = ['record' => $record, 'turn' => $turn, 'mine' => $user->isOnHost($record->authorPerson()), 'my_turn' => $turn->isFor($user), 'run' => $run, 'current' => $current];
+                    $row = ['record' => $record, 'turn' => $turn, 'mine' => $user->isOnHost($record->authorPerson()), 'my_turn' => $turn->isFor($user), 'run' => $run, 'reviewed' => $reviewed, 'current' => $current];
 
                     if (match ($only) {
                         self::MINE => $row['mine'],
@@ -103,7 +104,7 @@ class PullRequestOverview
                 // As last asked, by the nightly sync or a read of its feedback.
                 'conflicts' => MergeState::current($row['record']),
                 'opened_at' => $row['record']->opened_at?->toIso8601String(),
-                'updated_at' => $this->changedAt($row['record'])?->toIso8601String(),
+                'updated_at' => $row['record']->updated_at?->toIso8601String(),
                 'mine' => $row['mine'],
                 'turn' => [
                     'who' => $row['turn']->role,
@@ -112,14 +113,20 @@ class PullRequestOverview
                     'reason' => $row['turn']->reason,
                     'yours' => $row['my_turn'],
                 ],
-                'review' => $row['run'] === null ? null : array_filter([
-                    'id' => $row['run']->uuid,
-                    'status' => $row['run']->status,
-                    'result' => $row['run']->result,
-                    'open_findings' => $row['run']->openFindings(),
-                    // Whether a review that reported is of the newest commit.
+                // The newest review that reported, with its findings: an attempt after it
+                // that failed reviewed nothing, and is told of apart.
+                'review' => $row['reviewed'] === null ? null : array_filter([
+                    'id' => $row['reviewed']->uuid,
+                    'status' => $row['reviewed']->status,
+                    'result' => $row['reviewed']->result,
+                    'open_findings' => $row['reviewed']->openFindings(),
                     'current' => $row['current'],
                 ], fn (mixed $value): bool => $value !== null),
+                'latest_attempt' => $row['run'] === null || $row['run']->is($row['reviewed']) ? null : [
+                    'id' => $row['run']->uuid,
+                    'status' => $row['run']->status,
+                    'commit' => $row['run']->commit,
+                ],
             ], fn (mixed $value): bool => $value !== null))
             ->values()
             ->all();
@@ -154,32 +161,6 @@ class PullRequestOverview
             ->map(fn (Repository $repository): int => (int) $repository->getKey())
             ->values()
             ->all();
-    }
-
-    /**
-     * Narrows to those that last changed before or since a time: on their host where
-     * it said when, which a note or a check written here does not move; else when
-     * they were last saved here.
-     *
-     * @param  Builder<OpenPullRequest>  $query
-     * @return Builder<OpenPullRequest>
-     */
-    protected function changed(Builder $query, string $operator, CarbonInterface $at): Builder
-    {
-        $at = $at->toImmutable()->utc();
-
-        return $query->where(fn (Builder $query) => $query
-            // Kept as a UTC string that sorts as it reads: see ReviewRequest::timestamp().
-            ->where(fn (Builder $host) => $host->whereNotNull('source_updated_on')->where('source_updated_on', $operator, $at->format('Y-m-d\\TH:i:s.u')))
-            ->orWhere(fn (Builder $here) => $here->whereNull('source_updated_on')->where('updated_at', $operator, $at)));
-    }
-
-    /**
-     * When it last changed, as the filters read it.
-     */
-    protected function changedAt(OpenPullRequest $record): ?CarbonInterface
-    {
-        return $record->source_updated_on !== null ? Carbon::parse($record->source_updated_on, 'UTC') : $record->updated_at;
     }
 
     /**

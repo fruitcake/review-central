@@ -224,12 +224,16 @@ it('has the AI say whose turn it is, for the state it was written for', function
 
     Describer::fake([['next_step' => 'Review: Alex asks for a first look at the export.', 'summary' => 'What changes. An order export.']]);
     $record = OpenPullRequest::query()->sole();
+    $changed = $record->updated_at;
+    $this->travel(5)->minutes();
     (new DescribePullRequest($record->id))->handle();
 
-    expect(PullRequestTurn::of($record->refresh())->note($record))->toBe([
-        'next_step' => 'Review: Alex asks for a first look at the export.',
-        'summary' => 'What changes. An order export.',
-    ]);
+    // Words about the pull request are no change of it.
+    expect($record->refresh()->updated_at->equalTo($changed))->toBeTrue()
+        ->and(PullRequestTurn::of($record)->note($record))->toBe([
+            'next_step' => 'Review: Alex asks for a first look at the export.',
+            'summary' => 'What changes. An order export.',
+        ]);
 
     // Once Robin approved, the note is of an older state, and the rules speak.
     deliverTurn(event: 'pullrequest:approved', extra: ['approval' => ['date' => now()->toIso8601String(), 'user' => robin()]])->assertOk();

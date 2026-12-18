@@ -1082,10 +1082,10 @@ it('narrows the pull requests by part of a repository\'s name, by review, and by
         ->assertStructuredContentPath('pull_requests.0.review.current', false);
 });
 
-it('counts only a review that reported as one, and reads when a pull request changed on its host', function () {
+it('counts only a review that reported as one, and narrows on when a pull request last changed', function () {
     // A first attempt on the head that failed: no review yet.
     $first = OpenPullRequest::query()->create(['repository_id' => $this->repository->id, 'pull_request_id' => 571]);
-    $first->forceFill(['title' => 'Import', 'commit' => str_repeat('e', 40), 'source_updated_on' => now()->subDays(10)->utc()->format('Y-m-d\\TH:i:s.u')])->save();
+    $first->forceFill(['title' => 'Import', 'commit' => str_repeat('e', 40), 'updated_at' => now()->subDays(10)])->save();
     ReviewRun::query()->create([
         'tenant_id' => $this->tenant->id, 'repository_id' => $this->repository->id, 'workspace' => 'acme', 'slug' => 'shop',
         'branch' => 'feature/import', 'commit' => str_repeat('e', 40), 'pull_request_id' => 571, 'status' => ReviewRun::STATUS_FAILED, 'started_at' => now(),
@@ -1098,12 +1098,21 @@ it('counts only a review that reported as one, and reads when a pull request cha
 
     AgentServer::actingAs($this->member)->tool(PullRequestsTool::class, ['review' => 'none'])
         ->assertStructuredContentCount(1, 'pull_requests')
-        ->assertStructuredContentPaths(['pull_requests.0.id' => 571, 'pull_requests.0.review.status' => ReviewRun::STATUS_FAILED, 'pull_requests.0.review.current' => false]);
+        ->assertStructuredContentPaths(['pull_requests.0.id' => 571, 'pull_requests.0.latest_attempt.status' => ReviewRun::STATUS_FAILED])
+        ->assertStructuredContentMissingPath('pull_requests.0.review');
     AgentServer::actingAs($this->member)->tool(PullRequestsTool::class, ['review' => 'behind'])
         ->assertStructuredContentCount(1, 'pull_requests');
 
-    // Saved here since, as a note on whose turn is: still quiet on its host.
-    $first->forceFill(['note' => ['key' => 'k', 'next_step' => 'Review.', 'summary' => 'Import.', 'written_at' => now()->toIso8601String()]])->save();
+    // 570 still shows the review that reported, with its findings, and the retry apart.
+    AgentServer::actingAs($this->member)->tool(PullRequestsTool::class, ['search' => 'shop', 'updated_since' => '1 day ago'])
+        ->assertStructuredContentCount(1, 'pull_requests')
+        ->assertStructuredContentPaths([
+            'pull_requests.0.id' => 570,
+            'pull_requests.0.review.id' => $this->run->uuid,
+            'pull_requests.0.review.open_findings' => 2,
+            'pull_requests.0.review.current' => true,
+            'pull_requests.0.latest_attempt.status' => ReviewRun::STATUS_FAILED,
+        ]);
 
     AgentServer::actingAs($this->member)->tool(PullRequestsTool::class, ['updated_before' => '7 days ago'])
         ->assertStructuredContentCount(1, 'pull_requests')
