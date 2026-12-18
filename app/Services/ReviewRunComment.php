@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use App\Exceptions\PreviousReviewUnknown;
 use App\Models\Repository;
 use App\Models\ReviewRun;
 use Carbon\CarbonInterface;
@@ -34,6 +35,9 @@ class ReviewRunComment
      * The review's own marker, whole: the commit it reviewed, and after it `at=`,
      * and since these comments `run=` and `previous=` (a run's uuid, or `none`).
      */
+    /** The `previous=` of a review published while the one before could not be read. */
+    public const UNKNOWN = 'unknown';
+
     public const MARKER = '/^\[\/\/\]:\s*#\s*\(ai-review reviewed=(?<commit>[0-9a-f]{7,40})(?<rest>[^)\n]*)\)/m';
 
     /** The most findings listed under each heading; the description lists them all. */
@@ -200,6 +204,10 @@ class ReviewRunComment
             ->where('custom', false)
             ->whereKeyNot($run->getKey());
 
+        if ($marker['run'] === $run->uuid && $marker['previous'] === self::UNKNOWN) {
+            throw new PreviousReviewUnknown('The review before this one was not known when it was published.');
+        }
+
         if ($marker['run'] === $run->uuid && $marker['previous'] !== null) {
             return $marker['previous'] === 'none' ? null : $runs->where('uuid', $marker['previous'])->first();
         }
@@ -218,14 +226,21 @@ class ReviewRunComment
     }
 
     /**
-     * The review this run's own marker says it followed, when the description is
-     * this run's already: read without the database, for when that cannot be read.
+     * What the marker can say of the review before this one without the database,
+     * for when that cannot be read: what this run's own marker said, or the run the
+     * description showed, or `unknown`, which a later publish of this run does not
+     * take for a first review.
      */
-    public function recordedPrevious(ReviewRun $run, string $description): ?string
+    public function recordedPrevious(ReviewRun $run, string $description): string
     {
         $marker = $this->lastMarker($description);
 
-        return $marker !== null && $marker['run'] === $run->uuid ? $marker['previous'] : null;
+        return match (true) {
+            $marker === null => self::UNKNOWN,
+            $marker['run'] === $run->uuid => $marker['previous'] ?? self::UNKNOWN,
+            $marker['run'] !== null => $marker['run'],
+            default => self::UNKNOWN,
+        };
     }
 
     /**

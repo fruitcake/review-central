@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use App\Exceptions\PreviousReviewUnknown;
 use App\Models\Repository;
 use App\Models\ReviewRun;
 use Illuminate\Support\Str;
@@ -352,9 +353,10 @@ class ReviewPublisher
 
         // Read before the description is rewritten, and written into it, so publishing
         // this run again compares its comment with the same review.
-        // Not known when the lookup failed: then the marker keeps what it said of this
-        // run before, if anything, and no comment is posted rather than a wrong one.
-        $lookup = rescue(fn (): array => ['run' => app(ReviewRunComment::class)->previousRun($run, $description, $comments)], null);
+        // When the lookup fails the marker says what the description alone can (the run
+        // it showed, or `unknown`), and no comment is posted rather than a wrong one,
+        // now or when this run is published again.
+        $lookup = rescue(fn (): array => ['run' => app(ReviewRunComment::class)->previousRun($run, $description, $comments)], null, fn (Throwable $exception): bool => ! $exception instanceof PreviousReviewUnknown);
         $previous = $lookup['run'] ?? null;
 
         $summary = $this->publishDescription(

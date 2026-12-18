@@ -805,6 +805,30 @@ class ReviewPublisherTest extends TestCase
         $this->assertStringContainsString("run={$run->uuid} previous=0192-earlier)", (string) $this->publishedDescription());
     }
 
+    public function test_a_review_published_without_knowing_the_one_before_names_what_the_description_showed(): void
+    {
+        $this->fakeBitbucket();
+        $run = ReviewRun::query()->create([
+            'tenant_id' => $this->repository->tenant_id, 'repository_id' => $this->repository->id, 'workspace' => 'example-co', 'slug' => 'storefront',
+            'branch' => 'tweak-models', 'commit' => 'ccccccc3333', 'pull_request_id' => 570, 'status' => ReviewRun::STATUS_FINISHED,
+            'started_at' => now(), 'finished_at' => now(),
+        ]);
+        $comment = app(ReviewRunComment::class);
+
+        // The description showed another run: that one came before.
+        $this->assertSame('0192-shown', $comment->recordedPrevious($run, '[//]: # (ai-review reviewed=bbbbbbb2222 mode=both at=2026-12-02T10:00:00+00:00 run=0192-shown)'));
+        // Nothing to go by: not known, which is not a first review.
+        $this->assertSame(ReviewRunComment::UNKNOWN, $comment->recordedPrevious($run, 'Mine.'));
+
+        // Published again once the database is back: still no comment, rather than "the first review".
+        $this->description = "[//]: # (ai-review-start)\n\n[//]: # (ai-review reviewed=ccccccc3333 mode=both at=2026-12-02T10:00:00+00:00 run={$run->uuid} previous=unknown)\n[//]: # (ai-review-end)";
+        $result = app(ReviewPublisher::class)->publish($this->repository, $run);
+
+        $this->assertSame('skipped: the review before it could not be read', $result['run_comment']);
+        $this->assertSame([], $this->postedComments(runComments: true));
+        $this->assertStringContainsString("run={$run->uuid} previous=unknown)", (string) $this->publishedDescription());
+    }
+
     public function test_a_team_can_turn_the_comment_per_review_off(): void
     {
         ReviewSettings::saveDefaults($this->repository->tenant, ['run_comments' => 'false']);
