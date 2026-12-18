@@ -16,6 +16,7 @@ use App\Models\ReviewClassification;
 use App\Models\ReviewRating;
 use App\Models\ReviewRun;
 use App\Models\User;
+use App\SourceControl\ReadOnlyClient;
 use Laravel\Passport\Passport;
 
 beforeEach(function () {
@@ -260,4 +261,21 @@ it('marks unpriced cost, weighs the cache by tokens, finds a classification by c
 
     AdminServer::actingAs($this->admin)->tool(ReviewRoundsTool::class, ['min_reviews' => 2, 'include_custom' => true])
         ->assertStructuredContentPaths(['pull_requests.0.reviews' => 2, 'pull_requests.0.attempts' => 3]);
+});
+
+it('keeps each review of a connection that keeps its reviews here apart, also once settled in place', function () {
+    $local = Repository::factory()->create(['workspace' => 'local', 'slug' => 'app']);
+    $local->integration->update(['settings' => [...($local->integration->settings ?? []), ReadOnlyClient::SETTING => ReadOnlyClient::READ]]);
+    $run = fn (array $attributes) => ReviewRun::query()->create([
+        'tenant_id' => $local->tenant_id, 'repository_id' => $local->id, 'workspace' => 'local', 'slug' => 'app', 'pull_request_id' => 3,
+        'branch' => 'feature', 'commit' => str_repeat('e', 40), 'status' => ReviewRun::STATUS_FINISHED, 'model' => 'claude-sonnet', 'cost' => 0.1,
+        ...$attributes,
+    ]);
+    $run(['started_at' => now()->subDays(2), 'findings' => [['id' => 'F1', 'severity' => 'LOW', 'status' => 'new', 'title' => 'First']]]);
+    // Each reads the change afresh; this one's F1 was settled on it.
+    $run(['started_at' => now()->subDay(), 'findings' => [['id' => 'F1', 'severity' => 'LOW', 'status' => 'false_positive', 'title' => 'Second']]]);
+
+    AdminServer::actingAs($this->admin)->tool(JudgedFindingsTool::class, ['repository' => 'local/app'])
+        ->assertStructuredContentPath('matching', 2)
+        ->assertStructuredContentPath('findings', fn (array $findings): bool => collect($findings)->pluck('outcome', 'title')->all() === ['Second' => 'false_positive', 'First' => 'open']);
 });

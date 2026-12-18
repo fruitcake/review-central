@@ -55,7 +55,7 @@ class ReviewAnalysis
     public const MAX_DAYS = 366;
 
     /** How many pull requests' histories are read at a time. */
-    protected const BATCH = 100;
+    protected const BATCH = 25;
 
     /**
      * The reviews of a period with the filters, grouped, with their cost, findings
@@ -366,8 +366,10 @@ class ReviewAnalysis
             ->unique(fn (array $pair): string => implode(':', $pair))
             ->values();
 
+        $local = $this->keptHere($pullRequests->pluck(0)->unique()->values()->all());
+
         foreach ($pullRequests->chunk(self::BATCH) as $batch) {
-            $this->readHistories($batch->values()->all(), $reported, $raised, $series);
+            $this->readHistories($batch->values()->all(), $reported, $raised, $series, $local);
         }
 
         // A trial or a security review of its own: its findings are its own.
@@ -399,8 +401,9 @@ class ReviewAnalysis
      * @param  Collection<int, ReviewRun>  $reported  the period's reported runs, by id
      * @param  array<string, array<string, mixed>>  $raised
      * @param  array<int, string>  $series
+     * @param  array<int, true>  $local  repositories whose connection keeps its reviews here
      */
-    protected function readHistories(array $pullRequests, Collection $reported, array &$raised, array &$series): void
+    protected function readHistories(array $pullRequests, Collection $reported, array &$raised, array &$series, array $local): void
     {
         $query = ReviewRun::query()
             ->whereIn('status', PullRequestFeedback::REPORTED)
@@ -420,7 +423,9 @@ class ReviewAnalysis
             ->orderBy('pull_request_id')
             ->orderBy('started_at')
             ->orderBy('id')
-            ->toBase();
+            ->toBase()
+            // Only what attribution needs: a run's context and output stay in the database.
+            ->select(['id', 'repository_id', 'pull_request_id', 'findings']);
 
         $current = null;
         $prefix = '';
@@ -434,12 +439,13 @@ class ReviewAnalysis
                 [$current, $prefix, $seen] = [$pullRequest, $pullRequest, []];
             }
 
-            // A review that reports an id of its series as new again, and carries
-            // nothing, numbered from scratch: a series of its own.
+            // A review numbered from scratch is a series of its own: every review of a
+            // connection that keeps its reviews here (it has nothing to follow up on),
+            // and one that reports an id of its series as new again and carries nothing.
             $statuses = array_column($findings, 'status');
             $reused = array_filter($findings, fn (array $finding): bool => $finding['status'] === 'new' && isset($seen[$finding['id']]));
 
-            if ($reused !== [] && array_intersect($statuses, self::CARRIED) === []) {
+            if (isset($local[(int) $row->repository_id]) || ($reused !== [] && array_intersect($statuses, self::CARRIED) === [])) {
                 [$prefix, $seen] = ["{$pullRequest}:s{$row->id}", []];
             }
 
@@ -461,6 +467,28 @@ class ReviewAnalysis
                 }
             }
         }
+    }
+
+    /**
+     * The repositories whose connection keeps its reviews here, as the review's
+     * follow-ups decide it: their reviews follow up on nothing.
+     *
+     * @param  array<int, int>  $repositories
+     * @return array<int, true>
+     */
+    protected function keptHere(array $repositories): array
+    {
+        $local = [];
+
+        foreach (array_chunk($repositories, 200) as $ids) {
+            foreach (Repository::withTrashed()->with('integration')->whereKey($ids)->get() as $repository) {
+                if (! rescue(fn (): bool => $repository->sourceControl()->publishes(), true, false)) {
+                    $local[$repository->id] = true;
+                }
+            }
+        }
+
+        return $local;
     }
 
     /**
@@ -534,13 +562,14 @@ class ReviewAnalysis
                 }
             }
 
-            foreach (ReviewRating::query()->whereIn('review_run_id', $ids)->get(['id', 'review_run_id', 'user_id', 'findings', 'updated_at']) as $rating) {
+            // A rating's finding votes by when it was given: changing the score later does not renew them.
+            foreach (ReviewRating::query()->whereIn('review_run_id', $ids)->get(['id', 'review_run_id', 'user_id', 'findings', 'created_at']) as $rating) {
                 foreach ($rating->findings ?? [] as $id => $fair) {
                     $key = $series[$rating->review_run_id].':'.$id;
 
                     if (isset($raised[$key])) {
                         // Someone who rated without signing in is one rater per rating.
-                        $ratings[$key][$rating->user_id ?? 'rating-'.$rating->id][] = [[$rating->updated_at->getTimestamp(), $rating->id], (bool) $fair];
+                        $ratings[$key][$rating->user_id ?? 'rating-'.$rating->id][] = [[$rating->created_at->getTimestamp(), $rating->id], (bool) $fair];
                     }
                 }
             }
