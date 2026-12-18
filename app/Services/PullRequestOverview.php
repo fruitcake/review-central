@@ -191,7 +191,9 @@ class PullRequestOverview
                 fn (Builder $query) => $query->whereNotIn('status', PullRequestFeedback::NO_ATTEMPT),
             )
             ->where('custom', false)
+            // Two runs can start in the same second: the later one is the newer.
             ->latest('started_at')
+            ->latest('id')
             ->toBase()
             ->get();
         $newest = [];

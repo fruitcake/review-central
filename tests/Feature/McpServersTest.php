@@ -1090,10 +1090,10 @@ it('counts only a review that reported as one, and narrows on when a pull reques
         'tenant_id' => $this->tenant->id, 'repository_id' => $this->repository->id, 'workspace' => 'acme', 'slug' => 'shop',
         'branch' => 'feature/import', 'commit' => str_repeat('e', 40), 'pull_request_id' => 571, 'status' => ReviewRun::STATUS_FAILED, 'started_at' => now(),
     ]);
-    // A retry of 570's head that failed, after the review of it that reported.
+    // A retry of 570's head that failed, after the review of it that reported and in the same second.
     ReviewRun::query()->create([
         'tenant_id' => $this->tenant->id, 'repository_id' => $this->repository->id, 'workspace' => 'acme', 'slug' => 'shop',
-        'branch' => 'feature/export', 'commit' => str_repeat('a', 40), 'pull_request_id' => 570, 'status' => ReviewRun::STATUS_FAILED, 'started_at' => now()->addMinute(),
+        'branch' => 'feature/export', 'commit' => str_repeat('a', 40), 'pull_request_id' => 570, 'status' => ReviewRun::STATUS_FAILED, 'started_at' => $this->run->started_at,
     ]);
 
     AgentServer::actingAs($this->member)->tool(PullRequestsTool::class, ['review' => 'none'])

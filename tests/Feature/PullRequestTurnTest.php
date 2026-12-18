@@ -350,3 +350,18 @@ it('takes the review created last of two that started in the same second, in the
     expect($record->latestRun()->id)->toBe($last->id)
         ->and($listed->first()->id)->toBe($last->id);
 });
+
+it('puts an open pull request\'s last change that a note moved back to when it last changed on its host', function () {
+    $repository = Repository::factory()->create();
+    $moved = OpenPullRequest::query()->create(['repository_id' => $repository->id, 'pull_request_id' => 1]);
+    $kept = OpenPullRequest::query()->create(['repository_id' => $repository->id, 'pull_request_id' => 2]);
+    DB::table('open_pull_requests')->where('id', $moved->id)->update(['source_updated_on' => '2026-12-01T10:00:00Z']);
+    DB::table('open_pull_requests')->where('id', $kept->id)->update(['source_updated_on' => '2026-12-01T10:00:00.000000+00:00']);
+    DB::table('open_pull_requests')->where('id', $moved->id)->update(['updated_at' => '2026-12-17 09:00:00']);
+    DB::table('open_pull_requests')->where('id', $kept->id)->update(['updated_at' => '2026-12-01 10:00:20']);
+
+    (require database_path('migrations/2026_12_18_130000_restore_open_pull_requests_last_change.php'))->up();
+
+    expect(DB::table('open_pull_requests')->where('id', $moved->id)->value('updated_at'))->toBe('2026-12-01 10:00:00')
+        ->and(DB::table('open_pull_requests')->where('id', $kept->id)->value('updated_at'))->toBe('2026-12-01 10:00:20');
+});
