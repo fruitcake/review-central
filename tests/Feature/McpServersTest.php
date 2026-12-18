@@ -1027,6 +1027,58 @@ it('lists the pull requests waiting for the user', function () {
         ->assertStructuredContentCount(1, 'pull_requests');
 });
 
+it('narrows the pull requests by part of a repository\'s name, by review, and by when they changed or were opened', function () {
+    $api = Repository::factory()->create(['tenant_id' => $this->tenant->id, 'workspace' => 'acme', 'slug' => 'billing-api', 'name' => 'Billing API']);
+
+    // Never reviewed, opened long ago and quiet since.
+    OpenPullRequest::query()->create(['repository_id' => $api->id, 'pull_request_id' => 7])
+        ->forceFill(['title' => 'Invoices', 'commit' => str_repeat('d', 40), 'opened_at' => now()->subDays(30), 'updated_at' => now()->subDays(20)])
+        ->save();
+    // Reviewed, but pushed to since.
+    OpenPullRequest::query()->create(['repository_id' => $this->repository->id, 'pull_request_id' => 571])
+        ->forceFill(['title' => 'Import', 'commit' => str_repeat('e', 40), 'opened_at' => now()->subDays(2)])
+        ->save();
+    ReviewRun::query()->create([
+        'tenant_id' => $this->tenant->id, 'repository_id' => $this->repository->id, 'workspace' => 'acme', 'slug' => 'shop',
+        'branch' => 'feature/import', 'commit' => str_repeat('b', 40), 'pull_request_id' => 571, 'status' => ReviewRun::STATUS_FINISHED, 'started_at' => now(), 'finished_at' => now(),
+    ]);
+
+    $ids = function (array $arguments): array {
+        $listed = [];
+
+        AgentServer::actingAs($this->member)->tool(PullRequestsTool::class, $arguments)->assertOk()
+            ->assertStructuredContentPath('pull_requests', function (mixed $rows) use (&$listed): bool {
+                $listed = collect($rows)->pluck('id')->sort()->values()->all();
+
+                return true;
+            });
+
+        return $listed;
+    };
+
+    expect($ids([]))->toBe([7, 570, 571])
+        // Part of the slug, of the name, or the workspace's end and the slug's start.
+        ->and($ids(['search' => 'BILLING']))->toBe([7])
+        ->and($ids(['search' => 'api']))->toBe([7])
+        ->and($ids(['search' => 'me/sh']))->toBe([570, 571])
+        ->and($ids(['search' => 'acme/api']))->toBe([])
+        // Never reviewed; and with no review of the newest commit, which that one has neither.
+        ->and($ids(['review' => 'none']))->toBe([7])
+        ->and($ids(['review' => 'behind']))->toBe([7, 571])
+        ->and($ids(['updated_since' => '7 days ago']))->toBe([570, 571])
+        ->and($ids(['updated_before' => '7 days ago']))->toBe([7])
+        ->and($ids(['opened_since' => now()->subWeek()->toDateString()]))->toBe([571])
+        ->and($ids(['opened_before' => now()->subWeek()->toDateString()]))->toBe([7])
+        ->and($ids(['search' => 'shop', 'review' => 'behind']))->toBe([571]);
+
+    AgentServer::actingAs($this->member)->tool(PullRequestsTool::class, ['opened_since' => 'whenever'])
+        ->assertHasErrors(['`opened_since` is not a time: give a date such as 2026-12-01, a time, or something like "7 days ago".']);
+
+    // Each says whether its review is of the newest commit.
+    AgentServer::actingAs($this->member)->tool(PullRequestsTool::class, ['search' => 'shop', 'review' => 'behind'])
+        ->assertStructuredContentPath('pull_requests.0.review.current', false);
+});
+
 it('lists the user\'s tenants and repositories, each with its open pull requests and last review', function () {
     UserServer::actingAs($this->member)->tool(RepositoriesTool::class)
         ->assertOk()
