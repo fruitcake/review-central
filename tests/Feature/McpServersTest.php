@@ -55,6 +55,7 @@ use Filament\Facades\Filament;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Factory as HttpFactory;
 use Illuminate\Http\Client\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
@@ -1025,6 +1026,121 @@ it('lists the pull requests waiting for the user', function () {
 
     UserServer::actingAs($this->member)->tool(PullRequestsTool::class, ['limit' => 1])
         ->assertStructuredContentCount(1, 'pull_requests');
+});
+
+it('narrows the pull requests by part of a repository\'s name, by review, and by when they changed or were opened', function () {
+    $api = Repository::factory()->create(['tenant_id' => $this->tenant->id, 'workspace' => 'acme', 'slug' => 'billing-api', 'name' => 'Billing API']);
+
+    // Never reviewed, opened long ago and quiet since.
+    OpenPullRequest::query()->create(['repository_id' => $api->id, 'pull_request_id' => 7])
+        ->forceFill(['title' => 'Invoices', 'commit' => str_repeat('d', 40), 'opened_at' => now()->subDays(30), 'updated_at' => now()->subDays(20)])
+        ->save();
+    // Reviewed, but pushed to since.
+    OpenPullRequest::query()->create(['repository_id' => $this->repository->id, 'pull_request_id' => 571])
+        ->forceFill(['title' => 'Import', 'commit' => str_repeat('e', 40), 'opened_at' => now()->subDays(2)])
+        ->save();
+    ReviewRun::query()->create([
+        'tenant_id' => $this->tenant->id, 'repository_id' => $this->repository->id, 'workspace' => 'acme', 'slug' => 'shop',
+        'branch' => 'feature/import', 'commit' => str_repeat('b', 40), 'pull_request_id' => 571, 'status' => ReviewRun::STATUS_FINISHED, 'started_at' => now(), 'finished_at' => now(),
+    ]);
+
+    $ids = function (array $arguments): array {
+        $listed = [];
+
+        AgentServer::actingAs($this->member)->tool(PullRequestsTool::class, $arguments)->assertOk()
+            ->assertStructuredContentPath('pull_requests', function (mixed $rows) use (&$listed): bool {
+                $listed = collect($rows)->pluck('id')->sort()->values()->all();
+
+                return true;
+            });
+
+        return $listed;
+    };
+
+    expect($ids([]))->toBe([7, 570, 571])
+        // Part of the slug, of the name, or the workspace's end and the slug's start.
+        ->and($ids(['search' => 'BILLING']))->toBe([7])
+        ->and($ids(['search' => 'api']))->toBe([7])
+        ->and($ids(['search' => 'me/sh']))->toBe([570, 571])
+        ->and($ids(['search' => 'acme/api']))->toBe([])
+        // Never reviewed; and with no review of the newest commit, which that one has neither.
+        ->and($ids(['review' => 'none']))->toBe([7])
+        ->and($ids(['review' => 'behind']))->toBe([7, 571])
+        ->and($ids(['updated_since' => '7 days ago']))->toBe([570, 571])
+        ->and($ids(['updated_before' => '7 days ago']))->toBe([7])
+        ->and($ids(['opened_since' => now()->subWeek()->toDateString()]))->toBe([571])
+        ->and($ids(['opened_before' => now()->subWeek()->toDateString()]))->toBe([7])
+        ->and($ids(['search' => 'shop', 'review' => 'behind']))->toBe([571]);
+
+    foreach (['whenever', '2026-02-30'] as $time) {
+        AgentServer::actingAs($this->member)->tool(PullRequestsTool::class, ['opened_since' => $time])
+            ->assertHasErrors(['`opened_since` is not a time: give a date such as 2026-12-01, a time, or something like "7 days ago".']);
+    }
+
+    // Each says whether its review is of the newest commit.
+    AgentServer::actingAs($this->member)->tool(PullRequestsTool::class, ['search' => 'shop', 'review' => 'behind'])
+        ->assertStructuredContentPath('pull_requests.0.review.current', false);
+});
+
+it('counts only a review that reported as one, and narrows on when a pull request last changed', function () {
+    // A first attempt on the head that failed: no review yet.
+    $first = OpenPullRequest::query()->create(['repository_id' => $this->repository->id, 'pull_request_id' => 571]);
+    $first->forceFill(['title' => 'Import', 'commit' => str_repeat('e', 40), 'updated_at' => now()->subDays(10)])->save();
+    ReviewRun::query()->create([
+        'tenant_id' => $this->tenant->id, 'repository_id' => $this->repository->id, 'workspace' => 'acme', 'slug' => 'shop',
+        'branch' => 'feature/import', 'commit' => str_repeat('e', 40), 'pull_request_id' => 571, 'status' => ReviewRun::STATUS_FAILED, 'started_at' => now(),
+    ]);
+    // A retry of 570's head that failed, after the review of it that reported and in the same second.
+    ReviewRun::query()->create([
+        'tenant_id' => $this->tenant->id, 'repository_id' => $this->repository->id, 'workspace' => 'acme', 'slug' => 'shop',
+        'branch' => 'feature/export', 'commit' => str_repeat('a', 40), 'pull_request_id' => 570, 'status' => ReviewRun::STATUS_FAILED, 'started_at' => $this->run->started_at,
+    ]);
+
+    AgentServer::actingAs($this->member)->tool(PullRequestsTool::class, ['review' => 'none'])
+        ->assertStructuredContentCount(1, 'pull_requests')
+        ->assertStructuredContentPaths(['pull_requests.0.id' => 571, 'pull_requests.0.latest_attempt.status' => ReviewRun::STATUS_FAILED])
+        ->assertStructuredContentMissingPath('pull_requests.0.review');
+    AgentServer::actingAs($this->member)->tool(PullRequestsTool::class, ['review' => 'behind'])
+        ->assertStructuredContentCount(1, 'pull_requests');
+
+    // 570 still shows the review that reported, with its findings, and the retry apart.
+    AgentServer::actingAs($this->member)->tool(PullRequestsTool::class, ['search' => 'shop', 'updated_since' => '1 day ago'])
+        ->assertStructuredContentCount(1, 'pull_requests')
+        ->assertStructuredContentPaths([
+            'pull_requests.0.id' => 570,
+            'pull_requests.0.review.id' => $this->run->uuid,
+            'pull_requests.0.review.open_findings' => 2,
+            'pull_requests.0.review.current' => true,
+            'pull_requests.0.latest_attempt.status' => ReviewRun::STATUS_FAILED,
+        ]);
+
+    AgentServer::actingAs($this->member)->tool(PullRequestsTool::class, ['updated_before' => '7 days ago'])
+        ->assertStructuredContentCount(1, 'pull_requests')
+        ->assertStructuredContentPath('pull_requests.0.id', 571);
+
+    // A time with an offset is the same moment in UTC: opened at 11:00 UTC is after 12:00 at +02:00.
+    $first->forceFill(['opened_at' => Carbon::parse('2026-12-01 11:00:00', 'UTC')])->save();
+
+    AgentServer::actingAs($this->member)->tool(PullRequestsTool::class, ['opened_since' => '2026-12-01T12:00:00+02:00'])
+        ->assertStructuredContentCount(1, 'pull_requests');
+});
+
+it('searches repository names as text: an underscore is an underscore, and accents fold', function () {
+    Repository::factory()->create(['tenant_id' => $this->tenant->id, 'workspace' => 'acme', 'slug' => 'billing-api', 'name' => 'Équipe']);
+    $underscored = Repository::factory()->create(['tenant_id' => $this->tenant->id, 'workspace' => 'acme', 'slug' => 'billing_api', 'name' => 'Billing']);
+
+    foreach (Repository::query()->where('tenant_id', $this->tenant->id)->where('slug', '!=', 'shop')->get() as $i => $repository) {
+        OpenPullRequest::query()->create(['repository_id' => $repository->id, 'pull_request_id' => 800 + $i]);
+    }
+
+    AgentServer::actingAs($this->member)->tool(PullRequestsTool::class, ['search' => 'billing_api'])
+        ->assertStructuredContentCount(1, 'pull_requests')
+        ->assertStructuredContentPath('pull_requests.0.repository', 'acme/billing_api');
+    AgentServer::actingAs($this->member)->tool(PullRequestsTool::class, ['search' => 'ÉQUIPE'])
+        ->assertStructuredContentCount(1, 'pull_requests')
+        ->assertStructuredContentPath('pull_requests.0.repository', 'acme/billing-api');
+
+    expect($underscored->exists)->toBeTrue();
 });
 
 it('lists the user\'s tenants and repositories, each with its open pull requests and last review', function () {

@@ -8,6 +8,7 @@ use App\Models\OpenPullRequest;
 use App\Models\Repository;
 use App\Models\ReviewRun;
 use App\Models\User;
+use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Collection as SupportCollection;
@@ -26,33 +27,58 @@ class PullRequestOverview
 
     public const MY_TURN = 'my-turn';
 
+    /** Narrowing by review: never reviewed, or not reviewed at the current head. */
+    public const UNREVIEWED = 'none';
+
+    public const BEHIND = 'behind';
+
     /**
      * @param  Builder<Repository>  $repositories
      * @param  string|null  $only  MINE for those the user opened, MY_TURN for those waiting for them
+     * @param  array{repository?: string|null, review?: string|null, updated_since?: CarbonInterface|null, updated_before?: CarbonInterface|null, opened_since?: CarbonInterface|null, opened_before?: CarbonInterface|null}  $filters  see PullRequestsTool
      * @return array<int, array<string, mixed>>
      */
-    public function list(User $user, Builder $repositories, ?string $only = null, int $limit = 50): array
+    public function list(User $user, Builder $repositories, ?string $only = null, int $limit = 50, array $filters = []): array
     {
         $rows = collect();
+        $search = trim((string) ($filters['repository'] ?? ''));
+        $review = $filters['review'] ?? null;
 
         // Newest first, a chunk at a time, until the limit is reached: who someone is
-        // on a host is matched here, not in the database.
+        // on a host, and what the newest review was of, are matched here, not in the database.
         OpenPullRequest::query()
             ->with('repository.tenant')
-            ->whereIn('repository_id', $repositories->select('id'))
+            ->whereIn('repository_id', $search === '' ? $repositories->select('id') : $this->named($repositories, $search))
+            // When it last changed, as the panel's Last change: what is only written here, such as
+            // a note on whose turn or a merge check, leaves it as it was.
+            ->when($filters['updated_since'] ?? null, fn (Builder $query, CarbonInterface $at) => $query->where('updated_at', '>=', $at->toImmutable()->utc()))
+            ->when($filters['updated_before'] ?? null, fn (Builder $query, CarbonInterface $at) => $query->where('updated_at', '<', $at->toImmutable()->utc()))
+            ->when($filters['opened_since'] ?? null, fn (Builder $query, CarbonInterface $at) => $query->where('opened_at', '>=', $at->toImmutable()->utc()))
+            ->when($filters['opened_before'] ?? null, fn (Builder $query, CarbonInterface $at) => $query->where('opened_at', '<', $at->toImmutable()->utc()))
             ->latest('updated_at')
             ->latest('id')
-            ->chunk(min(max($limit, 20), self::CHUNK), function (Collection $records) use ($user, $only, $limit, $rows): bool {
+            ->chunk(min(max($limit, 20), self::CHUNK), function (Collection $records) use ($user, $only, $review, $limit, $rows): bool {
                 $attempts = $this->latestAttempts($records);
+                // An attempt that failed reviewed nothing: whether there is a review, and of
+                // which commit, is read from the newest that reported.
+                $reviews = $this->latestAttempts($records, reported: true);
 
                 foreach ($records as $record) {
-                    $run = $attempts->get("{$record->repository_id}:{$record->pull_request_id}");
+                    $key = "{$record->repository_id}:{$record->pull_request_id}";
+                    $run = $attempts->get($key);
+                    $reviewed = $reviews->get($key);
                     $turn = PullRequestTurn::of($record, $run, lookUp: false);
-                    $row = ['record' => $record, 'turn' => $turn, 'mine' => $user->isOnHost($record->authorPerson()), 'my_turn' => $turn->isFor($user), 'run' => $run];
+                    $current = $reviewed !== null && $record->commit !== null && ReviewContext::isSameCommit($reviewed->commit, $record->commit);
+                    $row = ['record' => $record, 'turn' => $turn, 'mine' => $user->isOnHost($record->authorPerson()), 'my_turn' => $turn->isFor($user), 'run' => $run, 'reviewed' => $reviewed, 'current' => $current];
 
                     if (match ($only) {
                         self::MINE => $row['mine'],
                         self::MY_TURN => $row['my_turn'],
+                        default => true,
+                    } && match ($review) {
+                        self::UNREVIEWED => $reviewed === null,
+                        // Never reviewed counts too: its head has no review either.
+                        self::BEHIND => ! $current,
                         default => true,
                     }) {
                         $rows->push($row);
@@ -77,6 +103,7 @@ class PullRequestOverview
                 'draft' => $row['record']->draft ?: null,
                 // As last asked, by the nightly sync or a read of its feedback.
                 'conflicts' => MergeState::current($row['record']),
+                'opened_at' => $row['record']->opened_at?->toIso8601String(),
                 'updated_at' => $row['record']->updated_at?->toIso8601String(),
                 'mine' => $row['mine'],
                 'turn' => [
@@ -86,26 +113,65 @@ class PullRequestOverview
                     'reason' => $row['turn']->reason,
                     'yours' => $row['my_turn'],
                 ],
-                'review' => $row['run'] === null ? null : array_filter([
+                // The newest review that reported, with its findings: an attempt after it
+                // that failed reviewed nothing, and is told of apart.
+                'review' => $row['reviewed'] === null ? null : array_filter([
+                    'id' => $row['reviewed']->uuid,
+                    'status' => $row['reviewed']->status,
+                    'result' => $row['reviewed']->result,
+                    'open_findings' => $row['reviewed']->openFindings(),
+                    'current' => $row['current'],
+                ], fn (mixed $value): bool => $value !== null),
+                'latest_attempt' => $row['run'] === null || $row['run']->is($row['reviewed']) ? null : [
                     'id' => $row['run']->uuid,
                     'status' => $row['run']->status,
-                    'result' => $row['run']->result,
-                    'open_findings' => $row['run']->openFindings(),
-                ], fn (mixed $value): bool => $value !== null),
+                    'commit' => $row['run']->commit,
+                ],
             ], fn (mixed $value): bool => $value !== null))
             ->values()
             ->all();
     }
 
     /**
-     * The newest attempt at reviewing each of these pull requests, by "repository
-     * id:pull request id". The history is read without its findings to pick the
+     * The ids of the repositories whose name holds a text: "shop" finds acme/shop and
+     * acme/shop-api, and "me/sh" a slug starting with "sh" in a workspace ending in
+     * "me". Matched here rather than with LIKE, where an underscore is any character
+     * and SQLite folds only ASCII letters: a user has tens of repositories, not more.
+     *
+     * @param  Builder<Repository>  $repositories
+     * @return array<int, int>
+     */
+    protected function named(Builder $repositories, string $search): array
+    {
+        $search = mb_strtolower($search);
+
+        return $repositories->clone()->get(['repositories.id', 'workspace', 'slug', 'name'])
+            ->filter(function (Repository $repository) use ($search): bool {
+                $workspace = mb_strtolower((string) $repository->workspace);
+                $slug = mb_strtolower((string) $repository->slug);
+
+                if (str_contains($search, '/')) {
+                    [$end, $start] = explode('/', $search, 2);
+
+                    return str_ends_with($workspace, $end) && str_starts_with($slug, $start);
+                }
+
+                return str_contains($workspace, $search) || str_contains($slug, $search) || str_contains(mb_strtolower((string) $repository->name), $search);
+            })
+            ->map(fn (Repository $repository): int => (int) $repository->getKey())
+            ->values()
+            ->all();
+    }
+
+    /**
+     * The newest attempt at reviewing each of these pull requests, or with
+     * `reported` the newest review that reported, by "repository id:pull request id". The history is read without its findings to pick the
      * newest of each, and only those are read whole.
      *
      * @param  Collection<int, OpenPullRequest>  $records
      * @return SupportCollection<string, ReviewRun>
      */
-    protected function latestAttempts(Collection $records): SupportCollection
+    protected function latestAttempts(Collection $records, bool $reported = false): SupportCollection
     {
         if ($records->isEmpty()) {
             return collect();
@@ -119,9 +185,15 @@ class PullRequestOverview
                     $query->orWhere(fn (Builder $pair) => $pair->where('repository_id', $record->repository_id)->where('pull_request_id', $record->pull_request_id));
                 }
             })
-            ->whereNotIn('status', PullRequestFeedback::NO_ATTEMPT)
+            ->when(
+                $reported,
+                fn (Builder $query) => $query->whereIn('status', PullRequestFeedback::REPORTED),
+                fn (Builder $query) => $query->whereNotIn('status', PullRequestFeedback::NO_ATTEMPT),
+            )
             ->where('custom', false)
+            // Two runs can start in the same second: the later one is the newer.
             ->latest('started_at')
+            ->latest('id')
             ->toBase()
             ->get();
         $newest = [];
