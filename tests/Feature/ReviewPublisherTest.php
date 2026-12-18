@@ -9,6 +9,8 @@ use App\Models\Repository;
 use App\Models\ReviewRun;
 use App\Services\ReviewContext;
 use App\Services\ReviewPublisher;
+use App\Services\ReviewRunComment;
+use App\Services\ReviewSettings;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
@@ -232,14 +234,19 @@ class ReviewPublisherTest extends TestCase
      *
      * @return array<int, string>
      */
-    protected function postedComments(): array
+    protected function postedComments(bool $runComments = false): array
     {
         $posted = [];
 
-        Http::recorded(function (Request $request) use (&$posted): bool {
+        Http::recorded(function (Request $request) use (&$posted, $runComments): bool {
             // Resolving a thread is a POST under the comment too, with no content.
             if ($request->method() === 'POST' && str_contains($request->url(), '/comments') && ! str_contains($request->url(), '/resolve')) {
-                $posted[] = $request->data()['content']['raw'] ?? '';
+                $raw = $request->data()['content']['raw'] ?? '';
+
+                // The comment each review leaves about itself, which only its own tests look at.
+                if ($runComments === (preg_match(ReviewRunComment::RUN_MARKER, $raw) === 1)) {
+                    $posted[] = $raw;
+                }
             }
 
             return false;
@@ -652,6 +659,70 @@ class ReviewPublisherTest extends TestCase
         // An approval that stands is taken back: it would cover the newer commit, which nobody reviewed.
         Http::assertSent(fn (Request $r): bool => $r->method() === 'DELETE' && str_contains($r->url(), '/approve'));
         Http::assertNotSent(fn (Request $r): bool => $r->method() === 'POST' && str_contains($r->url(), '/approve'));
+    }
+
+    public function test_each_review_comments_with_what_it_found_against_the_review_before(): void
+    {
+        $this->fakeBitbucket();
+
+        $this->report([$this->finding(), $this->finding(['id' => 'F2', 'severity' => 'LOW', 'line' => 50, 'title' => 'No test for a second run'])])
+            ->assertOk()
+            ->assertJsonPath('publish.run_comment', 'posted');
+
+        [$first] = $this->postedComments(runComments: true);
+        $run = ReviewRun::query()->latest('id')->firstOrFail();
+
+        $this->assertStringContainsString('### AI review of [`abc1234d`]', $first);
+        $this->assertStringContainsString('**Result:** Changes requested · the first review', $first);
+        $this->assertStringContainsString('Adds the publisher.', $first);
+        $this->assertStringContainsString('**This review:** 2 new, 0 resolved. 2 open in all.', $first);
+        $this->assertStringContainsString('- **F1 · HIGH** Publishing is not idempotent — `app/Services/ReviewPublisher.php:42`', $first);
+        // The review's own, so neither a person talking nor a question to it.
+        $this->assertStringContainsString(ReviewPublisher::REPLY_MARKER, $first);
+        $this->assertStringContainsString('[//]: # (ai-review-run id='.$run->getKey().')', $first);
+        $this->assertDoesNotMatchRegularExpression(ReviewContext::REVIEW_MARKER, $first);
+
+        // The next push: F1 fixed, F2 still there, F3 new.
+        $this->head = 'def5678abc1234';
+        $this->report([
+            $this->finding(['status' => 'fixed']),
+            $this->finding(['id' => 'F2', 'severity' => 'LOW', 'status' => 'open', 'line' => 50, 'title' => 'No test for a second run']),
+            $this->finding(['id' => 'F3', 'severity' => 'MEDIUM', 'line' => 60, 'title' => 'The marker is matched loosely']),
+        ], commit: 'def5678abc1234', extra: ['summary' => 'Matches on the marker now.'])->assertOk();
+
+        $second = $this->postedComments(runComments: true)[1];
+
+        $this->assertStringContainsString('### AI review of [`def5678a`]', $second);
+        $this->assertStringContainsString('· since [`abc1234d`]', $second);
+        $this->assertStringContainsString('Matches on the marker now.', $second);
+        $this->assertStringContainsString('**This review:** 1 new, 1 resolved. 2 open in all.', $second);
+        $this->assertStringContainsString("New:\n- **F3 · MEDIUM** The marker is matched loosely", $second);
+        $this->assertStringContainsString("Resolved:\n- **F1 · HIGH** Publishing is not idempotent", $second);
+        $this->assertStringNotContainsString('F2', $second);
+    }
+
+    public function test_a_review_published_again_does_not_comment_about_itself_twice(): void
+    {
+        $this->fakeBitbucket();
+        $this->report([$this->finding()])->assertOk();
+
+        $run = ReviewRun::query()->latest('id')->firstOrFail();
+        $posted = $this->postedComments(runComments: true);
+        $this->assertCount(1, $posted);
+
+        // As after its findings are settled, when the comment is on the pull request.
+        $this->assertSame('already posted', app(ReviewRunComment::class)->post($this->repository, $run, [$this->comment(77, $posted[0])]));
+        $this->assertSame('posted', app(ReviewRunComment::class)->post($this->repository, $run, [$this->comment(77, str_replace('id='.$run->getKey().')', 'id=0)', $posted[0]))]));
+    }
+
+    public function test_a_team_can_turn_the_comment_per_review_off(): void
+    {
+        ReviewSettings::saveDefaults($this->repository->tenant, ['run_comments' => 'false']);
+        $this->fakeBitbucket();
+
+        $this->report([$this->finding()])->assertOk()->assertJsonPath('publish.run_comment', 'off');
+
+        $this->assertSame([], $this->postedComments(runComments: true));
     }
 
     public function test_what_was_left_for_a_person_stays_until_a_review_clears_it(): void

@@ -354,8 +354,8 @@ class ReviewSettings
     public static function saveDefaults(Tenant $tenant, array $data): void
     {
         $setting = self::defaults($tenant);
-        // The notes on whose turn are the team's alone, and no repository's.
-        $setting->fill(array_intersect_key(self::withOwnThresholds($data), self::VARIABLES + self::STRATEGY_FIELDS + ['providers' => true, 'follow_ups' => true, 'max_rounds' => true, 'fail_on' => true, 'pull_request_budget' => true, 'turn_notes' => true, 'turn_model' => true, 'findings_check' => true]));
+        // The notes on whose turn and the comment per review are the team's alone, and no repository's.
+        $setting->fill(array_intersect_key(self::withOwnThresholds($data), self::VARIABLES + self::STRATEGY_FIELDS + ['providers' => true, 'follow_ups' => true, 'max_rounds' => true, 'fail_on' => true, 'pull_request_budget' => true, 'turn_notes' => true, 'turn_model' => true, 'run_comments' => true, 'findings_check' => true]));
         $setting->save();
     }
 

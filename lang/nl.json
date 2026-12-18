@@ -1439,5 +1439,8 @@
     "Off for every repository of this team, under Review defaults: a person starts each review, from Pull requests, and @review questions are still answered.": "Uit voor elke repository van dit team, onder Review defaults: iemand start elke review, vanuit Pull requests, en @review-vragen worden nog beantwoord.",
     "Off for every repository of this team, under Review defaults: a person starts each review, from Pull requests or with a /review comment where that is allowed, and @review questions are still answered.": "Uit voor elke repository van dit team, onder Review defaults: iemand start elke review, vanuit Pull requests of met een /review-comment waar dat mag, en @review-vragen worden nog beantwoord.",
     "Review its pull requests by themselves once reviews on a push are on again for the team, under Review defaults. Until then a person starts each review from Pull requests.": "Review de pull requests vanzelf zodra reviews bij een push weer aan staan voor het team, onder Review defaults. Tot dan start iemand elke review vanuit Pull requests.",
-    "Unchanged: :key": "Ongewijzigd: :key"
+    "Unchanged: :key": "Ongewijzigd: :key",
+    "A comment per review": "Een comment per review",
+    "Post it": "Plaats het",
+    "Besides the description, which always says where the whole pull request stands, each review comments on the pull request with what that review found: its result, its summary, and the findings it raised, saw resolved or saw come back. Each comment notifies whoever follows the pull request.": "Naast de description, die altijd zegt hoe de hele pull request ervoor staat, zet elke review een comment op de pull request met wat die review vond: de uitslag, de samenvatting en de findings die hij vond, opgelost zag of terug zag komen. Elk comment krijgt iedereen die de pull request volgt als melding."
 }

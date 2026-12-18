@@ -38,6 +38,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * @property string|null $question_web_search "true" or "false": whether an answer to a question may search the web; off when null
  * @property string|null $turn_notes "true" or "false": whether a small model writes what the one at turn has to do; the team's alone
  * @property string|null $turn_model The model it writes with: a tier or a name; the provider's cheapest when none
+ * @property string|null $run_comments "true" or "false": whether each review also comments on the pull request with what it found; on when null; the team's alone
  * @property string|null $strategy off, record or apply: whether pull requests are classified, and whether that decides their effort and model
  * @property string|null $strategy_effort the effort a simple pull request runs at; normal and complex ones a step and two higher
  * @property string|null $strategy_model the model tier a simple pull request runs at: cheapest, default or smartest

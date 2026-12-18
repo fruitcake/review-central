@@ -375,6 +375,8 @@ class ReviewPublisher
             'comments' => $counts,
             'tasks' => $this->publishTasks($repository, $pullRequestId, $findings, $createTasks, $failOn),
             'verdict' => $this->recordVerdict($repository, $pullRequestId, $run),
+            // The description says where the whole pull request stands; this says what this review did.
+            'run_comment' => app(ReviewRunComment::class)->post($repository, $run, $comments),
         ];
     }
 
