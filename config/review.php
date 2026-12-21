@@ -110,7 +110,7 @@ return [
         // default of its own (OpenCodeReview, Pi) is sent too: named here, so what
         // nobody chose does not move to a dearer model with the SDK. Empty, the
         // Laravel AI SDK's smartest for Anthropic.
-        'anthropic_model' => env('REVIEW_DIFF_ANTHROPIC_MODEL', 'claude-opus-5-5'),
+        'anthropic_model' => env('REVIEW_DIFF_ANTHROPIC_MODEL', 'claude-opus-5-6'),
     ],
 
     /*

@@ -77,7 +77,7 @@ function fakeHost(string $diff, array $pullRequest = []): void
  *
  * @param  array<string, mixed>  $report
  */
-function streamed(array $report, string $stop = 'end_turn', string $model = 'claude-opus-5-5'): string
+function streamed(array $report, string $stop = 'end_turn', string $model = 'claude-opus-5-6'): string
 {
     $text = json_encode($report);
     $events = [
@@ -110,7 +110,7 @@ it('reviews a pull request from its diff in one request, and posts what comes ba
         $material = (string) json_encode($request['messages'][0]['content'], JSON_UNESCAPED_SLASHES);
 
         return $request->hasHeader('x-api-key', 'sk-ant-one')
-            && $request['model'] === 'claude-opus-5-5'
+            && $request['model'] === 'claude-opus-5-6'
             && $request['stream'] === true
             // A decline by a safety classifier is run again on another model.
             && $request['fallbacks'] === 'default' && $request->hasHeader('anthropic-beta', 'server-side-fallback-2026-07-01')
@@ -132,9 +132,9 @@ it('reviews a pull request from its diff in one request, and posts what comes ba
 
     expect($run->only(['status', 'result', 'runner', 'agent', 'provider', 'model', 'commit', 'build_number', 'pull_request_id', 'queue_seconds']))->toBe([
         'status' => ReviewRun::STATUS_FINISHED, 'result' => 'FAILED', 'runner' => 'diff', 'agent' => 'diff', 'provider' => 'anthropic',
-        'model' => 'claude-opus-5-5', 'commit' => $this->sha, 'build_number' => 41, 'pull_request_id' => 570, 'queue_seconds' => 4,
+        'model' => 'claude-opus-5-6', 'commit' => $this->sha, 'build_number' => 41, 'pull_request_id' => 570, 'queue_seconds' => 4,
     ])
-        ->and($run->usage)->toBe(['claude-opus-5-5' => ['input' => 1200, 'output' => 350, 'cache_read' => 0, 'cache_creation' => 800]])
+        ->and($run->usage)->toBe(['claude-opus-5-6' => ['input' => 1200, 'output' => 350, 'cache_read' => 0, 'cache_creation' => 800]])
         ->and($run->findings[0]['title'])->toBe('Export shows other companies\' invoices');
 
     // On the pull request: the finding as a comment, a request for changes, and the
@@ -151,7 +151,7 @@ it('reviews a pull request from its diff in one request, and posts what comes ba
         // Nothing is held afterwards, and nothing was cloned or run.
         ->and(ReviewLock::heldBy($this->repository, 'feature/export'))->toBeNull()
         ->and(app(DiffRunner::class)->isRunning($this->repository, '41'))->toBeFalse()
-        ->and(app(RunLog::class)->tail($run)['text'])->toContain('Left out: composer.lock (generated)', 'claude-opus-5-5 answered: 1 finding(s)', 'the review is on the pull request');
+        ->and(app(RunLog::class)->tail($run)['text'])->toContain('Left out: composer.lock (generated)', 'claude-opus-5-6 answered: 1 finding(s)', 'the review is on the pull request');
 
     Process::assertNothingRan();
 });
@@ -179,7 +179,7 @@ it('closes the run as failed when the provider gives no report, and says why in 
 
     expect($run->status)->toBe(ReviewRun::STATUS_FAILED)
         ->and(ReviewLock::heldBy($this->repository, 'feature/export'))->toBeNull()
-        ->and(app(RunLog::class)->tail($run)['text'])->toContain("The review did not finish: claude-opus-5-5 {$reason}");
+        ->and(app(RunLog::class)->tail($run)['text'])->toContain("The review did not finish: claude-opus-5-6 {$reason}");
 
     // Nothing of a report that was cut off or refused reaches the pull request.
     Http::assertNotSent(fn (Request $request): bool => $request->method() === 'POST' && str_contains($request->url(), '/pullrequests/570/'));
@@ -187,6 +187,7 @@ it('closes the run as failed when the provider gives no report, and says why in 
 })->with([
     'a refusal' => ['refusal', 'declined to review this pull request.'],
     'an answer that ran out of room' => ['max_tokens', 'ran out of room before the report was complete.'],
+    'an answer that did not fit the schema' => ['schema_enforcement_failed', 'stopped before its report fit the form of a report.'],
 ]);
 
 it('says what Anthropic answered when it refuses the request', function () {
@@ -350,7 +351,7 @@ it('tries a pull request from its diff without posting anything, also one that w
     // The repository's own reviews are in a container: this run is not one of them.
     $this->repository->update(['review_runner' => 'docker']);
 
-    app(ReviewTrial::class)->start($this->repository->tenant, 'https://bitbucket.org/acme/shop/pull-requests/570', ['runner' => 'diff', 'model' => 'claude-sonnet-5-5']);
+    app(ReviewTrial::class)->start($this->repository->tenant, 'https://bitbucket.org/acme/shop/pull-requests/570', ['runner' => 'diff', 'model' => 'claude-sonnet-5-6']);
 
     // The other runner's job, and nothing started in a container.
     Queue::assertNotPushed(RunContainerReview::class);
@@ -363,13 +364,14 @@ it('tries a pull request from its diff without posting anything, also one that w
     $run = ReviewRun::query()->sole();
 
     expect($run->only(['status', 'custom', 'runner', 'agent', 'model', 'pull_request_id']))->toBe([
-        'status' => ReviewRun::STATUS_UNPUBLISHED, 'custom' => true, 'runner' => 'diff', 'agent' => 'diff', 'model' => 'claude-opus-5-5', 'pull_request_id' => 570,
+        'status' => ReviewRun::STATUS_UNPUBLISHED, 'custom' => true, 'runner' => 'diff', 'agent' => 'diff', 'model' => 'claude-opus-5-6', 'pull_request_id' => 570,
     ])
         ->and($run->findings)->toHaveCount(1)
         // The lock of the pull request's real review is still that review's.
         ->and(ReviewLock::heldBy($this->repository, 'feature/export'))->toBe('7');
 
-    Http::assertSent(fn (Request $request): bool => $request->url() === 'https://api.anthropic.com/v1/messages' && $request['model'] === 'claude-sonnet-5-5');
+    Http::assertSent(fn (Request $request): bool => $request->url() === 'https://api.anthropic.com/v1/messages' && $request['model'] === 'claude-sonnet-5-6'
+        && $request['fallbacks'] === 'default');
     // Nothing on the pull request: no comment, no verdict, no build status.
     Http::assertNotSent(fn (Request $request): bool => $request->method() !== 'GET' && str_contains($request->url(), 'bitbucket.org'));
 });
