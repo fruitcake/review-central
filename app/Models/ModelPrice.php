@@ -27,6 +27,18 @@ class ModelPrice extends Model
      */
     public const STALE_AFTER_DAYS = 14;
 
+    /**
+     * Models Anthropic prices as their predecessor, priced as that one until the
+     * catalogue carries them: a model that is the default the day it comes out
+     * would otherwise cost nothing toward a budget.
+     *
+     * @var array<string, string>
+     */
+    public const PRICED_AS = [
+        'claude-opus-5-6' => 'claude-opus-5-5',
+        'claude-sonnet-5-6' => 'claude-sonnet-5-5',
+    ];
+
     protected $guarded = [];
 
     /**
@@ -42,13 +54,16 @@ class ModelPrice extends Model
      *
      * Falls back to the undated id: Claude Code reports `claude-sonnet-4-6` while a
      * catalogue may carry `claude-sonnet-4-6-20260115`, and the other way round.
+     * Then to the model it is priced as (PRICED_AS), while the catalogue has none.
      */
     public static function for(string $model): ?self
     {
+        $undated = (string) preg_replace('/-\d{8}$/', '', $model);
+        $pricedAs = self::PRICED_AS[$undated] ?? null;
+
         $price = self::query()
-            ->where('model', $model)
-            ->orWhere('model', preg_replace('/-\d{8}$/', '', $model))
-            ->orderByRaw('CASE WHEN model = ? THEN 0 ELSE 1 END', [$model])
+            ->whereIn('model', array_values(array_filter([$model, $undated, $pricedAs])))
+            ->orderByRaw('CASE WHEN model = ? THEN 0 WHEN model = ? THEN 1 ELSE 2 END', [$model, $undated])
             ->first();
 
         if ($price === null || $price->fetched_at->lt(now()->subDays(self::STALE_AFTER_DAYS))) {
