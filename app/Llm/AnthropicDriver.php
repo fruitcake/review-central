@@ -188,14 +188,17 @@ class AnthropicDriver implements ExplainsSetup, LlmDriver
             throw new ReviewerFailed("{$model} ran out of room before the report was complete.");
         }
 
+        // A stop the SDK has no name for: Anthropic's schema_enforcement_failed, or a
+        // stream a gateway closed before its usage came. Neither is a report to
+        // file, however whole its text looks: it may lack findings, or what it cost.
+        if ($stop === FinishReason::Unknown->value) {
+            throw new ReviewerFailed("{$model} stopped without a reason the SDK knows, such as an answer that did not fit the report's form or a stream that was cut off.");
+        }
+
         $report = json_decode($text, true);
 
         if (! is_array($report) || array_is_list($report)) {
-            // A stop the SDK has no name for: Anthropic's schema_enforcement_failed,
-            // or a stream a gateway closed before it said why it ended.
-            throw new ReviewerFailed($stop === FinishReason::Unknown->value
-                ? "{$model} stopped before its report was complete, without a reason the SDK knows (such as an answer that did not fit the report's form, or a stream that was cut off)."
-                : "{$model} answered with something that is not a report.");
+            throw new ReviewerFailed("{$model} answered with something that is not a report.");
         }
 
         return new Answer($report, $model, $this->usage($usage));

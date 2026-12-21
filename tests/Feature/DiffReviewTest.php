@@ -77,9 +77,9 @@ function fakeHost(string $diff, array $pullRequest = []): void
  *
  * @param  array<string, mixed>  $report
  */
-function streamed(array $report, string $stop = 'end_turn', string $model = 'claude-opus-5-6', ?string $text = null): string
+function streamed(array $report, string $stop = 'end_turn', string $model = 'claude-opus-5-6'): string
 {
-    $text ??= (string) json_encode($report);
+    $text = json_encode($report);
     $events = [
         ['type' => 'message_start', 'message' => ['model' => $model, 'usage' => ['input_tokens' => 1200, 'cache_creation_input_tokens' => 800, 'cache_read_input_tokens' => 0, 'output_tokens' => 1]]],
         ['type' => 'content_block_start', 'index' => 0, 'content_block' => ['type' => 'thinking', 'thinking' => '']],
@@ -168,9 +168,9 @@ it('asks nobody when there is nothing to review', function () {
     Http::assertNotSent(fn (Request $request): bool => str_contains($request->url(), 'anthropic.com') || str_contains($request->url(), '/diff') || str_contains($request->url(), '/statuses/build'));
 });
 
-it('closes the run as failed when the provider gives no report, and says why in the log', function (string $stop, string $reason, ?string $text = null) {
+it('closes the run as failed when the provider gives no report, and says why in the log', function (string $stop, string $reason) {
     fakeHost($this->diff);
-    Http::fake(['api.anthropic.com/v1/messages' => Http::response(streamed($this->report, $stop, text: $text))]);
+    Http::fake(['api.anthropic.com/v1/messages' => Http::response(streamed($this->report, $stop))]);
     Connection::factory()->anthropic()->create(['tenant_id' => $this->repository->tenant_id]);
 
     app(DiffReview::class)->run($this->repository, 'feature/export', null, 41);
@@ -187,18 +187,10 @@ it('closes the run as failed when the provider gives no report, and says why in 
 })->with([
     'a refusal' => ['refusal', 'declined to review this pull request.'],
     'an answer that ran out of room' => ['max_tokens', 'ran out of room before the report was complete.'],
-    'an answer that did not fit the schema' => ['schema_enforcement_failed', 'stopped before its report was complete, without a reason the SDK knows', '{"summary": "The export'],
+    // Even with a whole report in it: one that did not fit may lack its findings.
+    'an answer that did not fit the schema' => ['schema_enforcement_failed', 'stopped without a reason the SDK knows'],
+    'a stream that ended before it said why' => ['', 'stopped without a reason the SDK knows'],
 ]);
-
-it('files a whole report whose stop the SDK has no name for, with what it cost', function () {
-    fakeHost($this->diff);
-    Http::fake(['api.anthropic.com/v1/messages' => Http::response(streamed($this->report, 'schema_enforcement_failed'))]);
-    Connection::factory()->anthropic()->create(['tenant_id' => $this->repository->tenant_id]);
-
-    app(DiffReview::class)->run($this->repository, 'feature/export', null, 41);
-
-    expect(ReviewRun::query()->sole()->usage)->toBe(['claude-opus-5-6' => ['input' => 1200, 'output' => 350, 'cache_read' => 0, 'cache_creation' => 800]]);
-});
 
 it('says what Anthropic answered when it refuses the request', function () {
     fakeHost($this->diff);
