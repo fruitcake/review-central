@@ -41,7 +41,7 @@ class AnthropicDriver implements ExplainsSetup, LlmDriver
      * The model a review through the API runs on when the repository names none
      * and the installation names none either, where the SDK has no smartest.
      */
-    public const DEFAULT_MODEL = 'claude-opus-5-5';
+    public const DEFAULT_MODEL = 'claude-opus-5-6';
 
     /** The model for a yes or a no and a short note, which need no more: the SDK's cheapest; this where it names none. */
     public const SMALL_MODEL = 'claude-haiku-5-5';
@@ -69,7 +69,7 @@ class AnthropicDriver implements ExplainsSetup, LlmDriver
      * The models whose requests the API can run again on another model when a
      * safety classifier declines one, which a diff full of security code can set off.
      */
-    protected const FALLBACK_MODELS = '/^claude-(opus-5|opus-5-5|sonnet-5-5|fable-5-1|fable-5-2)$/';
+    protected const FALLBACK_MODELS = '/^claude-(opus-5|opus-5-5|opus-5-6|sonnet-5-5|sonnet-5-6|fable-5-1|fable-5-2)$/';
 
     public function label(): string
     {
@@ -186,6 +186,13 @@ class AnthropicDriver implements ExplainsSetup, LlmDriver
 
         if ($stop === FinishReason::Length->value) {
             throw new ReviewerFailed("{$model} ran out of room before the report was complete.");
+        }
+
+        // A stop the SDK has no name for: Anthropic's schema_enforcement_failed, or a
+        // stream a gateway closed before its usage came. Neither is a report to
+        // file, however whole its text looks: it may lack findings, or what it cost.
+        if ($stop === FinishReason::Unknown->value) {
+            throw new ReviewerFailed("{$model} stopped without a reason the SDK knows, such as an answer that did not fit the report's form or a stream that was cut off.");
         }
 
         $report = json_decode($text, true);

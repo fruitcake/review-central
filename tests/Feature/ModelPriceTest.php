@@ -204,6 +204,18 @@ class ModelPriceTest extends TestCase
         $this->assertNotNull(ModelPrice::estimate(['claude-sonnet-4-6-20260115' => ['input' => 1000]]));
     }
 
+    public function test_a_model_the_catalogue_lacks_yet_costs_what_its_predecessor_does_until_it_has_it(): void
+    {
+        $this->price('claude-opus-5-5', ['input' => '0.000004']);
+
+        // The default the day it comes out, which a budget would otherwise count as free.
+        $this->assertSame(0.004, ModelPrice::estimate(['claude-opus-5-6' => ['input' => 1000]]));
+
+        $this->price('claude-opus-5-6', ['input' => '0.000005']);
+
+        $this->assertSame(0.005, ModelPrice::estimate(['claude-opus-5-6' => ['input' => 1000]]));
+    }
+
     public function test_an_unknown_model_costs_nothing_rather_than_too_little(): void
     {
         $this->price('claude-sonnet-4-6');

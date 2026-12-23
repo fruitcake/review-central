@@ -372,8 +372,8 @@ it('says what a reviewer left to itself ran on last, and takes the installation\
 
     // What nobody chose is the model the installation names, which stays put as
     // the SDK moves its smartest on; the SDK's smartest only where it names none.
-    expect(AnthropicDriver::defaultModel())->toBe('claude-opus-5-5')
-        ->and(ReviewSettings::variables($repository)['REVIEW_DEFAULT_MODEL_ANTHROPIC'])->toBe('claude-opus-5-5')
+    expect(AnthropicDriver::defaultModel())->toBe('claude-opus-5-6')
+        ->and(ReviewSettings::variables($repository)['REVIEW_DEFAULT_MODEL_ANTHROPIC'])->toBe('claude-opus-5-6')
         ->and(AnthropicDriver::smallModel())->toBe($tiers['cheapest']);
 
     config(['review.diff.anthropic_model' => null]);
