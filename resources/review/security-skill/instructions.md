@@ -18,7 +18,7 @@ This is a review of the code as it stands. For the changes on a branch, the pull
 
 ## What you may run
 
-Read code first: the route files, the middleware groups and the authorisation code before any controller. Beyond that, only what reads without starting the application: `composer audit --locked --no-plugins --no-scripts`, which asks Packagist for advisories and runs no code of the project's packages, and `git log` and `git show`, to find earlier security fixes, since the same mistake often still sits in sibling code, and decisions taken on purpose are often in a commit message.
+Read code first: the route files, the middleware groups and the authorisation code before any controller. Beyond that, only what reads without starting the application: `composer audit --locked --no-plugins --no-scripts`, which runs no code of the project's packages and asks the repositories the project configures for advisories (with Packagist turned off and a mirror without advisories it finds none, so say so under "Not checked"), and `git log` and `git show`, to find earlier security fixes, since the same mistake often still sits in sibling code, and decisions taken on purpose are often in a commit message.
 
 The ground rules:
 
