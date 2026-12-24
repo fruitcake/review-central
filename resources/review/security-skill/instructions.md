@@ -11,13 +11,14 @@ This is a review of the code as it stands. For the changes on a branch, the pull
   - The stack guide it mentions is `references/stack-laravel.md` here.
   - This is the developer's own repository, so its rules for agents are the team's word, below, not only material to review.
   - You may run the few commands under "What you may run".
+  - With a part named, the close-out of dangerous sinks and its tally cover that part. Follow callers, guards and data outside it as far as a verdict needs.
 - `references/stack-laravel.md` is the review's guide for Laravel. Its sections "Security" and "Where the wiring lives" apply here. What it says about the review's own sandbox (no database, no `.env`, development packages left out) is about a run in Review Central, not about this machine.
 - The repository's own rules: `CLAUDE.md` or `AGENTS.md`, `.ai/rules/` and `REVIEW.md`. Where they say something is deliberate, it is not a new finding; check only that the reason still holds.
 - Review Central, when it is connected (usually as `review-central`): `review-rules` gives the team's rules for the repository, where a convention (C1) is a pattern that is not a defect here; `security-audit` with the repository says which advisories affect its Composer packages and what became of the pull request with the updates; `open-findings` with a `path` lists defects already known there, which you mention as known rather than as new. The repository is `git remote get-url origin`, as the tools take it.
 
 ## What you may run
 
-Read code first: the route files, the middleware groups and the authorisation code before any controller. Beyond that, only what reads without starting the application: `composer audit --locked`, and `git log` and `git show`, to find earlier security fixes, since the same mistake often still sits in sibling code, and decisions taken on purpose are often in a commit message.
+Read code first: the route files, the middleware groups and the authorisation code before any controller. Beyond that, only what reads without starting the application: `composer audit --locked --no-plugins --no-scripts`, which asks Packagist for advisories and runs no code of the project's packages, and `git log` and `git show`, to find earlier security fixes, since the same mistake often still sits in sibling code, and decisions taken on purpose are often in a commit message.
 
 The ground rules:
 
